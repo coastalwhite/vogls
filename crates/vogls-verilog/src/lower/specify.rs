@@ -22,7 +22,7 @@ use crate::lower::drivers::DriveOutputFn;
 use crate::lower::expression::lower_expr_to_cond_expr;
 use crate::lower::{eval_constant_expr, try_resolve_hident};
 
-use super::{LowerContext, MutLowerContext, VValue};
+use super::{Diagnostics, LowerContext, MutLowerContext, VValue};
 
 #[derive(Clone)]
 pub enum Condition<'a> {
@@ -508,6 +508,27 @@ impl PathDelays {
         }
     }
 
+    /// Reports an `ifnone` module path next to an unconditional simple module path between the
+    /// same ports, which is illegal.
+    ///
+    /// This is checked when the delay is put in front of its output, so that it is also reported
+    /// for a delay that is never lowered, e.g. because it has no outputs.
+    pub fn check(&self, delay: &SpecifyDelay, diagnostics: &mut Diagnostics) -> Result<(), ()> {
+        for (_, paths) in self.inputs(delay) {
+            if !paths.iter().any(|path| path.condition.is_ifnone()) {
+                continue;
+            }
+            if let Some(path) = paths
+                .iter()
+                .find(|path| matches!(path.condition, CECondition::None))
+            {
+                diagnostics.ifnone_with_unconditional_path(path.span);
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+
     /// The inputs of the merged `delay`, each with its module paths to the output.
     pub fn inputs(
         &self,
@@ -854,7 +875,7 @@ pub(crate) fn lower_specify_delay<'a>(
                         continue;
                     }
                     let Some(condition) = *condition else {
-                        mctx.diagnostics.ifnone_with_unconditional_path(path.span);
+                        // Reported by `PathDelays::check`.
                         return Err(());
                     };
                     let is_true =

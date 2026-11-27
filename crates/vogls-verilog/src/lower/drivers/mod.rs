@@ -1140,9 +1140,9 @@ impl<'a> DriverResolution<'a> {
         ctx: &mut LowerContext<'a, '_>,
         mctx: &mut MutLowerContext<'a>,
         optimize: bool,
-    ) {
+    ) -> Result<(), ()> {
         if self.path_delays.is_empty() {
-            return;
+            return Ok(());
         }
 
         let (merged, num_unmatched) = self.path_delays.take_merged(&mut self.delays);
@@ -1155,7 +1155,12 @@ impl<'a> DriverResolution<'a> {
                 ),
             ));
         }
+        let mut error = false;
         for (sid, specify) in merged {
+            error |= self
+                .path_delays
+                .check(&specify, &mut mctx.diagnostics)
+                .is_err();
             if optimize && self.path_delays.is_zero(&specify, &self.delays) {
                 continue;
             }
@@ -1227,6 +1232,7 @@ impl<'a> DriverResolution<'a> {
             self.splice_in_edges(to, delay);
             self.push_edge((delay, 0), (to, 0), bit_length);
         }
+        if error { Err(()) } else { Ok(()) }
     }
 
     /// Connects the bits of the output of `from` to `dsts`, given from least to most significant.
@@ -1852,8 +1858,9 @@ impl<'a> DriverResolution<'a> {
         mctx: &mut MutLowerContext<'a>,
         options: FinalizeOptions<'_>,
     ) -> Result<ResolvedDrivers<'a>, ()> {
-        self.insert_path_delays(ctx, mctx, options.optimize);
-        let mut error = false;
+        let mut error = self
+            .insert_path_delays(ctx, mctx, options.optimize)
+            .is_err();
         if self.has_uwires {
             error |= self.check_uwires(&mctx.gl, &mut mctx.diagnostics).is_err();
         }
