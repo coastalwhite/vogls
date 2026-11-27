@@ -473,6 +473,53 @@ pub enum IntrinsicOp {
     ReadMem(Box<ReadMem>),
 }
 
+impl IntrinsicOp {
+    /// Calls `f` for every signal that the intrinsic writes directly, i.e. not through its
+    /// destination variable.
+    pub fn for_each_write_signal(&self, mut f: impl FnMut(SignalKey)) {
+        match self {
+            Self::Time
+            | Self::Finish
+            | Self::Random(_)
+            | Self::Display(_)
+            | Self::Assert(_)
+            | Self::VcdOpenFile(_)
+            | Self::VcdAppendModule(_)
+            | Self::VcdPause
+            | Self::VcdResume
+            | Self::SetTimeFormat(_)
+            | Self::BlackBox => {}
+            Self::ReadMem(read_mem) => f(read_mem.signal),
+        }
+    }
+
+    /// Calls `f` for every signal that the intrinsic reads directly, i.e. not through its source
+    /// variables. A signal may be passed more than once.
+    pub fn for_each_read_signal(&self, mut f: impl FnMut(SignalKey)) {
+        match self {
+            Self::Time
+            | Self::Finish
+            | Self::Random(_)
+            | Self::Display(_)
+            | Self::Assert(_)
+            | Self::VcdOpenFile(_)
+            | Self::VcdPause
+            | Self::VcdResume
+            | Self::SetTimeFormat(_)
+            | Self::BlackBox
+            | Self::ReadMem(_) => {}
+            Self::VcdAppendModule(module) => {
+                for variable in module.table.values() {
+                    match &variable.value {
+                        vcd::VcdValue::Signal(signal, _) => f(*signal),
+                        vcd::VcdValue::Constant(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ReadMemVariant {
     Binary,

@@ -16,6 +16,8 @@
 //! - `Expr` is a value-source given by an arbitrary AST expression, gate or user-defined primitive
 //!   (UDP) instantiation
 //! - `Delay` is a value-source that delays the input to output
+//! - `ProceduralCode` is a process that is not part of the drive graph, e.g. an `always` block. It
+//!   only reads nodes and never drives them.
 //!
 //! Each `DriveEdge` from `a` to `b` represents a drive relationship of a slice of bits in `a` to a
 //! slice of bits in `b`, bit for bit.
@@ -312,20 +314,30 @@ pub enum DriveNode<'a> {
         fst_out: Option<DriveEdgeKey>,
         fst_read_in: Option<ReadEdgeKey>,
     },
+
+    /// Procedural code that is lowered after the drivers are resolved. It probes nets, but never
+    /// drives them.
+    ProceduralCode { fst_read_in: Option<ReadEdgeKey> },
 }
 
 impl<'a> DriveNode<'a> {
     fn fst_in(&self) -> Option<DriveEdgeKey> {
         match self {
             Self::Net { fst_in, .. } | Self::Delay { fst_in, .. } => *fst_in,
-            Self::Variable { .. } | Self::Constant { .. } | Self::Expr { .. } => None,
+            Self::Variable { .. }
+            | Self::Constant { .. }
+            | Self::Expr { .. }
+            | Self::ProceduralCode { .. } => None,
         }
     }
 
     fn set_fst_in(&mut self, edge: Option<DriveEdgeKey>) {
         match self {
             Self::Net { fst_in, .. } | Self::Delay { fst_in, .. } => *fst_in = edge,
-            Self::Variable { .. } | Self::Constant { .. } | Self::Expr { .. } => {
+            Self::Variable { .. }
+            | Self::Constant { .. }
+            | Self::Expr { .. }
+            | Self::ProceduralCode { .. } => {
                 assert!(edge.is_none(), "only nets and delays can be driven")
             }
         }
@@ -338,6 +350,7 @@ impl<'a> DriveNode<'a> {
             | Self::Constant { fst_out, .. }
             | Self::Expr { fst_out, .. }
             | Self::Delay { fst_out, .. } => *fst_out,
+            Self::ProceduralCode { .. } => None,
         }
     }
 
@@ -348,6 +361,9 @@ impl<'a> DriveNode<'a> {
             | Self::Constant { fst_out, .. }
             | Self::Expr { fst_out, .. }
             | Self::Delay { fst_out, .. } => *fst_out = edge,
+            Self::ProceduralCode { .. } => {
+                assert!(edge.is_none(), "procedural code does not drive nodes")
+            }
         }
     }
 
@@ -356,7 +372,7 @@ impl<'a> DriveNode<'a> {
             Self::Net { fst_read_out, .. }
             | Self::Variable { fst_read_out, .. }
             | Self::Constant { fst_read_out, .. } => *fst_read_out,
-            Self::Expr { .. } | Self::Delay { .. } => None,
+            Self::Expr { .. } | Self::Delay { .. } | Self::ProceduralCode { .. } => None,
         }
     }
 
@@ -365,7 +381,7 @@ impl<'a> DriveNode<'a> {
             Self::Net { fst_read_out, .. }
             | Self::Variable { fst_read_out, .. }
             | Self::Constant { fst_read_out, .. } => *fst_read_out = edge,
-            Self::Expr { .. } | Self::Delay { .. } => {
+            Self::Expr { .. } | Self::Delay { .. } | Self::ProceduralCode { .. } => {
                 unreachable!("only nets, variables and constants can be read")
             }
         }
@@ -373,16 +389,20 @@ impl<'a> DriveNode<'a> {
 
     fn fst_read_in(&self) -> Option<ReadEdgeKey> {
         match self {
-            Self::Expr { fst_read_in, .. } | Self::Delay { fst_read_in, .. } => *fst_read_in,
+            Self::Expr { fst_read_in, .. }
+            | Self::Delay { fst_read_in, .. }
+            | Self::ProceduralCode { fst_read_in, .. } => *fst_read_in,
             Self::Net { .. } | Self::Variable { .. } | Self::Constant { .. } => None,
         }
     }
 
     fn set_fst_read_in(&mut self, edge: Option<ReadEdgeKey>) {
         match self {
-            Self::Expr { fst_read_in, .. } | Self::Delay { fst_read_in, .. } => *fst_read_in = edge,
+            Self::Expr { fst_read_in, .. }
+            | Self::Delay { fst_read_in, .. }
+            | Self::ProceduralCode { fst_read_in, .. } => *fst_read_in = edge,
             Self::Net { .. } | Self::Variable { .. } | Self::Constant { .. } => {
-                unreachable!("only expressions, primitives and delays read")
+                unreachable!("only expressions, primitives, delays and procedural code read")
             }
         }
     }
@@ -391,17 +411,24 @@ impl<'a> DriveNode<'a> {
     fn flags(&self) -> NodeFlags {
         match self {
             Self::Net { flags, .. } | Self::Variable { flags, .. } => *flags,
-            Self::Constant { .. } | Self::Expr { .. } | Self::Delay { .. } => NodeFlags::EMPTY,
+            Self::Constant { .. }
+            | Self::Expr { .. }
+            | Self::Delay { .. }
+            | Self::ProceduralCode { .. } => NodeFlags::EMPTY,
         }
     }
 
     fn flags_mut(&mut self) -> Option<&mut NodeFlags> {
         match self {
             Self::Net { flags, .. } | Self::Variable { flags, .. } => Some(flags),
-            Self::Constant { .. } | Self::Expr { .. } | Self::Delay { .. } => None,
+            Self::Constant { .. }
+            | Self::Expr { .. }
+            | Self::Delay { .. }
+            | Self::ProceduralCode { .. } => None,
         }
     }
 
+    /// The width of the value of the node. Procedural code has no value.
     pub fn bit_length(&self) -> VectorSize {
         match self {
             Self::Net { bit_length, .. }
@@ -409,6 +436,7 @@ impl<'a> DriveNode<'a> {
             | Self::Expr { bit_length, .. }
             | Self::Delay { bit_length, .. } => *bit_length,
             Self::Constant { value, .. } => value.size(),
+            Self::ProceduralCode { .. } => unreachable!("procedural code has no value"),
         }
     }
 
@@ -417,7 +445,10 @@ impl<'a> DriveNode<'a> {
         match self {
             Self::Net { key, .. } => Some(*key),
             Self::Delay { input, .. } => Some(*input),
-            Self::Variable { .. } | Self::Constant { .. } | Self::Expr { .. } => None,
+            Self::Variable { .. }
+            | Self::Constant { .. }
+            | Self::Expr { .. }
+            | Self::ProceduralCode { .. } => None,
         }
     }
 
@@ -425,7 +456,10 @@ impl<'a> DriveNode<'a> {
     fn driver_signal(&self) -> Option<SignalKey> {
         match self {
             Self::Net { key, .. } | Self::Variable { key, .. } => Some(*key),
-            Self::Constant { .. } | Self::Expr { .. } | Self::Delay { .. } => None,
+            Self::Constant { .. }
+            | Self::Expr { .. }
+            | Self::Delay { .. }
+            | Self::ProceduralCode { .. } => None,
         }
     }
 
@@ -433,7 +467,10 @@ impl<'a> DriveNode<'a> {
     fn is_process(&self) -> bool {
         match self {
             Self::Expr { .. } | Self::Delay { .. } => true,
-            Self::Net { .. } | Self::Variable { .. } | Self::Constant { .. } => false,
+            Self::Net { .. }
+            | Self::Variable { .. }
+            | Self::Constant { .. }
+            | Self::ProceduralCode { .. } => false,
         }
     }
 }
@@ -455,6 +492,8 @@ pub struct DriverResolution<'a> {
     /// The signals that the processes of primitives and delays read, until the read edges are
     /// built.
     pending_reads: Vec<(DriveNodeKey, Vec<SignalKey>, ReadKind)>,
+    /// The bits of signals that procedural code probes, until the read edges are built.
+    pending_probes: Vec<(DriveNodeKey, Vec<(SignalKey, SignalSlice)>)>,
 
     /// Signals that are replaced by another signal (slice) or constant when probed.
     probe_fuse: ProbeFuseMap,
@@ -690,6 +729,16 @@ impl<'a> DriverResolution<'a> {
         self.observed.push((signal, NodeFlags::LUPDT));
     }
 
+    pub fn observe_probes(&mut self, probes: Vec<(SignalKey, SignalSlice)>) {
+        if probes.is_empty() {
+            return;
+        }
+        let node = self
+            .nodes
+            .insert(DriveNode::ProceduralCode { fst_read_in: None });
+        self.pending_probes.push((node, probes));
+    }
+
     /// Declares the net `signal` of `kind`, before it is connected bidirectionally, so that its
     /// resolution is known even if it is never driven.
     pub fn declare_net(&mut self, gl: &GlobalContext, signal: SignalKey, kind: SignalKind) {
@@ -715,7 +764,8 @@ impl<'a> DriverResolution<'a> {
             DriveNode::Delay { .. }
             | DriveNode::Variable { .. }
             | DriveNode::Constant { .. }
-            | DriveNode::Expr { .. } => NetResolution::Wire,
+            | DriveNode::Expr { .. }
+            | DriveNode::ProceduralCode { .. } => NetResolution::Wire,
         }
     }
 
@@ -1229,6 +1279,20 @@ impl<'a> DriverResolution<'a> {
                 }
                 let bit_length = self.nodes[from].bit_length();
                 self.push_read_edge(kind, (from, 0), to, bit_length);
+            }
+        }
+        for (to, probes) in std::mem::take(&mut self.pending_probes) {
+            for (signal, slice) in probes {
+                let Some(&from) = self.signal_lut.get(&signal) else {
+                    continue;
+                };
+                if self.nodes[from].is_process() {
+                    continue;
+                }
+                let Some(slice) = slice.overlapping_slice(self.full_slice(from)) else {
+                    continue;
+                };
+                self.push_read_edge(ReadKind::Value, (from, slice.lsb()), to, slice.width());
             }
         }
 
