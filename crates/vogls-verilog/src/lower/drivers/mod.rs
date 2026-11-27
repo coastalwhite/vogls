@@ -1876,6 +1876,9 @@ impl<'a> DriverResolution<'a> {
             self.write_dot(&mctx.gl, w).unwrap();
         }
         self.collect_flags(&mctx.gl);
+        if options.optimize {
+            self.remove_unobserved();
+        }
         self.alias(&mctx.gl, options.max_rounds, options.optimize);
         self.write_initial_values(ctx, &mut mctx.gl);
         if let Some(w) = options.optimized_dot {
@@ -2115,6 +2118,12 @@ impl<'a> DriverResolution<'a> {
             };
             if source.assignment().is_some() {
                 // Lowered per assignment by `lower_exprs`.
+                continue;
+            }
+            // A primitive without outputs has no effect, e.g. one that is never observed (see
+            // `remove_unobserved`). A sequential UDP writes its state, a variable, instead.
+            let is_sequential = matches!(source, ExprSource::Udp { state: Some(_), .. });
+            if !is_sequential && self.nodes[node].fst_out().is_none() {
                 continue;
             }
 

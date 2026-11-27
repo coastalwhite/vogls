@@ -102,6 +102,30 @@ impl Bitset {
         }
     }
 
+    /// Iterates over the indices of the bits that are not set, in increasing order.
+    pub fn false_idx_iter<'a>(&'a self) -> FalseIdxIter<'a> {
+        FalseIdxIter {
+            bitset: self,
+            word: self.false_word(0),
+            word_idx: 0,
+        }
+    }
+
+    /// The bits of word `idx` that are not set, without the bits past the end. `0` past the last
+    /// word.
+    fn false_word(&self, idx: usize) -> u64 {
+        let Some(word) = self.data.get(idx) else {
+            return 0;
+        };
+        let end = self.num_bits - idx * 64;
+        let mask = if end < 64 {
+            (1u64 << end) - 1
+        } else {
+            u64::MAX
+        };
+        !word & mask
+    }
+
     pub fn true_idx_iter<'a>(&'a self) -> TrueIdxIter<'a> {
         TrueIdxIter {
             bitset: self,
@@ -189,6 +213,30 @@ impl<'a> Iterator for TrueIdxIter<'a> {
     }
 }
 
+pub struct FalseIdxIter<'a> {
+    bitset: &'a Bitset,
+    word: u64,
+    word_idx: usize,
+}
+
+impl<'a> Iterator for FalseIdxIter<'a> {
+    type Item = usize;
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.word == 0 {
+            if self.word_idx + 1 >= self.bitset.data.len() {
+                self.word_idx = self.bitset.data.len();
+                return None;
+            }
+            self.word_idx += 1;
+            self.word = self.bitset.false_word(self.word_idx);
+        }
+
+        let tz = self.word.trailing_zeros();
+        self.word ^= 1 << tz;
+        Some(self.word_idx * 64 + tz as usize)
+    }
+}
+
 macro_rules! impl_bitwise_ops {
     (
         |$l:ident, $r:ident|
@@ -229,4 +277,30 @@ impl_bitwise_ops! {
     (BitOr, bitor, BitOrAssign, bitor_assign, *l | *r),
     (BitAnd, bitand, BitAndAssign, bitand_assign, *l & *r),
     (BitXor, bitxor, BitXorAssign, bitxor_assign, *l ^ *r),
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn false_idx_iter() {
+        for num_bits in [0, 1, 5, 63, 64, 65, 128, 130] {
+            let mut bitset = Bitset::zeroed(num_bits);
+            for i in (0..num_bits).filter(|i| i % 3 == 0) {
+                bitset.set(i, true);
+            }
+            let expected = (0..num_bits).filter(|i| i % 3 != 0).collect::<Vec<_>>();
+            assert_eq!(
+                bitset.false_idx_iter().collect::<Vec<_>>(),
+                expected,
+                "{num_bits}"
+            );
+
+            bitset.fill(true);
+            assert_eq!(bitset.false_idx_iter().next(), None, "{num_bits}");
+            bitset.fill(false);
+            assert!(bitset.false_idx_iter().eq(0..num_bits), "{num_bits}");
+        }
+    }
 }

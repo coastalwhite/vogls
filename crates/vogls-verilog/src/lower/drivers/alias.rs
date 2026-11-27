@@ -22,9 +22,11 @@ use vogls_ir::{
     BasicBlock, BasicBlockTerminator, Bits, GlobalContext, Instruction, IntrinsicOp, SignalFlags,
     SignalKey, SignalSlice,
 };
-use vogls_utils::{TableKey, VgHashMap, VgHashSet};
+use vogls_utils::{Bitset, TableKey, VgHashMap, VgHashSet};
 
-use super::{DelayKind, DriveEdgeKey, DriveNode, DriveNodeKey, DriverResolution, ExprSource};
+use super::{
+    DelayKind, DriveEdgeKey, DriveNode, DriveNodeKey, DriverResolution, ExprSource, ReadEdgeKey,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NodeFlags(u8);
@@ -34,7 +36,7 @@ impl NodeFlags {
     /// Bits of the signal are written outside of the drive graph.
     pub(super) const DRIVE_EXT: Self = Self(0b0000_0001);
     /// The signal is probed outside of the design.
-    const PROBE_EXT: Self = Self(0b0000_0010);
+    pub(super) const PROBE_EXT: Self = Self(0b0000_0010);
     /// The last update time of the signal is observed.
     pub(super) const LUPDT: Self = Self(0b0000_0100);
     /// The signal is watched by a process.
@@ -46,7 +48,7 @@ impl NodeFlags {
     }
 
     #[inline(always)]
-    fn intersects(self, flags: NodeFlags) -> bool {
+    pub(super) fn intersects(self, flags: NodeFlags) -> bool {
         self.0 & flags.0 != 0
     }
 
@@ -394,6 +396,99 @@ impl<'a> DriverResolution<'a> {
             && let Some(flags) = self.nodes[node].flags_mut()
         {
             *flags |= flag;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Unobserved nodes
+    // ---------------------------------------------------------------------------------------------
+
+    /// Disconnects every node whose value is never observed.
+    ///
+    /// A node is observed if its signal is probed, written, watched or has its last update time
+    /// taken outside of the drive graph, or if it drives or is read by an observed node. Variables
+    /// are always observed, and so is everything that writes outside of the drive graph: procedural
+    /// code and the processes of sequential UDPs, which write their state.
+    ///
+    /// The incoming drive edges and the read edges of every other node are removed, so its net is
+    /// never driven and its process never lowered. The nodes themselves stay, without edges. Cycles
+    /// of nodes that only drive each other are removed as well.
+    pub(super) fn remove_unobserved(&mut self) {
+        let observed =
+            NodeFlags::PROBE_EXT | NodeFlags::DRIVE_EXT | NodeFlags::WATCH | NodeFlags::LUPDT;
+
+        // Mark everything that reaches an observed node, against the direction of the edges.
+        let mut live = Bitset::zeroed(self.nodes.len());
+        let mut work = Vec::new();
+        for n in self.nodes.table_key_iter() {
+            let node = &self.nodes[n];
+            let is_root = match node {
+                DriveNode::Variable { .. } | DriveNode::ProceduralCode { .. } => true,
+                DriveNode::Expr {
+                    source: ExprSource::Udp { state, .. },
+                    ..
+                } => state.is_some(),
+                DriveNode::Net { flags, .. } => flags.intersects(observed),
+                DriveNode::Constant { .. } | DriveNode::Expr { .. } | DriveNode::Delay { .. } => {
+                    false
+                }
+            };
+            if is_root {
+                live.set(n.get(), true);
+                work.push(n);
+            }
+        }
+        while let Some(n) = work.pop() {
+            let mut mark = |m: DriveNodeKey| {
+                if !live.get(m.get()) {
+                    live.set(m.get(), true);
+                    work.push(m);
+                }
+            };
+            let mut next = self.nodes[n].fst_in();
+            while let Some(e) = next {
+                mark(self.edges[e].from);
+                next = self.edges[e].next_in;
+            }
+            let mut next = self.nodes[n].fst_read_in();
+            while let Some(r) = next {
+                mark(self.read_edges[r].from);
+                next = self.read_edges[r].next_in;
+            }
+        }
+
+        // Every edge into a node that is not live comes from a live node or one that is not live,
+        // so removing all incoming edges of the nodes that are not live removes all of their
+        // edges.
+        let mut ins = Vec::new();
+        for n in live.false_idx_iter() {
+            let n = DriveNodeKey::from_usize(n).unwrap();
+            self.collect_in(n, &mut ins);
+            for &e in &ins {
+                self.remove_edge(e);
+            }
+            if self.nodes[n].fst_read_in().is_some() {
+                self.nodes[n].set_fst_read_in(None);
+            }
+        }
+        // Read edges are only linked forward, so the lists of their sources are rebuilt at once.
+        for n in self.nodes.table_key_iter() {
+            let mut prev = None::<ReadEdgeKey>;
+            let mut next = self.nodes[n].fst_read_out();
+            while let Some(r) = next {
+                next = self.read_edges[r].next_out;
+                if live.get(self.read_edges[r].to.get()) {
+                    prev = Some(r);
+                    continue;
+                }
+                match prev {
+                    Some(prev) => self.read_edges[prev].next_out = next,
+                    None => self.nodes[n].set_fst_read_out(next),
+                }
+                let read = &mut self.read_edges[r];
+                read.next_out = None;
+                read.next_in = None;
+            }
         }
     }
 
