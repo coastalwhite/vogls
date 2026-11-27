@@ -1843,12 +1843,14 @@ impl<'a> DriverResolution<'a> {
         options: FinalizeOptions<'_>,
     ) -> Result<ResolvedDrivers<'a>, ()> {
         self.insert_path_delays(ctx, mctx, options.optimize);
-        let mut error = self.push_reads(ctx, mctx).is_err();
-
+        let mut error = false;
         if self.has_uwires {
             error |= self.check_uwires(&mctx.gl, &mut mctx.diagnostics).is_err();
         }
         self.lower_net_types(ctx, &mut mctx.gl);
+        // After the nets without drivers that get a pull or supply have a node, so that their
+        // reads are not lost.
+        error |= self.push_reads(ctx, mctx).is_err();
         error |= self
             .lower_bidirectional(&mut mctx.gl, &mut mctx.diagnostics)
             .is_err();
