@@ -228,5 +228,5 @@ impl_bitwise_ops! {
     |l, r|
     (BitOr, bitor, BitOrAssign, bitor_assign, *l | *r),
     (BitAnd, bitand, BitAndAssign, bitand_assign, *l & *r),
-    (BitXor, bitxor, BitXorAssign, bitxor_assign, *l | *r),
+    (BitXor, bitxor, BitXorAssign, bitxor_assign, *l ^ *r),
 }
