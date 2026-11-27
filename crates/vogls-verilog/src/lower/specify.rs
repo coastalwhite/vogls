@@ -495,6 +495,19 @@ impl PathDelays {
         })
     }
 
+    /// Calls `f` with every signal that the conditions of the module paths of the merged `delay`
+    /// probe. A signal may be passed more than once.
+    pub fn condition_signals(&self, delay: &SpecifyDelay, mut f: impl FnMut(SignalKey)) {
+        let mut scratch = Vec::new();
+        for (_, paths) in self.inputs(delay) {
+            for path in paths {
+                if let Some(expr) = path.condition.expr() {
+                    self.conds.terminal_signals(expr, &mut f, &mut scratch);
+                }
+            }
+        }
+    }
+
     /// The inputs of the merged `delay`, each with its module paths to the output.
     pub fn inputs(
         &self,
