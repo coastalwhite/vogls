@@ -57,6 +57,8 @@ enum KindSpec {
     /// The module path delays of an output, whose input is an ordinary net: it can have several
     /// drivers or be driven partially.
     SpecifyDelay,
+    /// Procedural code, which only reads.
+    ProceduralCode,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +153,7 @@ fn node_spec() -> impl Strategy<Value = NodeSpec> {
         1 => any::<Index>().prop_map(KindSpec::SignExtend),
         1 => Just(KindSpec::Delay),
         1 => Just(KindSpec::SpecifyDelay),
+        1 => Just(KindSpec::ProceduralCode),
     ];
     (
         kind,
@@ -399,6 +402,12 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
                 world.processes.insert(key, format!("p{i}"));
                 (key, None)
             }
+            KindSpec::ProceduralCode => {
+                let key = dr
+                    .nodes
+                    .insert(DriveNode::ProceduralCode { fst_read_in: None });
+                (key, None)
+            }
             KindSpec::Delay | KindSpec::SpecifyDelay => {
                 let input = new_signal(format!("p{i}.in"), SignalFlags::EMPTY);
                 let kind = match n.kind {
@@ -438,13 +447,19 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
             .collect::<Vec<_>>()
     };
     let nets = indices(|k| matches!(k, KindSpec::Net));
+    // Every node but procedural code, which never drives.
+    let sources = indices(|k| !matches!(k, KindSpec::ProceduralCode));
     // Nets and the inputs of specify delays, which drive edges go into.
     let drivees = indices(|k| matches!(k, KindSpec::Net | KindSpec::SpecifyDelay));
     // Nodes with an assignment.
     let exprs = indices(|k| matches!(k, KindSpec::Expr | KindSpec::SignExtend(_)));
     let delays = indices(|k| matches!(k, KindSpec::Delay));
-    let readers =
-        indices(|k| matches!(k, KindSpec::Expr | KindSpec::Delay | KindSpec::SpecifyDelay));
+    let readers = indices(|k| {
+        matches!(
+            k,
+            KindSpec::Expr | KindSpec::Delay | KindSpec::SpecifyDelay | KindSpec::ProceduralCode
+        )
+    });
     let readables = indices(|k| matches!(k, KindSpec::Net | KindSpec::Variable));
 
     let assignment_of = |dr: &DriverResolution, i: usize| match dr.nodes[keys[i]] {
@@ -476,9 +491,9 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
     }
 
     // Drive edges into nets and the inputs of specify delays.
-    if !drivees.is_empty() {
+    if !drivees.is_empty() && !sources.is_empty() {
         for e in &spec.edges {
-            let from = e.from.index(spec.nodes.len());
+            let from = sources[e.from.index(sources.len())];
             let to = drivees[e.to.index(drivees.len())];
             let (fw, tw) = (width(from), width(to));
 
@@ -499,6 +514,7 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
                     .filter(|_| !exprs.is_empty())
                     .map(|a| assignment_of(&dr, exprs[a.index(exprs.len())])),
                 KindSpec::Delay | KindSpec::SpecifyDelay => None,
+                KindSpec::ProceduralCode => unreachable!("procedural code does not drive"),
             };
             dr.edges[edge].assignment = assignment;
         }
@@ -530,7 +546,9 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
         edges
     };
     let all_but = |to: usize| {
-        (0..spec.nodes.len())
+        sources
+            .iter()
+            .copied()
             .filter(|&i| i != to)
             .collect::<Vec<_>>()
     };
@@ -553,6 +571,7 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
                     KindSpec::Expr | KindSpec::SignExtend(_) => Some(assignment_of(&dr, from)),
                     KindSpec::Net | KindSpec::Variable | KindSpec::Constant(_) => wiring,
                     KindSpec::Delay | KindSpec::SpecifyDelay => None,
+                    KindSpec::ProceduralCode => unreachable!("procedural code does not drive"),
                 };
             }
         }
@@ -588,7 +607,7 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
             let process = readers[r.process.index(readers.len())];
             let signal = readables[r.signal.index(readables.len())];
             let kind = match spec.nodes[process].kind {
-                KindSpec::Expr => ReadKind::Value,
+                KindSpec::Expr | KindSpec::ProceduralCode => ReadKind::Value,
                 _ => ReadKind::Event,
             };
             let bit_length = VectorSize::new(width(signal)).unwrap();
@@ -754,6 +773,7 @@ fn source(
         DriveNode::Expr { .. } | DriveNode::Delay { .. } => {
             Value::from([Atom::Process(world.processes[&node].clone(), bit)])
         }
+        DriveNode::ProceduralCode { .. } => unreachable!("procedural code does not drive"),
     }
 }
 

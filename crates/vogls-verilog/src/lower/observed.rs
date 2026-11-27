@@ -1,10 +1,11 @@
 //! Finds the signals that procedural code observes, before it is lowered.
 //!
 //! Procedural code, including the bodies of functions and tasks, is lowered after the drive graph
-//! is resolved, so their watches and last update times must be known beforehand.
+//! is resolved, so their probes, watches and last update times must be known beforehand.
 
 use vogls_frontend::symbol_table::SymbolId;
-use vogls_ir::SignalKey;
+
+use vogls_ir::{GlobalContext, IntrinsicOp, SignalKey, SignalSlice};
 use vogls_utils::OrderedSet;
 
 use crate::ast::expr::{BitSlice, Expr};
@@ -13,14 +14,18 @@ use crate::ast::statement::{
     LoopStatementVariant, MinTypMaxExpression, NonBlockingAssignment, ProceduralTimingControl,
     Statement, StatementContent, StatementOrNull, VariableLValue,
 };
-use crate::ast::{AstId, HIdent};
+use crate::ast::{AstId, AstIdRange, HIdent};
 use crate::elaborate::VSymbol;
 
+use super::fuse::{RequiredSignalKind, SiteTerminal, SourceSiteContent, ident_to_src_sites};
 use super::statement::get_used_signals_stmt_or_null;
-use super::{LowerContext, MutLowerContext, expression, resolve_hident};
+use super::{Diagnostics, LowerContext, MutLowerContext, expression, resolve_hident};
 
 #[derive(Default)]
 pub struct Scan {
+    /// The bits of the signals that are probed. A select with an index that is not constant
+    /// probes the whole signal.
+    pub probed: Vec<(SignalKey, SignalSlice)>,
     pub watched: OrderedSet<SignalKey>,
     pub lupdt: OrderedSet<SignalKey>,
     pub calls: OrderedSet<SymbolId>,
@@ -28,6 +33,7 @@ pub struct Scan {
 
 impl Scan {
     pub fn clear(&mut self) {
+        self.probed.clear();
         self.watched.clear();
         self.lupdt.clear();
         self.calls.clear();
@@ -53,9 +59,8 @@ impl Scan {
         }
     }
 
-    /// Records the watched signals and the signals whose last update time is taken in the driver
-    /// resolution.
     pub fn observe(&self, mctx: &mut MutLowerContext<'_>) {
+        mctx.driver_resolution.observe_probes(self.probed.clone());
         for &signal in &self.watched.items {
             mctx.driver_resolution.observe_watch(signal);
         }
@@ -86,17 +91,19 @@ impl Scan {
     ) {
         match stmt.content {
             StatementContent::CaseStatement(id) => {
-                self.expr(ctx, scope, id.expr);
+                self.expr(ctx, &mctx.gl, scope, id.expr);
                 for item in id.items.iter() {
                     if let CaseItemPattern::Expressions(exprs) = item.pattern.item {
-                        exprs.iter().for_each(|e| self.expr(ctx, scope, e));
+                        exprs
+                            .iter()
+                            .for_each(|e| self.expr(ctx, &mctx.gl, scope, e));
                     }
                     self.stmt_or_null(ctx, mctx, scope, item.statement_or_null);
                 }
             }
             StatementContent::ConditionalStatement(id) => {
                 for branch in std::iter::once(id.if_branch).chain(id.else_ifs.iter().map(|b| *b)) {
-                    self.expr(ctx, scope, branch.condition);
+                    self.expr(ctx, &mctx.gl, scope, branch.condition);
                     self.stmt_or_null(ctx, mctx, scope, branch.statement);
                 }
                 if let Some(else_branch) = id.else_branch {
@@ -107,14 +114,14 @@ impl Scan {
                 match id.variant {
                     LoopStatementVariant::Forever => {}
                     LoopStatementVariant::Repeat(expr) | LoopStatementVariant::While(expr) => {
-                        self.expr(ctx, scope, expr)
+                        self.expr(ctx, &mctx.gl, scope, expr)
                     }
                     LoopStatementVariant::For(initialization, condition, step) => {
                         for assignment in [initialization, step] {
-                            self.lvalue(ctx, scope, assignment.lvalue);
-                            self.expr(ctx, scope, assignment.expr);
+                            self.lvalue(ctx, &mctx.gl, scope, assignment.lvalue);
+                            self.expr(ctx, &mctx.gl, scope, assignment.expr);
                         }
-                        self.expr(ctx, scope, condition);
+                        self.expr(ctx, &mctx.gl, scope, condition);
                     }
                 }
                 self.stmt(ctx, mctx, scope, id.statement);
@@ -126,8 +133,8 @@ impl Scan {
                     delay_or_event_control: _,
                     expression,
                 } = *id;
-                self.lvalue(ctx, scope, variable_lvalue);
-                self.expr(ctx, scope, expression);
+                self.lvalue(ctx, &mctx.gl, scope, variable_lvalue);
+                self.expr(ctx, &mctx.gl, scope, expression);
             }
             StatementContent::NonBlockingAssignment(id) => {
                 let NonBlockingAssignment {
@@ -135,8 +142,8 @@ impl Scan {
                     delay_or_event_control: _,
                     expression,
                 } = *id;
-                self.lvalue(ctx, scope, variable_lvalue);
-                self.expr(ctx, scope, expression);
+                self.lvalue(ctx, &mctx.gl, scope, variable_lvalue);
+                self.expr(ctx, &mctx.gl, scope, expression);
             }
             StatementContent::ProceduralTimingControlStatement(id) => {
                 match &*id.procedural_timing_control {
@@ -144,10 +151,10 @@ impl Scan {
                         DelayControl::DelayValue(_) => {}
                         DelayControl::MinTypMax(id) => {
                             let MinTypMaxExpression { min_max, typical } = **id;
-                            self.expr(ctx, scope, typical);
+                            self.expr(ctx, &mctx.gl, scope, typical);
                             if let Some((min, max)) = min_max {
-                                self.expr(ctx, scope, min);
-                                self.expr(ctx, scope, max);
+                                self.expr(ctx, &mctx.gl, scope, min);
+                                self.expr(ctx, &mctx.gl, scope, max);
                             }
                         }
                     },
@@ -205,11 +212,11 @@ impl Scan {
             }
             StatementContent::SystemTaskEnable(id) => {
                 let name = &ctx.arenas.ident_table[id.system_task_identifier.item.0];
-                let is_monitor = matches!(name, "monitor" | "monitorb" | "monitoro" | "monitorh");
-                for expr in id.expressions.iter() {
-                    if let Some(expr) = AstId::transpose_option(expr) {
-                        self.expr(ctx, scope, expr);
-                        if is_monitor {
+                let exprs = id.expressions.iter().filter_map(AstId::transpose_option);
+                match name {
+                    "monitor" | "monitorb" | "monitoro" | "monitorh" => {
+                        for expr in exprs {
+                            self.expr(ctx, &mctx.gl, scope, expr);
                             _ = expression::get_used_signals(
                                 ctx,
                                 mctx,
@@ -219,6 +226,20 @@ impl Scan {
                             );
                         }
                     }
+                    // The path is a string or a parameter, the memory is written and the addresses
+                    // are constant.
+                    "readmemb" | "readmemh" => {}
+                    // Probes every signal of the design, see `IntrinsicOp::VcdAppendModule`.
+                    "dumpvars" => {
+                        let module = ctx.vcd_scope(scope, &ctx.arenas.ident_table);
+                        IntrinsicOp::VcdAppendModule(module).for_each_read_signal(|signal| {
+                            let slice = SignalSlice::with_end(mctx.gl.signals[signal].size);
+                            self.probed.push((signal, slice));
+                        });
+                    }
+                    // E.g. `$display`, `$strobe` and `$vogls_assert_eq`, which only probe their
+                    // arguments.
+                    _ => exprs.for_each(|expr| self.expr(ctx, &mctx.gl, scope, expr)),
                 }
             }
             StatementContent::TaskEnable(id) => {
@@ -227,10 +248,12 @@ impl Scan {
                 {
                     self.calls.insert(sid);
                 }
-                id.exprs.iter().for_each(|e| self.expr(ctx, scope, e));
+                id.exprs
+                    .iter()
+                    .for_each(|e| self.expr(ctx, &mctx.gl, scope, e));
             }
             StatementContent::WaitStatement(id) => {
-                self.expr(ctx, scope, id.expression);
+                self.expr(ctx, &mctx.gl, scope, id.expression);
                 _ = expression::get_used_signals(
                     ctx,
                     mctx,
@@ -251,28 +274,34 @@ impl Scan {
     fn lvalue<'a>(
         &mut self,
         ctx: &LowerContext<'a, '_>,
+        gl: &GlobalContext,
         scope: SymbolId,
         lvalue: AstId<'a, VariableLValue<'a>>,
     ) {
         for flat in lvalue.0.iter() {
-            flat.exprs.iter().for_each(|e| self.expr(ctx, scope, e));
+            flat.exprs.iter().for_each(|e| self.expr(ctx, gl, scope, e));
             if let Some(range_expression) = flat.range_expression {
                 match &*range_expression {
                     BitSlice::PlusWidth(base, width) | BitSlice::MinusWidth(base, width) => {
-                        self.expr(ctx, scope, *base);
-                        self.expr(ctx, scope, width.into_expr());
+                        self.expr(ctx, gl, scope, *base);
+                        self.expr(ctx, gl, scope, width.into_expr());
                     }
                     BitSlice::MsbLsb(msb, lsb) => {
-                        self.expr(ctx, scope, msb.into_expr());
-                        self.expr(ctx, scope, lsb.into_expr());
+                        self.expr(ctx, gl, scope, msb.into_expr());
+                        self.expr(ctx, gl, scope, lsb.into_expr());
                     }
                 }
             }
         }
     }
 
-    /// Finds the signals of every `$vogls_lupdt` and the functions that are called in `expr`.
-    fn expr<'a>(&mut self, ctx: &LowerContext<'a, '_>, scope: SymbolId, expr: AstId<'a, Expr<'a>>) {
+    fn expr<'a>(
+        &mut self,
+        ctx: &LowerContext<'a, '_>,
+        gl: &GlobalContext,
+        scope: SymbolId,
+        expr: AstId<'a, Expr<'a>>,
+    ) {
         let mut stack = vec![expr];
         while let Some(expr) = stack.pop() {
             match &*expr {
@@ -303,10 +332,12 @@ impl Scan {
                         && let Some(signal) = resolve_signal(ctx, scope, *arg)
                     {
                         self.lupdt.insert(signal);
+                        continue;
                     }
                     stack.extend(arguments.iter());
                 }
-                Expr::Ident(_, exprs, range_expression) => {
+                Expr::Ident(ident, exprs, range_expression) => {
+                    self.ident(ctx, gl, scope, expr, *ident, *exprs, *range_expression);
                     stack.extend(exprs.iter());
                     match range_expression {
                         Some(
@@ -320,6 +351,48 @@ impl Scan {
                 }
                 Expr::Real(_) | Expr::Decimal(_) | Expr::Sized(_) | Expr::String(_) => {}
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ident<'a>(
+        &mut self,
+        ctx: &LowerContext<'a, '_>,
+        gl: &GlobalContext,
+        scope: SymbolId,
+        expr: AstId<'a, Expr<'a>>,
+        ident: HIdent<'a>,
+        exprs: AstIdRange<'a, Expr<'a>>,
+        range: Option<BitSlice<'a>>,
+    ) {
+        let mut sites = Vec::new();
+        let result = ident_to_src_sites(
+            ctx,
+            gl,
+            &mut sites,
+            scope,
+            &mut Diagnostics::default(),
+            Some(expr),
+            ident,
+            exprs.into_constant(),
+            range,
+            SiteTerminal::Probe,
+            RequiredSignalKind::None,
+        );
+
+        let mut is_whole = result.is_err();
+        for site in sites {
+            match site.content {
+                SourceSiteContent::Signal { signal, slice, .. } => {
+                    self.probed.push((signal, slice))
+                }
+                SourceSiteContent::Expr { .. } => is_whole = true,
+                SourceSiteContent::Constant(_) | SourceSiteContent::OutOfBounds { .. } => {}
+            }
+        }
+        if is_whole && let Some(signal) = resolve_signal(ctx, scope, ident) {
+            self.probed
+                .push((signal, SignalSlice::with_end(gl.signals[signal].size)));
         }
     }
 }

@@ -172,7 +172,7 @@ impl<'a> DriverResolution<'a> {
         SignalSlice::from_width(edge.to_offset, edge.bit_length).unwrap()
     }
 
-    fn full_slice(&self, node: DriveNodeKey) -> SignalSlice {
+    pub(super) fn full_slice(&self, node: DriveNodeKey) -> SignalSlice {
         SignalSlice::with_end(self.nodes[node].bit_length())
     }
 
@@ -505,6 +505,7 @@ impl<'a> DriverResolution<'a> {
                 DriveNode::Constant { .. } | DriveNode::Expr { .. } | DriveNode::Delay { .. } => {
                     continue;
                 }
+                DriveNode::ProceduralCode { .. } => unreachable!("procedural code does not drive"),
             };
 
             // C5: The aliases do not form a cycle. The aliases are chained (see
@@ -656,6 +657,9 @@ impl<'a> DriverResolution<'a> {
                         DriveNode::Constant { .. } => None,
                         DriveNode::Net { key, .. } | DriveNode::Variable { key, .. } => Some(*key),
                         DriveNode::Expr { .. } | DriveNode::Delay { .. } => return false,
+                        DriveNode::ProceduralCode { .. } => {
+                            unreachable!("procedural code does not drive")
+                        }
                     };
                     let slice = self.dst_slice(e);
                     let is_reading_drivee = source.is_some_and(|key| {
@@ -1086,6 +1090,7 @@ impl<'a> DriverResolution<'a> {
                 DriveNode::Constant { .. } | DriveNode::Expr { .. } | DriveNode::Delay { .. } => {
                     continue;
                 }
+                DriveNode::ProceduralCode { .. } => unreachable!("procedural code does not drive"),
             };
             if driver_flags.contains(NodeFlags::DRIVE_EXT) {
                 continue;
@@ -1258,6 +1263,7 @@ impl<'a> DriverResolution<'a> {
                     ExprSource::Pull { pull: true, .. } => "pull1",
                 }
                 .to_string(),
+                DriveNode::ProceduralCode { .. } => "procedural".to_string(),
                 DriveNode::Delay { kind, .. } => match kind {
                     DelayKind::Assign { .. } | DelayKind::ConstAssign { .. } => {
                         "assign delay".to_string()
@@ -1291,10 +1297,12 @@ impl<'a> DriverResolution<'a> {
                 let edge = &self.read_edges[e];
                 writeln!(
                     w,
-                    "  n{} -> n{} [style=dashed, label=\"{:?}\"];",
+                    "  n{} -> n{} [style=dashed, label=\"{:?} [{}:{}]\"];",
                     n.get(),
                     edge.to.get(),
                     edge.kind,
+                    edge.from_offset + edge.bit_length.get() - 1,
+                    edge.from_offset,
                 )?;
                 next = edge.next_out;
             }
