@@ -68,6 +68,8 @@ struct NodeSpec {
     four_value: bool,
     /// Nets: written outside of the drive graph. Variables always are.
     drive_ext: bool,
+    /// Nets: probed outside of the design.
+    probe_ext: bool,
     /// Nets and variables: the last update time is observed.
     lupdt: bool,
     /// Variables: poked at `t=0`.
@@ -160,15 +162,18 @@ fn node_spec() -> impl Strategy<Value = NodeSpec> {
         1..=4u32,
         any::<bool>(),
         prop::bool::weighted(0.1),
+        // Most nets are observed, so that the simplifications see them.
+        prop::bool::weighted(0.7),
         prop::bool::weighted(0.2),
         any::<bool>(),
     )
         .prop_map(
-            |(kind, width, four_value, drive_ext, lupdt, poke_t0)| NodeSpec {
+            |(kind, width, four_value, drive_ext, probe_ext, lupdt, poke_t0)| NodeSpec {
                 kind,
                 width,
                 four_value,
                 drive_ext,
+                probe_ext,
                 lupdt,
                 poke_t0,
             },
@@ -337,6 +342,7 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
                 let mut signal_flags = SignalFlags::EMPTY;
                 signal_flags.set(SignalFlags::POKE_T0, is_variable && n.poke_t0);
                 signal_flags.set(SignalFlags::EXT_DRIVE, !is_variable && n.drive_ext);
+                signal_flags.set(SignalFlags::EXT_PROBE, !is_variable && n.probe_ext);
                 let signal = new_signal(format!("s{i}"), signal_flags);
                 let kind = if is_variable {
                     SignalKind::Variable
@@ -348,6 +354,9 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
                 let mut flags = NodeFlags::EMPTY;
                 if !is_variable && n.drive_ext {
                     flags |= NodeFlags::DRIVE_EXT;
+                }
+                if !is_variable && n.probe_ext {
+                    flags |= NodeFlags::PROBE_EXT;
                 }
                 if n.lupdt {
                     flags |= NodeFlags::LUPDT;
@@ -928,11 +937,12 @@ fn check(
     let vb = evaluate(before, gl, world, &bidir_closures(before));
     let va = evaluate(after, gl, world, &Closures::new());
     let name = |s: SignalKey| gl.signals[s].name.as_str();
+    let observed = observed_signals(world, before, after);
 
     // Probes: every bit probes the same atoms.
     let mut reach_before = BTreeMap::<Atom, BTreeSet<String>>::new();
     let mut reach_after = BTreeMap::<Atom, BTreeSet<String>>::new();
-    for &s in &world.signals {
+    for &s in world.signals.iter().filter(|s| observed.contains(s)) {
         for bit in 0..gl.signals[s].size.get() {
             let b = probe(before, &vb, s, bit);
             let a = probe(after, &va, s, bit);
@@ -1016,7 +1026,7 @@ fn check(
     }
 
     // Last update times: the rewritten signal is updated by the same atoms.
-    for &s in &world.lupdt {
+    for &s in world.lupdt.iter().filter(|s| observed.contains(s)) {
         let b = signal_events(gl, &vb, s);
         let a = match after.probe_fuse.get(&s) {
             None => signal_events(gl, &va, s),
@@ -1068,6 +1078,53 @@ fn check(
     errors
 }
 
+/// The signals that are observed outside of the drive graph, whose values must be preserved: the
+/// variables, the nets that are probed, watched, read by procedural code or have their last update
+/// time taken, and the inputs of the delays that still have outputs. Removing a delay whose output
+/// is observed shows in the nets it drives.
+///
+/// A net that is only written externally is kept by [`DriverResolution::remove_unobserved`], but
+/// as nothing reads it, nothing observes it either.
+fn observed_signals(
+    world: &World,
+    before: &DriverResolution,
+    after: &DriverResolution,
+) -> BTreeSet<SignalKey> {
+    let flags = NodeFlags::PROBE_EXT | NodeFlags::WATCH | NodeFlags::LUPDT;
+    let procedural_reads = before
+        .read_edges
+        .iter()
+        .filter(|r| matches!(before.nodes[r.to], DriveNode::ProceduralCode { .. }))
+        .filter_map(|r| before.nodes[r.from].driver_signal())
+        .collect::<BTreeSet<_>>();
+    world
+        .signals
+        .iter()
+        .copied()
+        .filter(|s| match &before.nodes[before.signal_lut[s]] {
+            DriveNode::Variable { .. } => true,
+            node @ DriveNode::Net { .. } => {
+                node.flags().intersects(flags) || procedural_reads.contains(s)
+            }
+            // A delay without outputs is not lowered.
+            DriveNode::Delay { .. } => after.nodes[before.signal_lut[s]].fst_out().is_some(),
+            _ => unreachable!("only nets, variables and delays have signals"),
+        })
+        .collect()
+}
+
+/// Whether the read edge `r` is still linked into the reads of its process.
+fn is_linked(dr: &DriverResolution, r: ReadEdgeKey) -> bool {
+    let mut next = dr.nodes[dr.read_edges[r].to].fst_read_in();
+    while let Some(edge) = next {
+        if edge == r {
+            return true;
+        }
+        next = dr.read_edges[edge].next_in;
+    }
+    false
+}
+
 /// Read edges follow the aliases to the bits that are probed instead.
 fn check_reads(
     gl: &GlobalContext,
@@ -1077,6 +1134,10 @@ fn check_reads(
 ) {
     let name = |s: SignalKey| gl.signals[s].name.as_str();
     for r in before.read_edges.table_key_iter() {
+        // The reads of a process that is never observed are removed.
+        if !is_linked(after, r) {
+            continue;
+        }
         let (rb, ra) = (&before.read_edges[r], &after.read_edges[r]);
         let signal = before.nodes[rb.from].driver_signal().unwrap();
         for i in 0..rb.bit_length.get() {
@@ -1236,6 +1297,9 @@ proptest! {
         after
             .lower_bidirectional(&mut gl, &mut Diagnostics::default())
             .unwrap();
+        if spec.optimize {
+            after.remove_unobserved();
+        }
         after.alias(&gl, spec.max_rounds, spec.optimize);
 
         let errors = check(&gl, &world, &before, &after);

@@ -492,6 +492,20 @@ fn run_test(
                     "failed to annotate specify".into(),
                 ));
             }
+            // The testbench is stripped, so the signals of the top-level modules stand in for what
+            // it observes. Otherwise, the drive graph would remove everything they drive.
+            let table = elab.table();
+            let top_level = table
+                .symbol_id_iter()
+                .filter(|&sid| {
+                    table[sid]
+                        .parent()
+                        .is_some_and(|parent| table.roots().contains(&parent))
+                })
+                .collect::<Vec<_>>();
+            for sid in top_level {
+                elab.get_probe_handle(sid);
+            }
             let mut lowered = match elab.lower(vec![]) {
                 Ok(l) => l,
                 Err(_) => {
