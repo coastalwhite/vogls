@@ -1183,6 +1183,12 @@ impl<'a> DriverResolution<'a> {
             for &input in &reads {
                 self.observed.push((input, NodeFlags::LUPDT));
             }
+            // The conditions of the paths probe their signals.
+            let mut condition_reads = Vec::new();
+            self.path_delays
+                .condition_signals(&specify, |s| condition_reads.push(s));
+            condition_reads.sort_unstable();
+            condition_reads.dedup();
             let bit_length = mctx.gl.signals[output].size;
             let delay = self.nodes.insert(DriveNode::Delay {
                 kind: DelayKind::Specify(specify),
@@ -1194,6 +1200,10 @@ impl<'a> DriverResolution<'a> {
             });
             self.signal_lut.insert(proxy, delay);
             self.pending_reads.push((delay, reads, ReadKind::Event));
+            if !condition_reads.is_empty() {
+                self.pending_reads
+                    .push((delay, condition_reads, ReadKind::Value));
+            }
 
             let to = self.signal_node(&mctx.gl, output, SignalKind::Net(resolution));
             if let DriveNode::Variable {

@@ -449,6 +449,33 @@ impl<'a> CondExprBuilder<'a> {
 }
 
 impl CondExprs {
+    pub fn terminal_signals(
+        &self,
+        expr: CondExpr,
+        mut f: impl FnMut(SignalKey),
+        scratch: &mut Vec<CondExpr>,
+    ) {
+        let kind = expr.kind();
+        if kind == CondExprKind::Terminal {
+            let key = TerminalKey::from_usize(expr.index()).expect("a terminal is a valid key");
+            f(self.terminals[key].0);
+            return;
+        }
+
+        scratch.clear();
+        scratch.push(expr);
+        while let Some(expr) = scratch.pop() {
+            let kind = expr.kind();
+            if kind == CondExprKind::Terminal {
+                let key = TerminalKey::from_usize(expr.index()).expect("a terminal is a valid key");
+                f(self.terminals[key].0);
+                continue;
+            }
+            let index = expr.index();
+            scratch.extend((0..kind.num_children()).map(|i| self.path_conds[index + i]));
+        }
+    }
+
     /// The width of the value of `expr`.
     pub fn width(&self, expr: CondExpr) -> u32 {
         use CondExprKind as K;
