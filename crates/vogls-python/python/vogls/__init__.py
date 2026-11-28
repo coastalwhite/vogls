@@ -3,8 +3,10 @@
    :start-line: 1
 """
 
+import re
 from typing import (
     Literal,
+    NamedTuple,
     TypeVar,
     Generic,
     Any,
@@ -19,6 +21,17 @@ from typing import (
 import vogls.vogls as vgr
 
 __all__ = [
+    # simulation
+    "DesignBuilder",
+    "ElaboratedDesign",
+    "LoweredDesign",
+    "Design",
+    "State",
+    "Signal",
+    "Bits",
+    "HammingDistanceTrace",
+    "HammingDistance",
+    # plans
     "Lazy",
     "LazyPlan",
     "Plan",
@@ -35,6 +48,344 @@ __all__ = [
     "mutual_information",
     "pearson_corr",
 ]
+
+
+Bits = vgr.Bits
+"""A bit vector, possibly with `x` and `z` bits. `int(bits)` gives its value."""
+
+Signal = vgr.Signal
+"""A handle to a signal, from `ElaboratedDesign.signals`."""
+
+HammingDistanceTrace = vgr.HammingDistanceTrace
+"""A handle to a Hamming distance trace, from `ElaboratedDesign.trace_hamming_distance`."""
+
+
+class DesignBuilder:
+    """
+    Collects the Verilog sources of a design. `elaborate()` parses and elaborates
+    them into an `ElaboratedDesign`.
+
+    The stages follow the Rust API:
+
+        DesignBuilder -> ElaboratedDesign -> LoweredDesign -> (State, Design)
+
+    Signals and traces are set up on the `ElaboratedDesign`, since they are part
+    of what gets compiled. The compiled `Design` holds no simulation state: each
+    of its methods acts on a `State`, which can be forked to branch a simulation.
+    """
+
+    _inner: vgr.DesignBuilder
+
+    def __init__(
+        self,
+        sources: str | List[str] = [],
+        *,
+        defines: List[str] = [],
+        include_dirs: List[str] = [],
+    ) -> None:
+        self._inner = vgr.DesignBuilder()
+        # Sources are tokenized when they are added, so the macros and include
+        # directories have to be there first.
+        for define in defines:
+            self.define(define)
+        for include_dir in include_dirs:
+            self.add_include_dir(include_dir)
+        for source in _sources_list(sources):
+            self.add_source(source)
+
+    def add_source(self, path: str) -> Self:
+        self._inner.add_source(path)
+        return self
+
+    def add_source_str(self, source: str) -> Self:
+        """Add Verilog source code that is given as a string."""
+        self._inner.add_source_str(source)
+        return self
+
+    def define(self, name: str) -> Self:
+        """
+        Define the macro `name`, as with `` `define name``, for the sources added
+        after it.
+        """
+        self._inner.define(name)
+        return self
+
+    def add_include_dir(self, path: str) -> Self:
+        self._inner.add_include_dir(path)
+        return self
+
+    def elaborate(
+        self,
+        *,
+        top_level_module: str | None = None,
+        mode: Literal["two_value", "four_value"] = "two_value",
+    ) -> "ElaboratedDesign":
+        """
+        Parse and elaborate the sources, with two-valued or four-valued logic. The
+        builder is left as it is, so it can be elaborated again.
+        """
+        return ElaboratedDesign._from_py(
+            self._inner.elaborate(mode=mode, top_level_module=top_level_module)
+        )
+
+
+class ElaboratedSignals:
+    """The signals of an `ElaboratedDesign`, see `ElaboratedDesign.signals`."""
+
+    def __init__(self, design: vgr.ElaboratedDesign) -> None:
+        self._design = design
+
+    def resolve(self, name: str | List[str]) -> Signal:
+        """
+        A handle to read and write the signal `name`.
+
+        `name` is a hierarchical path from the top-level module, either dotted
+        (`"dut.core.state"`) or as a list of names.
+        """
+        return self._design.signal_handle(_signal_path(name))
+
+    def resolve_probe(self, name: str | List[str]) -> Signal:
+        """
+        Like `resolve`, but the signal can only be read. As nothing outside the
+        design drives it, the optimizer has more freedom than with `resolve`.
+        """
+        return self._design.probe_handle(_signal_path(name))
+
+
+class ElaboratedDesign:
+    """An elaborated design. `lower()` turns it into a `LoweredDesign`."""
+
+    _inner: vgr.ElaboratedDesign
+
+    @classmethod
+    def _from_py(cls, py: vgr.ElaboratedDesign) -> Self:
+        slf = cls.__new__(cls)
+        slf._inner = py
+        return slf
+
+    @property
+    def signals(self) -> ElaboratedSignals:
+        """Resolve signals, to read and write them in the compiled `Design`."""
+        return ElaboratedSignals(self._inner)
+
+    def annotate_sdf(self, path: str, *, scope: str | None = None) -> Self:
+        """
+        Annotate the delays in the SDF file at `path`, for the instance at the
+        hierarchical `scope` (e.g. `"tb.dut"`), or for the top-level module.
+        """
+        self._inner.annotate_sdf(path, scope)
+        return self
+
+    def annotate_specify(self) -> Self:
+        """
+        Annotate the delays of the `specify` blocks in the design, for all modules
+        that have them. Call it after any `annotate_sdf`, as the CLI does, and only
+        once.
+        """
+        self._inner.annotate_specify()
+        return self
+
+    def trace_vcd(self, path: str) -> Self:
+        """Dump a VCD trace of the whole design to `path`."""
+        self._inner.trace_vcd(path)
+        return self
+
+    def trace_hamming_distance(self) -> HammingDistanceTrace:
+        """
+        Add a trace of the Hamming distance over all signals in the design.
+
+        The trace records nothing until `Design.start_trace` starts it, and
+        recording costs nothing while it is stopped.
+        """
+        return self._inner.trace_hamming_distance()
+
+    def lower(self, *, opt_rounds: int = 2) -> "LoweredDesign":
+        """
+        Lower the design and run `opt_rounds` rounds of optimization over it.
+
+        This consumes the elaborated design: resolve all signals and add all
+        traces before lowering.
+        """
+        return LoweredDesign._from_py(self._inner.lower(opt_rounds))
+
+
+class LoweredDesign:
+    """A lowered design, ready to be compiled."""
+
+    _inner: vgr.LoweredDesign
+
+    @classmethod
+    def _from_py(cls, py: vgr.LoweredDesign) -> Self:
+        slf = cls.__new__(cls)
+        slf._inner = py
+        return slf
+
+    def to_bytecode(self) -> Tuple["State", "Design"]:
+        """Compile to bytecode, giving the initial state and the design."""
+        state, design = self._inner.to_bytecode()
+        return State._from_py(state), Design._from_py(design)
+
+    def to_cranelift(self) -> Tuple["State", "Design"]:
+        """Compile to native code, giving the initial state and the design."""
+        state, design = self._inner.to_cranelift()
+        return State._from_py(state), Design._from_py(design)
+
+
+class State:
+    """
+    The state of a simulation of a `Design`: the values of all signals, the
+    pending events and the traces.
+    """
+
+    _inner: vgr.State
+
+    @classmethod
+    def _from_py(cls, py: vgr.State) -> Self:
+        slf = cls.__new__(cls)
+        slf._inner = py
+        return slf
+
+    def fork(self) -> "State":
+        """An independent copy of this state, to continue the simulation from."""
+        return State._from_py(self._inner.fork())
+
+    @property
+    def time(self) -> int:
+        """The simulation time, in the precision of the design's timescale."""
+        return self._inner.time
+
+
+class HammingDistance(NamedTuple):
+    """
+    A recorded Hamming distance trace: at `time[i]`, `dist[i]` bits changed value
+    since the previous timestep. The first entry is the baseline, with a distance
+    of 0, at the time the trace was started.
+    """
+
+    time: "Array"
+    dist: "Array"
+
+
+class DesignSignals:
+    """The signals of a `Design`, see `Design.signals`."""
+
+    def __init__(self, design: vgr.Design) -> None:
+        self._design = design
+
+    def width(self, signal: Signal) -> int:
+        """The width of `signal` in bits."""
+        return self._design.signal_width(signal)
+
+    def set(self, state: State, signal: Signal, value: "Bits | int | str") -> None:
+        """
+        Write `value` into `signal`, where it stays until a driver of the signal
+        updates it.
+
+        `value` is a `Bits`, an `int` or a Verilog literal such as `"1'b0"` or
+        `"8'hzz"`. A value narrower than the signal is zero-extended. A negative
+        `int` is taken in two's complement.
+        """
+        bits = _to_bits(value, self._design.signal_width(signal))
+        self._design.set_signal(state._inner, signal, bits)
+
+    def get(self, state: State, signal: Signal) -> Bits:
+        """The current value of `signal`."""
+        return self._design.get_signal(state._inner, signal)
+
+
+class Design:
+    """
+    A compiled design. It holds no simulation state itself: every method takes the
+    `State` to act on.
+    """
+
+    _inner: vgr.Design
+
+    @classmethod
+    def _from_py(cls, py: vgr.Design) -> Self:
+        slf = cls.__new__(cls)
+        slf._inner = py
+        return slf
+
+    @property
+    def signals(self) -> DesignSignals:
+        """Read and write the signals resolved on the `ElaboratedDesign`."""
+        return DesignSignals(self._inner)
+
+    def run_for(self, state: State, duration: int) -> None:
+        """
+        Run `state` for `duration`, in the precision of the design's timescale,
+        past its current time.
+        """
+        self._inner.run_for(state._inner, duration)
+
+    def run_until(self, state: State, time: int) -> None:
+        """Run `state` until the absolute `time`."""
+        self._inner.run_until(state._inner, time)
+
+    def start_trace(self, state: State, trace: HammingDistanceTrace) -> None:
+        """
+        Start recording `trace` in `state` from its current time, with the current
+        signal values as the baseline. Anything recorded before is discarded.
+
+        A forked state carries the trace along: forking a state with a running
+        trace forks the recording too.
+        """
+        self._inner.start_trace(state._inner, trace)
+
+    def extract_trace(self, state: State, trace: HammingDistanceTrace) -> HammingDistance:
+        """Stop recording `trace` in `state` and take what it recorded."""
+        time, dist = self._inner.extract_trace(state._inner, trace)
+        return HammingDistance(time=Array._from_py(time), dist=Array._from_py(dist))
+
+
+_LITERAL = re.compile(
+    r"(?P<size>\d+)?'(?P<signed>[sS])?(?P<base>[bBoOdDhH])(?P<digits>[0-9a-fA-FxXzZ?_]+)"
+)
+
+
+def _to_bits(value: "Bits | int | str", width: int) -> Bits:
+    """`value` as a `Bits`, with integers and unsized literals `width` bits wide."""
+    if isinstance(value, Bits):
+        return value
+    if isinstance(value, bool):
+        value = int(value)
+    if isinstance(value, int):
+        if value < 0:
+            if value < -(1 << (width - 1)):
+                raise ValueError(f"{value} does not fit in {width} bits")
+            value &= (1 << width) - 1
+        if value >= 1 << width:
+            raise ValueError(f"{value} does not fit in {width} bits")
+        return Bits.from_hex(width, format(value, "x"))
+    if isinstance(value, str):
+        literal = value.replace(" ", "")
+        if literal.isdigit():
+            return _to_bits(int(literal), width)
+        m = _LITERAL.fullmatch(literal)
+        if m is None:
+            raise ValueError(f"invalid Verilog literal {value!r}")
+        size = int(m["size"]) if m["size"] else width
+        digits = m["digits"]
+        base = m["base"].lower()
+        if base == "d":
+            if any(c in "xXzZ?" for c in digits):
+                raise ValueError(f"x or z in a decimal literal is not supported: {value!r}")
+            n = int(digits.replace("_", ""))
+            if n >= 1 << size:
+                raise ValueError(f"{value!r} does not fit in {size} bits")
+            return Bits.from_hex(size, format(n, "x"))
+        parse = {"b": Bits.from_binary, "o": Bits.from_octal, "h": Bits.from_hex}[base]
+        return parse(size, digits)
+    raise TypeError(f"cannot write {_type_name(value)} into a signal")
+
+
+def _sources_list(sources: str | List[str]) -> List[str]:
+    return [sources] if isinstance(sources, str) else list(sources)
+
+
+def _signal_path(name: str | List[str]) -> List[str]:
+    return name.split(".") if isinstance(name, str) else list(name)
 
 
 class FromPy(Protocol):
@@ -459,7 +810,9 @@ class RunVector:
 
     def window_sum(self, *, by: Self, width: int, start: int, end: int) -> Self:
         return (
-            self.lazy().window_sum(by=by, width=width, start=start, end=end).compute()
+            self.lazy()
+            .window_sum(by=by.lazy(), width=width, start=start, end=end)
+            .compute()
         )
 
     def expand(self) -> Self:

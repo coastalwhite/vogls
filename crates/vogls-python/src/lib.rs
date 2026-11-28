@@ -14,7 +14,8 @@ mod vogls {
     use vogls::{BitsFormatOptions, StdWorld, VectorSize};
 
     use vogls_plan::agg::{build_array_agg, build_run_vector_agg};
-    use vogls_plan::array::{Array, ArrayGet, DslLazyArray, LazyArray};
+    use vogls_plan::array::{Array, ArrayGet, DslLazyArray, LazyArray, UIntArray};
+    use vogls_plan::buffer::Buffer;
     use vogls_plan::compute::{ComputeNode, GraphItem, display_dot};
     use vogls_plan::design::TimeUnit;
     use vogls_plan::dsl::DslNode;
@@ -35,71 +36,27 @@ mod vogls {
     use vogls_plan::value::{DslLazyValue, LazyValue, UIntValue, Value};
     use vogls_plan::window_sum::WindowSum;
 
+    /// A bit vector, possibly with `x` and `z` bits.
     #[pyo3::pyclass(frozen)]
     #[repr(transparent)]
     pub struct Bits {
         inner: vogls::Bits,
     }
 
-    #[pyo3::pyclass(frozen)]
-    #[repr(transparent)]
-    pub struct SignalRef {
-        inner: vogls::RtSignalKey,
+    fn parse_mode(mode: &str) -> PyResult<::vogls::LogicMode> {
+        match mode {
+            "two_value" => Ok(::vogls::LogicMode::TwoValue),
+            "four_value" => Ok(::vogls::LogicMode::FourValue),
+            other => Err(PyValueError::new_err(format!(
+                "unknown mode {other:?}; expected 'two_value' or 'four_value'"
+            ))),
+        }
     }
 
-    #[pyo3::pyclass]
-    pub struct Design {
-        inner: vogls::design::Design,
-    }
-
-    #[pyo3::pyclass]
-    #[repr(transparent)]
-    pub struct Snapshot {
-        inner: Arc<Mutex<vogls::design::DesignState>>,
-    }
-
+    /// Collects the Verilog sources of a design.
     #[pyo3::pyclass]
     pub struct DesignBuilder {
-        inner: Arc<Mutex<::vogls::DesignBuilder>>,
-    }
-
-    #[pyo3::pyclass]
-    pub struct ParsedDesign {
-        inner: ::vogls::sync::ParsedDesign,
-    }
-
-    #[pyo3::pyclass]
-    pub struct ElaboratedDesign {
-        inner: ::vogls::sync::ElaboratedDesign,
-    }
-
-    #[pyo3::pyclass]
-    pub struct LoweredDesign {
-        inner: ::vogls::LoweredDesign,
-    }
-
-    #[pyo3::pyclass(frozen, eq, eq_int, from_py_object)]
-    #[derive(PartialEq, Clone)]
-    pub enum LogicMode {
-        TwoValue,
-        FourValue,
-    }
-
-    impl From<::vogls::LogicMode> for LogicMode {
-        fn from(value: vogls::LogicMode) -> Self {
-            match value {
-                vogls::LogicMode::TwoValue => Self::TwoValue,
-                vogls::LogicMode::FourValue => Self::FourValue,
-            }
-        }
-    }
-    impl From<LogicMode> for ::vogls::LogicMode {
-        fn from(value: LogicMode) -> vogls::LogicMode {
-            match value {
-                LogicMode::TwoValue => vogls::LogicMode::TwoValue,
-                LogicMode::FourValue => vogls::LogicMode::FourValue,
-            }
-        }
+        inner: ::vogls::DesignBuilder,
     }
 
     #[pymethods]
@@ -107,93 +64,416 @@ mod vogls {
         #[new]
         pub fn new() -> Self {
             DesignBuilder {
-                inner: Arc::new(Mutex::new(::vogls::DesignBuilder::new())),
+                inner: ::vogls::DesignBuilder::new(),
             }
         }
 
-        pub fn add_source(&mut self, path: PathBuf) -> PyResult<()> {
-            self.inner
-                .lock()
-                .unwrap()
-                .add_source(&path)
-                .map_err(|_| PyValueError::new_err("failed to tokenize"))?;
-            Ok(())
-        }
-        pub fn add_source_str(&mut self, content: String) -> PyResult<()> {
-            self.inner
-                .lock()
-                .unwrap()
-                .add_source_str(content)
-                .map_err(|_| PyValueError::new_err("failed to tokenize"))?;
-            Ok(())
+        pub fn add_source(&mut self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+            let inner = &mut self.inner;
+            py.detach(|| inner.add_source(&path).map(|_| ()))
+                .map_err(|_| PyValueError::new_err(format!("failed to read {}", path.display())))
         }
 
-        pub fn parse(&self) -> PyResult<ParsedDesign> {
-            let inner = self.inner.lock().unwrap().clone();
-            let design = ::vogls::sync::ParsedDesign::parse(inner)
-                .map_err(|_| PyValueError::new_err("failed to parse"))?;
-            Ok(ParsedDesign { inner: design })
+        pub fn add_source_str(&mut self, py: Python<'_>, content: String) -> PyResult<()> {
+            let inner = &mut self.inner;
+            py.detach(|| inner.add_source_str(content).map(|_| ()))
+                .map_err(|_| PyValueError::new_err("failed to tokenize"))
+        }
+
+        pub fn define(&mut self, name: &str) {
+            self.inner
+                .define_macro(name, ::vogls::design::Macro::default());
+        }
+
+        pub fn add_include_dir(&mut self, path: PathBuf) {
+            self.inner.push_include_dir(path);
+        }
+
+        /// Parse and elaborate the sources. The builder is left as it is, so it can be elaborated
+        /// again.
+        #[pyo3(signature = (mode = "two_value", top_level_module = None))]
+        pub fn elaborate(
+            &self,
+            py: Python<'_>,
+            mode: &str,
+            top_level_module: Option<String>,
+        ) -> PyResult<ElaboratedDesign> {
+            let mode = parse_mode(mode)?;
+            let mut builder = self.inner.clone();
+            if mode == ::vogls::LogicMode::TwoValue {
+                builder.define_macro(
+                    "__VOGLS__TWO_VALUE_LOGIC",
+                    ::vogls::design::Macro::default(),
+                );
+            }
+            let design = py.detach(|| {
+                let parsed = ::vogls::sync::ParsedDesign::parse(builder)
+                    .map_err(|err| PyValueError::new_err(format!("failed to parse: {err}")))?;
+                parsed
+                    .elaborate(mode, top_level_module)
+                    .map_err(|_| PyValueError::new_err("failed to elaborate"))
+            })?;
+            Ok(ElaboratedDesign {
+                inner: Some(design),
+                plugins: Vec::new(),
+                specify_annotated: false,
+            })
         }
     }
 
+    /// A handle to a signal, valid in every design compiled from the elaborated design it was
+    /// resolved in.
+    #[pyo3::pyclass(frozen)]
+    pub struct Signal {
+        handle: ::vogls::SignalHandle,
+        path: Vec<String>,
+        writable: bool,
+    }
+
     #[pymethods]
-    impl ParsedDesign {
-        #[pyo3(signature = (mode = LogicMode::TwoValue, top_level_module = None))]
-        pub fn elaborate(
-            &self,
-            mode: LogicMode,
-            top_level_module: Option<String>,
-        ) -> PyResult<ElaboratedDesign> {
+    impl Signal {
+        #[getter]
+        pub fn path(&self) -> Vec<String> {
+            self.path.clone()
+        }
+
+        #[getter]
+        pub fn writable(&self) -> bool {
+            self.writable
+        }
+
+        fn __repr__(&self) -> String {
+            format!("Signal({:?})", self.path.join("."))
+        }
+    }
+
+    /// A handle to a Hamming distance trace, see `ElaboratedDesign.trace_hamming_distance`.
+    #[pyo3::pyclass(frozen)]
+    pub struct HammingDistanceTrace {
+        plugin: usize,
+    }
+
+    #[pyo3::pyclass]
+    pub struct ElaboratedDesign {
+        inner: Option<::vogls::sync::ElaboratedDesign>,
+        plugins: Vec<Box<dyn ::vogls::VoglsPlugin>>,
+        /// Whether the specify blocks have been annotated, which can only be done once.
+        specify_annotated: bool,
+    }
+
+    impl ElaboratedDesign {
+        fn design(&mut self) -> PyResult<&mut ::vogls::sync::ElaboratedDesign> {
             self.inner
-                .clone()
-                .elaborate(mode.into(), top_level_module)
-                .map(|inner| ElaboratedDesign { inner })
-                .map_err(|_| PyValueError::new_err("failed to elaborate"))
+                .as_mut()
+                .ok_or_else(|| PyValueError::new_err("the design has already been lowered"))
         }
     }
 
     #[pymethods]
     impl ElaboratedDesign {
-        #[pyo3(signature = ())]
-        pub fn lower(&self) -> PyResult<LoweredDesign> {
-            self.inner
-                .clone()
-                .lower(vec![])
-                .map(|inner| LoweredDesign { inner })
-                .map_err(|_| PyValueError::new_err("failed to elaborate"))
+        /// Resolve the signal at the hierarchical `path`, relative to the top-level module, so
+        /// it can be read and written.
+        pub fn signal_handle(&mut self, path: Vec<String>) -> PyResult<Signal> {
+            let handle = self.design()?.signal_handle(&path);
+            signal_or_err(handle, path, true)
+        }
+
+        /// Like `signal_handle`, but the signal can only be read. This leaves the optimizer free
+        /// to assume nothing outside the design drives it.
+        pub fn probe_handle(&mut self, path: Vec<String>) -> PyResult<Signal> {
+            let handle = self.design()?.probe_handle(&path);
+            signal_or_err(handle, path, false)
+        }
+
+        #[pyo3(signature = (path, scope = None))]
+        pub fn annotate_sdf(
+            &mut self,
+            py: Python<'_>,
+            path: PathBuf,
+            scope: Option<String>,
+        ) -> PyResult<()> {
+            let design = self.design()?;
+            py.detach(|| design.annotate_sdf(&path, scope.as_deref()))
+                .map_err(|err| PyValueError::new_err(format!("failed to annotate SDF: {err}")))
+        }
+
+        pub fn annotate_specify(&mut self, py: Python<'_>) -> PyResult<()> {
+            if self.specify_annotated {
+                return Err(PyValueError::new_err(
+                    "the specify blocks have already been annotated",
+                ));
+            }
+            let design = self.design()?;
+            py.detach(|| design.annotate_specify()).map_err(|err| {
+                PyValueError::new_err(format!("failed to annotate specify blocks: {err}"))
+            })?;
+            self.specify_annotated = true;
+            Ok(())
+        }
+
+        pub fn trace_vcd(&mut self, path: PathBuf) -> PyResult<()> {
+            self.design()?.trace_vcd(path);
+            Ok(())
+        }
+
+        pub fn trace_hamming_distance(&mut self) -> PyResult<HammingDistanceTrace> {
+            self.design()?;
+            self.plugins
+                .push(Box::new(vogls_trace::HammingDistancePlugin::stopped()));
+            Ok(HammingDistanceTrace {
+                plugin: self.plugins.len() - 1,
+            })
+        }
+
+        /// Lower the design and run `opt_rounds` rounds of optimization over it.
+        #[pyo3(signature = (opt_rounds = 2))]
+        pub fn lower(&mut self, py: Python<'_>, opt_rounds: u8) -> PyResult<LoweredDesign> {
+            self.design()?;
+            let design = self.inner.take().unwrap();
+            let plugins = std::mem::take(&mut self.plugins);
+            py.detach(|| {
+                let mut design = design
+                    .lower(plugins)
+                    .map_err(|_| PyValueError::new_err("failed to lower"))?;
+                design.optimize(::vogls::Optimizations {
+                    rounds: opt_rounds,
+                    flags: ::vogls::OptFlags::ALL,
+                });
+                Ok(LoweredDesign {
+                    inner: Some(design),
+                })
+            })
+        }
+    }
+
+    fn signal_or_err(
+        handle: Option<::vogls::SignalHandle>,
+        path: Vec<String>,
+        writable: bool,
+    ) -> PyResult<Signal> {
+        match handle {
+            Some(handle) => Ok(Signal {
+                handle,
+                path,
+                writable,
+            }),
+            None => Err(PyValueError::new_err(format!(
+                "no signal {:?} in the design",
+                path.join(".")
+            ))),
+        }
+    }
+
+    #[pyo3::pyclass]
+    pub struct LoweredDesign {
+        inner: Option<::vogls::LoweredDesign>,
+    }
+
+    impl LoweredDesign {
+        fn compile(
+            &mut self,
+            py: Python<'_>,
+            f: impl FnOnce(
+                ::vogls::LoweredDesign,
+            ) -> Result<
+                (::vogls::Design, ::vogls::DesignState),
+                Box<dyn std::error::Error>,
+            > + Send,
+        ) -> PyResult<(State, Design)> {
+            let design = self
+                .inner
+                .take()
+                .ok_or_else(|| PyValueError::new_err("the design has already been compiled"))?;
+            let (design, state) = py
+                .detach(|| f(design).map_err(|err| err.to_string()))
+                .map_err(|err| PyValueError::new_err(format!("failed to compile: {err}")))?;
+            Ok((
+                State { inner: state },
+                Design {
+                    inner: Arc::new(design),
+                },
+            ))
         }
     }
 
     #[pymethods]
+    #[allow(clippy::wrong_self_convention)]
     impl LoweredDesign {
-        #[pyo3(signature = ())]
-        pub fn to_bytecode(&self) -> PyResult<(Design, Snapshot)> {
-            self.inner
-                .clone()
-                .to_bytecode()
-                .map(|(design, state)| {
-                    let design = Design { inner: design };
-                    let state = Snapshot {
-                        inner: Arc::new(Mutex::new(state)),
-                    };
-                    (design, state)
-                })
-                .map_err(|_| PyValueError::new_err("failed to compile"))
+        /// Compile to bytecode, giving the initial state and the design.
+        pub fn to_bytecode(&mut self, py: Python<'_>) -> PyResult<(State, Design)> {
+            self.compile(py, ::vogls::LoweredDesign::to_bytecode)
         }
 
-        #[pyo3(signature = ())]
-        pub fn compile(&self) -> PyResult<(Design, Snapshot)> {
+        /// Compile to native code with Cranelift, giving the initial state and the design.
+        pub fn to_cranelift(&mut self, py: Python<'_>) -> PyResult<(State, Design)> {
+            self.compile(py, ::vogls::LoweredDesign::to_cranelift)
+        }
+    }
+
+    /// A compiled design. It holds no simulation state itself: every method takes the `State`
+    /// to act on.
+    #[pyo3::pyclass(frozen)]
+    pub struct Design {
+        inner: Arc<::vogls::Design>,
+    }
+
+    /// The state of a simulation of a `Design`.
+    #[pyo3::pyclass(skip_from_py_object)]
+    #[derive(Clone)]
+    pub struct State {
+        inner: ::vogls::DesignState,
+    }
+
+    #[pymethods]
+    impl State {
+        /// An independent copy of this state.
+        pub fn fork(&self, py: Python<'_>) -> Self {
+            py.detach(|| self.clone())
+        }
+
+        /// The current simulation time, in the precision of the design's timescale.
+        #[getter]
+        pub fn time(&self) -> u64 {
+            self.inner.runtime().time
+        }
+    }
+
+    impl Design {
+        fn trace<'a>(
+            state: &'a mut State,
+            trace: &HammingDistanceTrace,
+        ) -> PyResult<&'a mut vogls_trace::RtHammingDistance> {
+            let plugin = state
+                .inner
+                .plugins_mut()
+                .get_mut(trace.plugin)
+                .ok_or_else(|| PyValueError::new_err("the trace is not part of this design"))?;
+            (plugin.as_mut() as &mut dyn std::any::Any)
+                .downcast_mut::<vogls_trace::RtHammingDistance>()
+                .ok_or_else(|| PyValueError::new_err("the trace is not part of this design"))
+        }
+    }
+
+    #[pymethods]
+    impl Design {
+        /// Run the simulation until `time`, in the precision of the design's timescale.
+        pub fn run_until(
+            &self,
+            py: Python<'_>,
+            mut state: PyRefMut<State>,
+            time: u64,
+        ) -> PyResult<()> {
+            let state = &mut state.inner;
+            py.detach(|| {
+                self.inner
+                    .run(state, &mut StdWorld::new(), time)
+                    .map_err(|e| PyException::new_err(e.to_string()))
+            })
+        }
+
+        /// Run the simulation for `duration` past its current time.
+        pub fn run_for(
+            &self,
+            py: Python<'_>,
+            state: PyRefMut<State>,
+            duration: u64,
+        ) -> PyResult<()> {
+            let time = state
+                .inner
+                .runtime()
+                .time
+                .checked_add(duration)
+                .ok_or_else(|| PyValueError::new_err("simulation time overflows"))?;
+            self.run_until(py, state, time)
+        }
+
+        /// The width of `signal` in bits.
+        pub fn signal_width(&self, signal: &Signal) -> u32 {
+            self.inner.resolve_handle_width(signal.handle).get()
+        }
+
+        /// Write `value` into `signal`, where it stays until a driver of the signal updates it.
+        ///
+        /// A narrower `value` is zero-extended. A wider one is an error, unless the bits that
+        /// do not fit are all zero.
+        pub fn set_signal(
+            &self,
+            mut state: PyRefMut<State>,
+            signal: &Signal,
+            value: &Bits,
+        ) -> PyResult<()> {
+            if !signal.writable {
+                return Err(PyValueError::new_err(format!(
+                    "{} was resolved with probe_handle and cannot be written",
+                    signal.__repr__()
+                )));
+            }
+            let width = self.inner.resolve_handle_width(signal.handle);
+            let mut bits = value.inner.clone_lowering_mode();
+            if bits.size() > width {
+                let fits = bits.truncate(width).zero_extend(bits.size()) == bits;
+                if !fits {
+                    return Err(PyValueError::new_err(format!(
+                        "a {}-bit value does not fit {}, which is {} bits wide",
+                        bits.size(),
+                        signal.__repr__(),
+                        width
+                    )));
+                }
+            }
+            if bits.size() != width {
+                bits = bits.truncate_or_zero_extend(width);
+            }
+            if bits.contains_special()
+                && self.inner.handle_mode(signal.handle) == ::vogls::LogicMode::TwoValue
+            {
+                return Err(PyValueError::new_err(format!(
+                    "cannot write x or z bits into the two-valued {}",
+                    signal.__repr__()
+                )));
+            }
             self.inner
-                .clone()
-                .to_cranelift()
-                .map(|(design, state)| {
-                    let design = Design { inner: design };
-                    let state = Snapshot {
-                        inner: Arc::new(Mutex::new(state)),
-                    };
-                    (design, state)
-                })
-                .map_err(|_| PyValueError::new_err("failed to compile"))
+                .write_handle(&mut state.inner, signal.handle, &bits);
+            Ok(())
+        }
+
+        /// The current value of `signal`.
+        pub fn get_signal(&self, state: PyRef<State>, signal: &Signal) -> Bits {
+            Bits {
+                inner: self.inner.read_handle(&state.inner, signal.handle),
+            }
+        }
+
+        /// Start recording `trace` from the current time, with the current values as the
+        /// baseline. Anything recorded before is discarded.
+        pub fn start_trace(
+            &self,
+            mut state: PyRefMut<State>,
+            trace: &HammingDistanceTrace,
+        ) -> PyResult<()> {
+            let runtime = state.inner.runtime();
+            let (time, heap) = (runtime.time, runtime.heap.clone());
+            Self::trace(&mut state, trace)?.start(time, &heap);
+            Ok(())
+        }
+
+        /// Stop recording `trace` and take what it recorded, as the arrays `(time, dist)`: at
+        /// `time[i]` the values of `dist[i]` bits changed since the previous timestep. The first
+        /// entry is the baseline set by `start_trace`, with a distance of 0.
+        pub fn extract_trace(
+            &self,
+            mut state: PyRefMut<State>,
+            trace: &HammingDistanceTrace,
+        ) -> PyResult<(PyArray, PyArray)> {
+            let trace = Self::trace(&mut state, trace)?;
+            if !trace.is_running() {
+                return Err(PyValueError::new_err(
+                    "the trace is not running; call start_trace first",
+                ));
+            }
+            let (times, distances) = trace.stop();
+            let array = |v| PyArray(Array::UInts(UIntArray::U64(Buffer::from_vec(v))));
+            Ok((array(times), array(distances)))
         }
     }
 
@@ -265,32 +545,6 @@ mod vogls {
     }
 
     #[pymethods]
-    impl Design {
-        fn run(&self, py: Python<'_>, snapshot: Py<Snapshot>, time: u64) -> PyResult<()> {
-            let snapshot = snapshot.borrow(py).inner.clone();
-            py.detach(|| {
-                self.inner
-                    .run(&mut snapshot.lock().unwrap(), &mut StdWorld::new(), time)
-                    .map_err(|e| PyException::new_err(e.to_string()))
-            })
-        }
-    }
-
-    #[pymethods]
-    impl Snapshot {
-        pub fn fork(&self) -> Self {
-            let state = self.inner.lock().unwrap().clone();
-            Self {
-                inner: Arc::new(Mutex::new(state)),
-            }
-        }
-
-        pub fn time(&self) -> u64 {
-            self.inner.lock().unwrap().runtime().time
-        }
-    }
-
-    #[pymethods]
     impl Bits {
         #[staticmethod]
         pub fn from_binary(size: vogls::VectorSize, value: &str) -> PyResult<Self> {
@@ -306,6 +560,70 @@ mod vogls {
                 inner: vogls::Bits::parse_hexadecimal(value, size)
                     .map_err(|_| PyValueError::new_err("invalid binary"))?,
             })
+        }
+
+        #[staticmethod]
+        pub fn from_octal(size: vogls::VectorSize, value: &str) -> PyResult<Self> {
+            Ok(Self {
+                inner: vogls::bits::parse::parse_bits_octal(value, size)
+                    .map_err(|_| PyValueError::new_err("invalid octal"))?,
+            })
+        }
+
+        /// `size` random bits from a generator seeded with `seed`.
+        #[staticmethod]
+        #[pyo3(signature = (size, seed, two_value_logic=true))]
+        pub fn random_from_seed(size: vogls::VectorSize, seed: u64, two_value_logic: bool) -> Self {
+            Self {
+                inner: vogls::bits::random::rand_bits_from_seed(
+                    size,
+                    if two_value_logic {
+                        vogls::bits::Mode::TwoValue
+                    } else {
+                        vogls::bits::Mode::FourValue
+                    },
+                    seed,
+                ),
+            }
+        }
+
+        /// Whether any of the bits is `x` or `z`.
+        #[getter]
+        pub fn has_unknown(&self) -> bool {
+            self.inner.contains_special()
+        }
+
+        pub fn to_binary(&self) -> String {
+            self.inner
+                .display(&BitsFormatOptions {
+                    prefix: false,
+                    base: vogls::BitsFormatBase::Binary,
+                    separator: None,
+                    align: None,
+                    signed: false,
+                    fill: '0',
+                    width: vogls::BitsFormatWidth::Expand,
+                })
+                .to_string()
+        }
+
+        fn __int__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+            if self.inner.contains_special() {
+                return Err(PyValueError::new_err(format!(
+                    "cannot convert {} with x or z bits to int",
+                    self.__repr__()
+                )));
+            }
+            py.get_type::<pyo3::types::PyInt>()
+                .call1((self.to_hex(), 16))
+        }
+
+        fn __repr__(&self) -> String {
+            format!("{}'h{}", self.inner.size(), self.to_hex().to_lowercase())
+        }
+
+        fn __eq__(&self, other: &Self) -> bool {
+            self.inner.clone_lowering_mode() == other.inner.clone_lowering_mode()
         }
 
         #[staticmethod]
@@ -467,16 +785,26 @@ mod vogls {
         }
     }
 
-    fn lazy_compute<Dsl: DslNode, Lazy: ComputeNode + GraphItem>(
+    /// Compute `dsl` without holding the GIL, so that compiling and running designs does not
+    /// block other Python threads. Python callbacks in the plan re-acquire it themselves.
+    fn lazy_compute<Dsl: DslNode + Sync, Lazy: ComputeNode + GraphItem>(
+        overrides: &Bound<ConfigOverrides>,
         dsl: &Dsl,
-        overrides: &ConfigOverrides,
-    ) -> PyResult<Lazy::Output> {
-        let (lazy_key, mut graph) = vogls_plan::dsl::convert(dsl)?;
-        let gbl_cfg = CONFIG.lock().unwrap();
-        let cfg = gbl_cfg.with_overrides(overrides);
-        drop(gbl_cfg);
-        let ctx = vogls_plan::compute::ComputeContext::new(cfg.num_threads);
-        let result = vogls_plan::compute::compute::<Lazy>(lazy_key, &mut graph, &ctx)?;
+    ) -> PyResult<Lazy::Output>
+    where
+        Lazy::Output: Send,
+    {
+        let py = overrides.py();
+        let overrides = overrides.borrow();
+        let overrides = overrides.deref();
+        let result = py.detach(|| {
+            let (lazy_key, mut graph) = vogls_plan::dsl::convert(dsl)?;
+            let gbl_cfg = CONFIG.lock().unwrap();
+            let cfg = gbl_cfg.with_overrides(overrides);
+            drop(gbl_cfg);
+            let ctx = vogls_plan::compute::ComputeContext::new(cfg.num_threads);
+            vogls_plan::compute::compute::<Lazy>(lazy_key, &mut graph, &ctx)
+        })?;
         Ok(result)
     }
     fn lazy_dot_string<Dsl: DslNode>(dsl: &Dsl) -> PyResult<String> {
@@ -650,7 +978,7 @@ mod vogls {
     #[pymethods]
     impl PyLazyPlan {
         pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyPlan> {
-            lazy_compute::<_, LazyPlan>(&self.0, overrides.borrow().deref()).map(PyPlan)
+            lazy_compute::<_, LazyPlan>(&overrides, &self.0).map(PyPlan)
         }
         pub fn to_dot_graph(&self) -> PyResult<String> {
             lazy_dot_string::<_>(&self.0)
@@ -702,7 +1030,7 @@ mod vogls {
     #[pymethods]
     impl PyLazyArray {
         pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyArray> {
-            lazy_compute::<_, LazyArray>(&self.0, overrides.borrow().deref()).map(PyArray)
+            lazy_compute::<_, LazyArray>(&overrides, &self.0).map(PyArray)
         }
         pub fn to_dot_graph(&self) -> PyResult<String> {
             lazy_dot_string::<_>(&self.0)
@@ -868,7 +1196,7 @@ mod vogls {
     #[pymethods]
     impl PyLazyValue {
         pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyValue> {
-            lazy_compute::<_, LazyValue>(&self.0, overrides.borrow().deref()).map(PyValue)
+            lazy_compute::<_, LazyValue>(&overrides, &self.0).map(PyValue)
         }
         pub fn to_dot_graph(&self) -> PyResult<String> {
             lazy_dot_string::<_>(&self.0)
@@ -957,7 +1285,7 @@ mod vogls {
     #[pyo3::pymethods]
     impl PyLazyRunVector {
         pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyRunVector> {
-            lazy_compute::<_, LazyRunVector>(&self.0, overrides.borrow().deref()).map(PyRunVector)
+            lazy_compute::<_, LazyRunVector>(&overrides, &self.0).map(PyRunVector)
         }
         pub fn to_dot_graph(&self) -> PyResult<String> {
             lazy_dot_string::<_>(&self.0)
@@ -1035,6 +1363,14 @@ mod vogls {
 
     #[pyo3::pymethods]
     impl PyRunVector {
+        pub fn lazy(&self) -> PyLazyRunVector {
+            PyLazyRunVector(
+                Output::RunVector(self.0.clone())
+                    .to_lazy_dsl()
+                    .extract_run_vector(),
+            )
+        }
+
         #[getter]
         pub fn __array_interface__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
             vogls_plan::numpy::run_vector_to_array_interface(py, &self.0)

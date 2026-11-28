@@ -166,6 +166,15 @@ impl<'a> ElaboratedDesign<'a> {
         self
     }
 
+    pub fn resolve_path<S: AsRef<str>>(&self, path: &[S]) -> Option<SymbolId> {
+        let mut symbol = *self.table.roots().first()?;
+        for name in path {
+            let ident = self.ident_table().get(name.as_ref())?;
+            symbol = self.table.resolve(symbol, ident)?;
+        }
+        Some(symbol)
+    }
+
     pub fn get_signal_handle(&mut self, symbol: SymbolId) -> Option<SignalHandle> {
         let VSymbol::Signal(net) = &self.table[symbol].content else {
             return None;

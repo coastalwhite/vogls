@@ -1,11 +1,12 @@
 //! Contains Sync wrappers for the Design API.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use vogls_ir::LogicMode;
 use vogls_verilog::arena::Arena;
 
-use crate::{LoweredDesign, VoglsPlugin};
+use crate::{LoweredDesign, SignalHandle, VoglsPlugin};
 
 #[derive(Clone)]
 pub struct ParsedDesign {
@@ -50,6 +51,34 @@ pub struct ElaboratedDesign {
 }
 
 impl ElaboratedDesign {
+    pub fn signal_handle<S: AsRef<str>>(&mut self, path: &[S]) -> Option<SignalHandle> {
+        let symbol = self.design.resolve_path(path)?;
+        self.design.get_signal_handle(symbol)
+    }
+
+    pub fn probe_handle<S: AsRef<str>>(&mut self, path: &[S]) -> Option<SignalHandle> {
+        let symbol = self.design.resolve_path(path)?;
+        self.design.get_probe_handle(symbol)
+    }
+
+    pub fn annotate_sdf(&mut self, path: &Path, scope: Option<&str>) -> Result<(), String> {
+        self.design
+            .annotate_sdf(path, scope)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn annotate_specify(&mut self) -> Result<(), String> {
+        self.design
+            .annotate_specify()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn trace_vcd(&mut self, path: impl Into<PathBuf>) {
+        self.design.trace_vcd(path);
+    }
+
     pub fn lower(self, plugins: Vec<Box<dyn VoglsPlugin>>) -> Result<LoweredDesign, ()> {
         self.design.lower(plugins).map_err(|_| ())
     }
