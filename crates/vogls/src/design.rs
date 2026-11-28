@@ -169,6 +169,19 @@ impl Design {
         self.set_signal(state, RtSignal { key, slice }, bits);
     }
 
+    pub fn read_handle(&self, state: &DesignState, handle: SignalHandle) -> Bits {
+        let RtSignal { key, slice } = self.resolve_handle(handle);
+        let bits = self.get_signal(state, RtSignal { key, slice: None });
+        match slice {
+            None => bits,
+            Some(slice) => bits.slicez(slice.lsb(), slice.width()),
+        }
+    }
+
+    pub fn handle_mode(&self, handle: SignalHandle) -> LogicMode {
+        self.signal_mode[self.resolve_handle(handle).key.as_usize()]
+    }
+
     pub fn resolve_handle_width(&self, signal: SignalHandle) -> VectorSize {
         let (net, _) = self.resolve_handle_sym(signal);
         net.ty.bit_length()

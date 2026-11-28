@@ -50,14 +50,35 @@ impl ShadowHeap {
 ///
 /// Signals are registered as probes, which only read the design, so tracing them does not get in
 /// the way of optimizing their drivers.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct HammingDistancePlugin {
     handles: Vec<SignalHandle>,
+    /// Whether the trace records from the start of the simulation, or waits for
+    /// [`RtHammingDistance::start`].
+    running: bool,
+}
+
+impl Default for HammingDistancePlugin {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl HammingDistancePlugin {
+    /// A trace that records from the start of the simulation.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            handles: Vec::new(),
+            running: true,
+        }
+    }
+
+    /// A trace that records nothing until [`RtHammingDistance::start`].
+    pub fn stopped() -> Self {
+        Self {
+            handles: Vec::new(),
+            running: false,
+        }
     }
 }
 
@@ -91,6 +112,7 @@ impl vogls::VoglsPlugin for HammingDistancePlugin {
             tracked: tracked.into(),
             signal_to_heap: ctx.signal_to_heap.clone(),
             signal_mode: ctx.signal_mode.clone(),
+            running: self.running,
             shadow: None,
             times: Vec::new(),
             distances: Vec::new(),
@@ -105,6 +127,8 @@ pub struct RtHammingDistance {
     tracked: Arc<[bool]>,
     signal_to_heap: Arc<[HeapRef]>,
     signal_mode: Arc<[LogicMode]>,
+    /// Whether timesteps are recorded.
+    running: bool,
     /// The heap at the end of the previous timestep, `None` before the first timestep.
     shadow: Option<ShadowHeap>,
 
@@ -113,6 +137,31 @@ pub struct RtHammingDistance {
 }
 
 impl RtHammingDistance {
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Start recording at `time`, with `heap` as the baseline the first distance is taken
+    /// against. Whatever was recorded before is discarded.
+    pub fn start(&mut self, time: u64, heap: &Heap) {
+        self.running = true;
+        self.shadow = Some(ShadowHeap::new(heap.clone()));
+        self.times.clear();
+        self.distances.clear();
+        self.times.push(time);
+        self.distances.push(0);
+    }
+
+    /// Stop recording and take the `(times, distances)` recorded so far.
+    pub fn stop(&mut self) -> (Vec<u64>, Vec<u64>) {
+        self.running = false;
+        self.shadow = None;
+        (
+            std::mem::take(&mut self.times),
+            std::mem::take(&mut self.distances),
+        )
+    }
+
     fn record(&mut self, time: u64, heap: &Heap, txs: &[RtSignalKey]) {
         if self.shadow.is_none() {
             self.shadow = Some(ShadowHeap::new(heap.clone()));
@@ -203,11 +252,14 @@ impl vogls::runtime::plugins::RuntimePlugin for RtHammingDistance {
     }
 
     fn timestep(&mut self, state: &mut vogls::runtime::RuntimeState, txs: &[RtSignalKey]) {
+        if !self.running {
+            return;
+        }
         self.record(state.time, &state.heap, txs);
     }
 
     fn finish(&mut self, state: &mut vogls::runtime::RuntimeState, txs: &[RtSignalKey]) {
-        if txs.is_empty() {
+        if !self.running || txs.is_empty() {
             return;
         }
 
