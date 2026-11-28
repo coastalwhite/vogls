@@ -56,6 +56,9 @@ build-site-pipeline-explorer:
     {{just_executable()}} {{justfile_directory()}}/tools/pipeline-explorer/build-site
     cp -r {{justfile_directory()}}/tools/pipeline-explorer/webapp/dist site/pipeline-explorer
 
+build-dist-wheel:
+    maturin build --profile dist-release --config .cargo/dist.toml --manifest-path crates/vogls-python/Cargo.toml --features tailcall
+
 deps: deps-git deps-rs deps-py
 
 deps-git:
