@@ -59,6 +59,9 @@ build-site-pipeline-explorer:
 build-dist-wheel:
     maturin build --profile dist-release --config .cargo/dist.toml --manifest-path crates/vogls-python/Cargo.toml --features tailcall
 
+build-dist-cli:
+    cargo build --bin vogls --profile dist-release --config .cargo/dist.toml --features tailcall
+
 deps: deps-git deps-rs deps-py
 
 deps-git:
