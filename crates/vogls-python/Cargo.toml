@@ -10,11 +10,16 @@ doc = false
 
 [dependencies]
 pyo3.workspace = true
-vogls = { workspace = true, features = ["random", "unstable", "native"] }
+vogls = { workspace = true, features = ["random", "unstable"] }
 vogls-trace.workspace = true
 vogls-plan = { workspace = true, features = ["python"] }
 rand.workspace = true
 hashbrown.workspace = true
+
+[features]
+default = ["native"]
+native = ["vogls/native"]
+tailcall = ["vogls/tailcall"]
 
 [lints]
 workspace = true

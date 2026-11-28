@@ -59,6 +59,12 @@ debug = true
 inherits = "dev"
 opt-level = 3
 
+[profile.dist-release]
+inherits = "release"
+codegen-units = 1
+debug = false
+lto = "fat"
+
 [workspace.lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(vm_profile)'] }
 
