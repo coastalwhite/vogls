@@ -141,12 +141,12 @@
             packages.vogls = rustPlatform.buildRustPackage {
               name = "vogls";
               src = ./.;
-              buildType = "dist-release";
+              buildType = "dist";
               cargoBuildFlags = [
                 "--bin"
                 "vogls"
                 "--config"
-                ".cargo/dist.toml"
+                "${./.cargo/dist.toml}"
               ];
               meta.mainProgram = "vogls";
               cargoLock.lockFile = ./Cargo.lock;

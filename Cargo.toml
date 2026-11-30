@@ -59,7 +59,7 @@ debug = true
 inherits = "dev"
 opt-level = 3
 
-[profile.dist-release]
+[profile.dist]
 inherits = "release"
 codegen-units = 1
 debug = false
