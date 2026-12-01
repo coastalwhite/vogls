@@ -91,6 +91,15 @@ function showProgress(cycles: number | null, note?: string) {
 }
 showProgress(null);
 
+function describeError(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+}
+
+function settleStatus(ok: boolean) {
+    if (pending > 0) return;
+    simStatusElem.innerHTML = ok ? `<img src="check.svg"/>` : "";
+}
+
 worker.onmessage = (e: MessageEvent<WorkerReply>) => {
     const reply = e.data;
     if (reply.kind === "progress") {
@@ -102,18 +111,22 @@ worker.onmessage = (e: MessageEvent<WorkerReply>) => {
         return;
     }
 
-    pending -= 1;
-    if ("error" in reply) {
-        // Keep showing the last good trace; the message says why it is stale.
-        showError(reply.error);
-        if (pending == 0) simStatusElem.innerHTML = "";
-        return;
-    }
-
-    clearError();
-    setTrace(reply.trace as Trace);
-    if (pending == 0) {
-        simStatusElem.innerHTML = `<img src="check.svg"/>`;
+    pending = Math.max(0, pending - 1);
+    let ok = false;
+    try {
+        if ("error" in reply) {
+            // Keep showing the last good trace; the message says why it is stale.
+            showError(reply.error);
+            return;
+        }
+        clearError();
+        setTrace(reply.trace as Trace);
+        ok = true;
+    } catch (err) {
+        // The run finished; showing it is what failed.
+        showError(`Cannot show the trace: ${describeError(err)}`);
+    } finally {
+        settleStatus(ok);
     }
 };
 
@@ -148,15 +161,21 @@ function openElf(name: string, elf: Uint8Array) {
 }
 
 function onDisassembled(reply: Extract<WorkerReply, { kind: "disassemble" }>) {
-    if ("error" in reply) {
-        // The editor keeps what it had.
-        showError(`Cannot open ${reply.name}: ${reply.error}`);
-        if (pending == 0) simStatusElem.innerHTML = "";
-        return;
+    try {
+        if ("error" in reply) {
+            // The editor keeps what it had.
+            showError(`Cannot open ${reply.name}: ${reply.error}`);
+            return;
+        }
+        clearError();
+        setAssemblyText(reply.assembly);
+        // Starts a run of its own, which takes the spinner over from here.
+        unstaggerRunSim();
+    } catch (err) {
+        showError(`Cannot open ${reply.name}: ${describeError(err)}`);
+    } finally {
+        settleStatus(false);
     }
-    clearError();
-    setAssemblyText(reply.assembly);
-    unstaggerRunSim();
 }
 
 setElfOpener(openElf);

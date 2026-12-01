@@ -79,7 +79,48 @@ function handle(request: WorkerRequest): WorkerReply {
     }
 }
 
+function transferables(reply: WorkerReply): ArrayBuffer[] {
+    const buffers = new Set<ArrayBuffer>();
+    const seen = new Set<object>();
+
+    const walk = (value: unknown): void => {
+        if (value === null || typeof value !== "object") return;
+        // Rust hands over plain objects and arrays, but a cycle would hang.
+        if (seen.has(value)) return;
+        seen.add(value);
+
+        if (ArrayBuffer.isView(value)) {
+            // A `SharedArrayBuffer` cannot be transferred, and fails this test.
+            if (value.buffer instanceof ArrayBuffer) buffers.add(value.buffer);
+            return;
+        }
+        if (Array.isArray(value)) {
+            for (const item of value) walk(item);
+            return;
+        }
+        for (const item of Object.values(value as Record<string, unknown>)) {
+            walk(item);
+        }
+    };
+
+    walk(reply);
+    // A buffer listed twice makes `postMessage` throw, hence the set.
+    return [...buffers];
+}
+
+function failure(request: WorkerRequest, error: string): WorkerReply {
+    return request.kind === "trace"
+        ? { kind: "trace", error }
+        : { kind: "disassemble", error, name: request.name };
+}
+
 self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
-    await ready;
-    self.postMessage(handle(e.data));
+    const request = e.data;
+    try {
+        await ready;
+        const reply = handle(request);
+        self.postMessage(reply, { transfer: transferables(reply) });
+    } catch (err) {
+        self.postMessage(failure(request, errorMessage(err)));
+    }
 };
