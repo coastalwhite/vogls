@@ -149,28 +149,28 @@ fn reports_labels_and_globals() {
 /// section base twice is invisible. Ibex boots at 0x80, which exposes it.
 #[test]
 fn symbol_addresses_line_up_with_the_pipeline() {
-    let runs: Vec<(&str, Vec<ReturnData>)> = vec![
+    let picorv32 = config();
+    let ibex = IbexConfig { wb_stage: false };
+    // Each core's own memory map comes along: they do not share one, so the
+    // window `.data` must land in is the core's to state, not a constant here.
+    let runs: Vec<(&str, Vec<ReturnData>, Description)> = vec![
         (
             "picorv32",
-            evaluate(&PicoRv32, &config(), LABELLED, 60, DataPoints::ALL)
+            evaluate(&PicoRv32, &picorv32, LABELLED, 60, DataPoints::ALL)
                 .expect("picorv32")
                 .data,
+            PicoRv32.description(&picorv32),
         ),
         (
             "ibex",
-            evaluate(
-                &Ibex,
-                &IbexConfig { wb_stage: false },
-                LABELLED,
-                60,
-                DataPoints::ALL,
-            )
-            .expect("ibex")
-            .data,
+            evaluate(&Ibex, &ibex, LABELLED, 60, DataPoints::ALL)
+                .expect("ibex")
+                .data,
+            Ibex.description(&ibex),
         ),
     ];
 
-    for (name, data) in &runs {
+    for (name, data, description) in &runs {
         let syms = symbols_of(data).unwrap_or_else(|| panic!("{name}: symbols"));
         let pipeline = pipeline_of(data).unwrap_or_else(|| panic!("{name}: pipeline"));
 
@@ -201,10 +201,12 @@ fn symbol_addresses_line_up_with_the_pipeline() {
 
         // `.data` sits at its own base, not at twice it.
         let value = at("value").unwrap_or_else(|| panic!("{name}: value"));
-        assert!(value >= 1024, "{name}: value 0x{value:x} is in data memory");
+        let dmem = description.dmem_addr..description.dmem_addr + description.dmem_size;
         assert!(
-            value < 1024 + 1001 * 4,
-            "{name}: value 0x{value:x} within data memory"
+            dmem.contains(&value),
+            "{name}: value 0x{value:x} is outside data memory 0x{:x}..0x{:x}",
+            dmem.start,
+            dmem.end,
         );
     }
 }
