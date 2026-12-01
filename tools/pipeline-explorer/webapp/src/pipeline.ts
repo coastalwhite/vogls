@@ -42,6 +42,9 @@ export class PipelineCanvas {
     pipeline: PipelineData;
     maxTextWidth: number;
 
+    rows: Row[];
+    rowOf: Int32Array;
+
     selection: CycleRange;
     onSelect: (range: CycleRange) => void;
     /** Set while the user is dragging a selection out on this canvas. */
@@ -87,6 +90,8 @@ export class PipelineCanvas {
         elem.appendChild(this.wrap);
 
         this.maxTextWidth = this.calculateMaxTextWidth();
+        this.rows = this.trace.instructions.map((_, i) => i);
+        this.rowOf = rowIndexOf(this.trace, this.rows);
 
         this.selection = selection;
         this.onSelect = onSelect;
@@ -120,6 +125,8 @@ export class PipelineCanvas {
         this.trace = trace;
         this.pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
         this.maxTextWidth = this.calculateMaxTextWidth();
+        this.rows = this.trace.instructions.map((_, i) => i);
+        this.rowOf = rowIndexOf(this.trace, this.rows);
         this.offsetX = this.clampOffsetX(this.offsetX);
         this.offsetY = this.clampOffsetY(this.offsetY);
         this.draw();
@@ -186,7 +193,8 @@ export class PipelineCanvas {
         const endX = Math.ceil(startX + this.width / cellW) + 2;
 
         renderPipeline(ctx, this.trace, {
-            rows: this.trace.instructions.map((_, i) => i),
+            rows: this.rows,
+            rowOf: this.rowOf,
             startCycle: startX,
             endCycle: endX,
             offsetX: this.offsetX,
@@ -435,6 +443,7 @@ export type Row = number | null;
 
 export type PipelineLayout = {
     rows: Row[];
+    rowOf?: Int32Array;
     /** Cells are drawn for cycles in [startCycle, endCycle). */
     startCycle: number;
     endCycle: number;
@@ -474,16 +483,20 @@ export function renderPipeline(
     const numStages = pipeline.keys.length;
 
     // Trace values are 1-based instruction indices; map them to display rows.
-    const rowOf = new Int32Array(trace.instructions.length).fill(-1);
-    rows.forEach((r, i) => {
-        if (r !== null) rowOf[r] = i;
-    });
+    const rowOf = layout.rowOf ?? rowIndexOf(trace, rows);
 
     const cellW = convertRemToPixels(2);
     const cellH = convertRemToPixels(2);
 
     const pxHeight = (rows.length + 1) * cellH;
     const paddingX = layout.maxTextWidth + textPad * 2;
+
+    // Rows on screen.
+    const firstRow = Math.max(0, Math.floor(offsetY / cellH) - 2);
+    const lastRow = Math.min(
+        rows.length - 1,
+        Math.ceil((offsetY + height) / cellH),
+    );
 
     // The selection: one cell when collapsed, a band across the span.
     if (
@@ -517,7 +530,7 @@ export function renderPipeline(
 
     // Horizontal guide lines.
     ctx.setLineDash([1, 15]);
-    for (let i = 0; i < rows.length; i++) {
+    for (let i = firstRow; i <= lastRow; i++) {
         if (rows[i] === null) continue;
         ctx.beginPath();
         const y = cellH * (i + 1);
@@ -551,7 +564,7 @@ export function renderPipeline(
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, paddingX - 1, height);
     ctx.fillStyle = "#000";
-    for (let i = 0; i < rows.length; i++) {
+    for (let i = firstRow; i <= lastRow; i++) {
         const r = rows[i];
         ctx.fillText(
             r === null ? "..." : trace.instructions[r],
@@ -559,6 +572,15 @@ export function renderPipeline(
             cellH * (i + 1) + cellH / 2 - offsetY,
         );
     }
+}
+
+/** `rows` inverted: instruction index to display row, -1 where none. */
+export function rowIndexOf(trace: Trace, rows: Row[]): Int32Array {
+    const rowOf = new Int32Array(trace.instructions.length).fill(-1);
+    rows.forEach((r, i) => {
+        if (r !== null) rowOf[r] = i;
+    });
+    return rowOf;
 }
 
 /** Width of the widest instruction label among `rows`. */
