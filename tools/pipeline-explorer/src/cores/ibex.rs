@@ -1,7 +1,7 @@
 use vogls::design::RtSignal;
 
 use super::{
-    Core, DATA_MEMORY, DATA_MEMORY_ADDR, DataBuilder, DataPoints, Description, INSTRUCTION_MEMORY,
+    Core, DataBuilder, DataPoints, Description,
     INSTRUCTION_MEMORY_ADDR, REGISTER_NAMES, Sim, Testbench, enabled, lookup, signal, try_signal,
 };
 use crate::TraceError;
@@ -46,9 +46,9 @@ impl Core for Ibex {
             pipeline_stages,
             boot: BOOT,
             imem_addr: INSTRUCTION_MEMORY_ADDR,
-            imem_size: INSTRUCTION_MEMORY,
-            dmem_addr: DATA_MEMORY_ADDR,
-            dmem_size: DATA_MEMORY,
+            imem_size: (1 << 16) * 4,
+            dmem_addr: 0x8000_0000,
+            dmem_size: (1 << 16) * 4,
         }
     }
 
@@ -65,7 +65,7 @@ impl Core for Ibex {
             ],
             enabled([(params.wb_stage, "WRITEBACK_STAGE")]),
             "rst_n",
-            ["memory", "primes"],
+            ["imem", "dmem"],
             &self.description(params),
             |design, root| {
                 // Navigate: tb -> u_top (ibex_top) -> u_ibex_core (ibex_core)
