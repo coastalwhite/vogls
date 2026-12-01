@@ -5,6 +5,12 @@ import type { CycleRange } from "./layout/types.ts";
 
 const textPad = 8;
 
+/** How far the view may be zoomed out of, and into, its natural cell size. */
+const MIN_ZOOM = 0.05;
+const MAX_ZOOM = 4;
+/** Wheel pixels per e-fold of zoom; smaller zooms faster. */
+const ZOOM_RATE = 400;
+
 /** Finger travel that turns a touch from a tap into a pan. */
 const TAP_SLOP_PX = 10;
 /** Holding this long without moving starts a selection instead of a pan. */
@@ -32,6 +38,9 @@ export class PipelineCanvas {
 
     offsetX: number = 0;
     offsetY: number = 0;
+
+    /** Cell size and label size, as a multiple of their natural values. */
+    zoom: number = 1;
 
     wrap: HTMLDivElement;
     canvas: HTMLCanvasElement;
@@ -150,13 +159,23 @@ export class PipelineCanvas {
         );
     }
 
+    /** One cell, at the current zoom. */
+    cell(): number {
+        return convertRemToPixels(2) * this.zoom;
+    }
+
+    /** The instruction-label gutter, which zooms with the cells. */
+    gutter(): number {
+        return this.maxTextWidth * this.zoom + 2 * textPad;
+    }
+
     clampOffsetX(x: number): number {
         return clamp(
             x,
-            -5 * convertRemToPixels(2),
+            -5 * this.cell(),
             Math.max(
-                (this.pipeline.cycles + 5) * convertRemToPixels(2) -
-                    (this.width - this.maxTextWidth - 2 * textPad),
+                (this.pipeline.cycles + 5) * this.cell() -
+                    (this.width - this.gutter()),
                 0,
             ),
         );
@@ -166,7 +185,7 @@ export class PipelineCanvas {
             y,
             0,
             Math.max(
-                (this.trace.instructions.length + 1) * convertRemToPixels(2) -
+                (this.trace.instructions.length + 1) * this.cell() -
                     this.height,
                 0,
             ),
@@ -193,7 +212,7 @@ export class PipelineCanvas {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, this.width, this.height);
 
-        const cellW = convertRemToPixels(2);
+        const cellW = this.cell();
         const startX = Math.floor(this.offsetX / cellW) - 1;
         const endX = Math.ceil(startX + this.width / cellW) + 2;
 
@@ -206,7 +225,9 @@ export class PipelineCanvas {
             offsetY: this.offsetY,
             width: this.width,
             height: this.height,
-            maxTextWidth: this.maxTextWidth,
+            maxTextWidth: this.maxTextWidth * this.zoom,
+            cell: cellW,
+            scale: this.zoom,
             selection: this.selection,
         });
 
@@ -215,12 +236,9 @@ export class PipelineCanvas {
 
     /** The cycles currently (at least partially) on screen. */
     visibleCycles(): [number, number] {
-        const cellW = convertRemToPixels(2);
+        const cellW = this.cell();
         const lo = Math.floor(this.offsetX / cellW);
-        const hi = Math.ceil(
-            (this.offsetX + this.width - this.maxTextWidth - 2 * textPad) /
-                cellW,
-        ) - 1;
+        const hi = Math.ceil((this.offsetX + this.width - this.gutter()) / cellW) - 1;
         const last = this.pipeline.cycles - 1;
         return [clamp(lo, 0, last), clamp(hi, 0, last)];
     }
@@ -231,7 +249,7 @@ export class PipelineCanvas {
      * overlap the viewport rather than just its top edge.
      */
     visibleRows(): [number, number] {
-        const cellH = convertRemToPixels(2);
+        const cellH = this.cell();
         const last = this.trace.instructions.length - 1;
         const lo = Math.ceil(this.offsetY / cellH) - 1;
         const hi = Math.ceil((this.offsetY + this.height) / cellH) - 2;
@@ -240,9 +258,8 @@ export class PipelineCanvas {
 
     /** The cycle under a canvas-relative x, or null when past the trace. */
     cycleAt(offsetX: number): number | null {
-        const cellW = convertRemToPixels(2);
-        const paddingX = this.maxTextWidth + textPad * 2;
-        const cycle = Math.floor((offsetX + this.offsetX - paddingX) / cellW);
+        const cellW = this.cell();
+        const cycle = Math.floor((offsetX + this.offsetX - this.gutter()) / cellW);
         const last = this.pipeline.cycles - 1;
         return cycle < 0 || cycle > last ? null : cycle;
     }
@@ -301,7 +318,13 @@ export class PipelineCanvas {
     }
 
     onWheel(e: WheelEvent) {
+        // Always, so Ctrl+wheel is a zoom here rather than the browser's page
+        // zoom, and so a trackpad pinch (which arrives as Ctrl+wheel) lands.
         e.preventDefault();
+        if (e.ctrlKey || e.metaKey) {
+            this.zoomBy(e.deltaY, e.offsetX, e.offsetY);
+            return;
+        }
         const lineHeight = convertRemToPixels(1);
         const pageWidth = this.canvas
             ? this.canvas.clientWidth
@@ -326,6 +349,34 @@ export class PipelineCanvas {
         } else {
             this.applyDxDy(e.deltaX * scale, e.deltaY * scale);
         }
+    }
+
+    /**
+     * Zooms by `deltaY` wheel pixels, keeping whatever sits under
+     * (`atX`, `atY`) in place. Anchoring on the pointer is what makes a zoom
+     * feel like it magnifies rather than jumps, and the gutter has to be taken
+     * out and put back because it zooms too.
+     */
+    zoomBy(deltaY: number, atX: number, atY: number) {
+        const want = this.zoom * Math.exp(-deltaY / ZOOM_RATE);
+        const zoom = clamp(want, MIN_ZOOM, MAX_ZOOM);
+        if (zoom === this.zoom) return;
+
+        // Where the pointer is in the content, in cells, before the change.
+        const cellBefore = this.cell();
+        const cycle = (this.offsetX + atX - this.gutter()) / cellBefore;
+        const row = (this.offsetY + atY) / cellBefore;
+
+        // A zoom supersedes any scroll under way; its offsets are now stale.
+        this.keyFrame = null;
+        this.zoom = zoom;
+
+        const cellAfter = this.cell();
+        this.offsetX = this.clampOffsetX(
+            cycle * cellAfter - (atX - this.gutter()),
+        );
+        this.offsetY = this.clampOffsetY(row * cellAfter - atY);
+        this.draw();
     }
 
     /** One finger drives the canvas; a second one is ignored. */
@@ -431,9 +482,9 @@ export class PipelineCanvas {
      * cycle does not drag the view off the instructions the user is reading.
      */
     moveTo(cycle: number, row: number | null, seconds: number) {
-        const cell = convertRemToPixels(2);
+        const cell = this.cell();
         const targetOffsetX = cycle * cell -
-            ((this.width - this.maxTextWidth - textPad * 2) / 2);
+            ((this.width - this.gutter()) / 2);
         const targetOffsetY = row === null
             ? this.offsetY
             : (row + 1) * cell - this.height / 2;
@@ -492,7 +543,12 @@ export type PipelineLayout = {
     offsetY: number;
     width: number;
     height: number;
+    /** Already scaled by `scale`; `renderPipeline` uses it as given. */
     maxTextWidth: number;
+    /** One cell, in pixels. The natural size times `scale`. */
+    cell: number;
+    /** Label size as a multiple of the natural one, so text zooms with cells. */
+    scale: number;
     selection: CycleRange | null;
 };
 
@@ -511,6 +567,7 @@ export type Ctx2D = Pick<
     | "lineTo"
     | "stroke"
     | "setLineDash"
+    | "lineWidth"
 >;
 
 export function renderPipeline(
@@ -526,8 +583,9 @@ export function renderPipeline(
     // Trace values are 1-based instruction indices; map them to display rows.
     const rowOf = layout.rowOf ?? rowIndexOf(trace, rows);
 
-    const cellW = convertRemToPixels(2);
-    const cellH = convertRemToPixels(2);
+    const cellW = layout.cell;
+    const cellH = layout.cell;
+    const scale = layout.scale;
 
     const pxHeight = (rows.length + 1) * cellH;
     const paddingX = layout.maxTextWidth + textPad * 2;
@@ -554,9 +612,14 @@ export function renderPipeline(
 
     // Vertical guide lines.
     ctx.fillStyle = "#000";
-    ctx.font = "0.75rem monospace";
+    ctx.font = `${0.75 * scale}rem monospace`;
     ctx.textBaseline = "top";
-    ctx.setLineDash([5, 15]);
+    // Stroke and dashes are in content units, so they track the zoom and the
+    // guides keep the same weight relative to the cells they separate. The
+    // floor keeps a hairline visible when zoomed all the way out.
+    const hair = Math.max(0.5, scale);
+    ctx.lineWidth = hair;
+    ctx.setLineDash([5 * scale, 15 * scale]);
     for (let c = startCycle - (startCycle % 5); c < endCycle; c += 5) {
         const x = c * cellW + paddingX - offsetX;
         const y = -offsetY;
@@ -570,7 +633,9 @@ export function renderPipeline(
     }
 
     // Horizontal guide lines.
-    ctx.setLineDash([1, 15]);
+    // The row guides are dotted: the dash is as long as the line is wide, so
+    // it takes the same floor or it would vanish when zoomed out.
+    ctx.setLineDash([hair, 15 * scale]);
     for (let i = firstRow; i <= lastRow; i++) {
         if (rows[i] === null) continue;
         ctx.beginPath();
@@ -581,7 +646,7 @@ export function renderPipeline(
     }
 
     // Pipeline stages.
-    ctx.font = "1rem monospace";
+    ctx.font = `${scale}rem monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (let i = 0; i < numStages; i++) {

@@ -17,6 +17,8 @@ class SvgContext implements Ctx2D {
     textAlign: CanvasTextAlign = "start";
     textBaseline: CanvasTextBaseline = "alphabetic";
 
+    lineWidth: number = 1;
+
     out: string[] = [];
     path: string = "";
     dash: number[] = [];
@@ -59,9 +61,13 @@ class SvgContext implements Ctx2D {
     }
     stroke() {
         const dash = this.dash.length
-            ? ` stroke-dasharray="${this.dash.join(" ")}"`
+            ? ` stroke-dasharray="${this.dash.map(n).join(" ")}"`
             : "";
-        this.out.push(`<path d="${this.path}" stroke="#000"${dash}/>`);
+        // 1 is the SVG default, so it only needs saying when it differs.
+        const w = this.lineWidth === 1
+            ? ""
+            : ` stroke-width="${n(this.lineWidth)}"`;
+        this.out.push(`<path d="${this.path}" stroke="#000"${w}${dash}/>`);
     }
     setLineDash(segments: number[]) {
         this.dash = [...segments];
@@ -170,6 +176,8 @@ export function pipelineSvg(trace: Trace, opts: SvgOptions): string {
         width,
         height,
         maxTextWidth,
+        cell,
+        scale: 1,
         selection: null,
     });
 
