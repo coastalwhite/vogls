@@ -61,15 +61,6 @@ const INSTR: string[] = `
 
 /* ---------- highlighting ---------- */
 
-const HTML_ESCAPES: Record<string, string> = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-};
-
-const esc = (s: string): string =>
-    s.replace(/[&<>]/g, (c: string): string => HTML_ESCAPES[c] ?? c);
-
 const reEsc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const RULES = new RegExp(
@@ -83,19 +74,69 @@ const RULES = new RegExp(
     "g",
 );
 
-/** `String.replace` callback for `RULES`: one capture group per span class. */
-function spanToken(
-    m: string,
-    c?: string,
-    s?: string,
-    l?: string,
-    d?: string,
-    r?: string,
-    ins?: string,
-    n?: string,
-): string {
-    const cls = c ? "c" : s ? "s" : l ? "l" : d ? "d" : r ? "r" : ins ? "i" : n ? "n" : "";
-    return cls ? `<span class="${cls}">${m}</span>` : m;
+/**
+ * Each token class and the custom property holding its colour, in the order
+ * `RULES` captures them. The rules live here rather than in the stylesheet
+ * because `::highlight()` is newer than the build's CSS minifier, which warns
+ * on every selector it does not recognise.
+ */
+const SYN_CLASSES = [
+    ["c", "--syn-comment"],
+    ["s", "--syn-string"],
+    ["l", "--syn-label"],
+    ["d", "--syn-directive"],
+    ["r", "--syn-reg"],
+    ["i", "--syn-instr"],
+    ["n", "--syn-number"],
+] as const;
+type SynClass = (typeof SYN_CLASSES)[number][0];
+
+/** The class for a `RULES` match, or `null` for a match with no class. */
+function classOf(m: RegExpMatchArray): SynClass | null {
+    for (const [i, [cls]] of SYN_CLASSES.entries()) {
+        if (m[i + 1] !== undefined) return cls;
+    }
+    return null;
+}
+
+/**
+ * Highlighting paints ranges through `CSS.highlights`, which leaves the overlay
+ * as a single text node. The span-per-token it replaces put tens of thousands
+ * of nodes on the page for a large program, which cost seconds whenever
+ * anything walked the DOM. Where the registry is missing the overlay still
+ * shows the text, just in one colour.
+ */
+const CAN_HIGHLIGHT = typeof CSS !== "undefined" && "highlights" in CSS;
+
+/** The ranges each live view wants painted, by token class. */
+const synRanges = new Map<AssemblyView, Map<SynClass, Range[]>>();
+
+if (CAN_HIGHLIGHT) {
+    const sheet = new CSSStyleSheet();
+    for (const [cls, color] of SYN_CLASSES) {
+        sheet.insertRule(`::highlight(syn-${cls}) { color: var(${color}) }`);
+    }
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}
+
+/**
+ * Republishes every live view's ranges. The registry is keyed by name rather
+ * than by element, so all views share these seven entries and a change to one
+ * view has to rewrite the union.
+ */
+function publishHighlights(): void {
+    if (!CAN_HIGHLIGHT) return;
+    for (const [cls] of SYN_CLASSES) {
+        const name = `syn-${cls}`;
+        // `new Highlight(...ranges)` would spread tens of thousands of
+        // arguments onto the stack, so fill it a range at a time.
+        const highlight = new Highlight();
+        for (const perClass of synRanges.values()) {
+            for (const range of perClass.get(cls) ?? []) highlight.add(range);
+        }
+        if (highlight.size === 0) CSS.highlights.delete(name);
+        else CSS.highlights.set(name, highlight);
+    }
 }
 
 /* ---------- line helpers ---------- */
@@ -163,6 +204,9 @@ export class AssemblyView implements ViewInstance {
     private readonly menuButtons: HTMLButtonElement[] = [];
     private readonly fileInput: HTMLInputElement;
 
+    private synNode: ChildNode | null = null;
+    private synProbe: Range | null = null;
+
     constructor(view: Extract<View, { type: "assembly" }>, ctx: ViewContext) {
         this.ctx = ctx;
         this.primary = view.primary;
@@ -221,6 +265,19 @@ export class AssemblyView implements ViewInstance {
     }
 
 
+    onRemount(): void {
+        if (!CAN_HIGHLIGHT) return;
+        const node = this.overlay.firstChild;
+        if (node === null) return;
+        if (
+            this.synNode === node &&
+            (this.synProbe === null || this.synProbe.startContainer === node)
+        ) {
+            return;
+        }
+        this.highlight();
+    }
+
     /** Pulls this view back in line with the shared program. */
     showProgram(): void {
         if (this.textarea.value === program) return;
@@ -234,12 +291,40 @@ export class AssemblyView implements ViewInstance {
         this.textarea.removeEventListener("keydown", this.onKeyDown);
         this.fileInput.removeEventListener("change", this.onElfChange);
         instances.delete(this);
+        synRanges.delete(this);
+        this.synNode = null;
+        this.synProbe = null;
+        publishHighlights();
         this.root.remove();
     }
 
     private highlight(): void {
         // trailing newline so the last empty line still has height
-        this.overlay.innerHTML = esc(this.textarea.value + "\n").replace(RULES, spanToken);
+        const text = this.textarea.value + "\n";
+        this.overlay.textContent = text;
+        if (!CAN_HIGHLIGHT) return;
+
+        const node = this.overlay.firstChild;
+        const perClass = new Map<SynClass, Range[]>();
+        if (node !== null) {
+            for (const m of text.matchAll(RULES)) {
+                const cls = classOf(m);
+                if (cls === null || m.index === undefined) continue;
+                const range = new Range();
+                range.setStart(node, m.index);
+                range.setEnd(node, m.index + m[0].length);
+                let list = perClass.get(cls);
+                if (list === undefined) {
+                    list = [];
+                    perClass.set(cls, list);
+                }
+                list.push(range);
+            }
+        }
+        this.synNode = node;
+        this.synProbe = perClass.values().next().value?.[0] ?? null;
+        synRanges.set(this, perClass);
+        publishHighlights();
     }
 
     /* ---------- editing primitives ---------- */

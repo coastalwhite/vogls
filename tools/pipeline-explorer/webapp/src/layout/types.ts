@@ -61,6 +61,8 @@ export interface ViewInstance {
     readonly title: string;
     onCycleChange?(cycles: CycleRange): void;
     onTraceChange?(trace: Trace): void;
+    /** Called after every render pass, which may have re-parented `root`. */
+    onRemount?(): void;
     destroy(): void;
 }
 
