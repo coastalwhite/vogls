@@ -5,6 +5,13 @@ module BUFGCE(input I, input CE, output O);
     assign O = I & CE;
 endmodule
 
+`ifndef IMEM_SIZE
+    `define IMEM_SIZE 65536
+`endif
+`ifndef DMEM_SIZE
+    `define DMEM_SIZE 65536
+`endif
+
 module tb();
 
     reg clk = 0, rst_n = 0;
@@ -111,8 +118,8 @@ module tb();
         .core_sleep_o           (core_sleep)
     );
 
-    reg [31:0] memory [0:255];
-    reg [31:0] primes [0:1000];
+    reg [31:0] imem [0:(`IMEM_SIZE - 1)];
+    reg [31:0] dmem [0:(`DMEM_SIZE - 1)];
 
     // Clock generation
     always begin
@@ -142,10 +149,10 @@ module tb();
 
     // rdata is combinational from the latched address, valid when rvalid is high
     always @(*) begin
-        if (instr_addr_q < 1024)
-            instr_rdata = memory[instr_addr_q >> 2];
+        if (instr_addr_q[31])
+            instr_rdata = dmem[instr_addr_q[30:2]];
         else
-            instr_rdata = primes[(instr_addr_q - 1024) >> 2];
+            instr_rdata = imem[instr_addr_q[30:2]];
     end
 
     // ------------------------------------------------------------------
@@ -185,25 +192,25 @@ module tb();
 
     // rdata is combinational from the latched address
     always @(*) begin
-        if (data_addr_q < 1024)
-            data_rdata = memory[data_addr_q >> 2];
+        if (data_addr_q[31])
+            data_rdata = dmem[data_addr_q[30:2]];
         else
-            data_rdata = primes[(data_addr_q - 1024) >> 2];
+            data_rdata = imem[data_addr_q[30:2]];
     end
 
     // Writes happen on the rvalid cycle from latched signals
     always @(posedge clk) begin
         if (data_rvalid && data_we_q) begin
-            if (data_addr_q < 1024) begin
-                if (data_be_q[0]) memory[data_addr_q >> 2][ 7: 0] <= data_wdata_q[ 7: 0];
-                if (data_be_q[1]) memory[data_addr_q >> 2][15: 8] <= data_wdata_q[15: 8];
-                if (data_be_q[2]) memory[data_addr_q >> 2][23:16] <= data_wdata_q[23:16];
-                if (data_be_q[3]) memory[data_addr_q >> 2][31:24] <= data_wdata_q[31:24];
+            if (data_addr_q[31]) begin
+                if (data_be_q[0]) dmem[data_addr_q[30:2]][ 7: 0] <= data_wdata_q[ 7: 0];
+                if (data_be_q[1]) dmem[data_addr_q[30:2]][15: 8] <= data_wdata_q[15: 8];
+                if (data_be_q[2]) dmem[data_addr_q[30:2]][23:16] <= data_wdata_q[23:16];
+                if (data_be_q[3]) dmem[data_addr_q[30:2]][31:24] <= data_wdata_q[31:24];
             end else begin
-                if (data_be_q[0]) primes[(data_addr_q - 1024) >> 2][ 7: 0] <= data_wdata_q[ 7: 0];
-                if (data_be_q[1]) primes[(data_addr_q - 1024) >> 2][15: 8] <= data_wdata_q[15: 8];
-                if (data_be_q[2]) primes[(data_addr_q - 1024) >> 2][23:16] <= data_wdata_q[23:16];
-                if (data_be_q[3]) primes[(data_addr_q - 1024) >> 2][31:24] <= data_wdata_q[31:24];
+                if (data_be_q[0]) imem[data_addr_q[30:2]][ 7: 0] <= data_wdata_q[ 7: 0];
+                if (data_be_q[1]) imem[data_addr_q[30:2]][15: 8] <= data_wdata_q[15: 8];
+                if (data_be_q[2]) imem[data_addr_q[30:2]][23:16] <= data_wdata_q[23:16];
+                if (data_be_q[3]) imem[data_addr_q[30:2]][31:24] <= data_wdata_q[31:24];
             end
         end
     end
