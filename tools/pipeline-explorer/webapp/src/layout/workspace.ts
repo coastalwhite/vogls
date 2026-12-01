@@ -129,6 +129,7 @@ export class Workspace {
                         this.columnAddButton(),
                     ],
             );
+            this.registry.broadcastRemount();
             return;
         }
         const ctx: RenderContext = {
@@ -141,6 +142,7 @@ export class Workspace {
             emptyPlaceholder: () => this.emptyPlaceholder(),
         };
         renderLayout(this.container, this.layout, ctx);
+        this.registry.broadcastRemount();
     }
 
     /**

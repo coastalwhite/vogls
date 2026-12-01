@@ -20,7 +20,7 @@
 					<div id="chipMenuPanel" role="dialog" aria-label="Simulation settings" hidden>
 						<label class="chip-menu-row" for="procSelect">
 							<span>Processor</span>
-							<select id="procSelect">
+							<select id="procSelect" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other">
 								<option value="picorv32">PicoRV32</option>
 								<option value="ibex">Ibex</option>
 								<option value="neorv32">NeoRV32</option>
@@ -29,7 +29,7 @@
 						</label>
 						<label class="chip-menu-row" for="numCyclesInput">
 							<span>Cycles</span>
-							<input type="number" id="numCyclesInput" />
+							<input type="number" id="numCyclesInput" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
 						</label>
 						<div id="procConfigDetail"></div>
 					</div>
@@ -57,19 +57,19 @@
 					<div id="sharePaneImage" role="tabpanel">
 						<div class="share-row">
 							<span>Cycles</span>
-							<input type="number" id="svgStartInput" min="0" aria-label="Start cycle" />
+							<input type="number" id="svgStartInput" min="0" aria-label="Start cycle" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
 							<div class="dual-range" id="svgRange">
 								<div class="dual-range-fill" id="svgRangeFill"></div>
-								<input type="range" id="svgStartRange" min="0" aria-label="Start cycle" />
-								<input type="range" id="svgEndRange" min="0" aria-label="End cycle" />
+								<input type="range" id="svgStartRange" min="0" aria-label="Start cycle" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
+								<input type="range" id="svgEndRange" min="0" aria-label="End cycle" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
 							</div>
-							<input type="number" id="svgEndInput" min="0" aria-label="End cycle" />
+							<input type="number" id="svgEndInput" min="0" aria-label="End cycle" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
 						</div>
 						<div class="share-row">
 							<label for="svgLimitPc">Limit PC domain</label>
-							<input type="checkbox" id="svgLimitPc" checked />
+							<input type="checkbox" id="svgLimitPc" checked autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
 							<span class="share-sub">spacing</span>
-							<input type="number" id="svgSpacing" min="0" value="1" />
+							<input type="number" id="svgSpacing" min="0" value="1" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
 						</div>
 						<div id="svgPreview"></div>
 						<div class="share-actions">
@@ -81,7 +81,7 @@
 					<div id="sharePaneLink" role="tabpanel" hidden>
 						<p class="share-sub">Opens the explorer with this program, processor and configuration.</p>
 						<div class="share-actions">
-							<input type="text" id="shareLinkInput" readonly />
+							<input type="text" id="shareLinkInput" readonly autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" />
 							<button type="button" id="shareLinkCopyBtn">Copy</button>
 						</div>
 					</div>

@@ -575,11 +575,3 @@ main #central {
 }
 /* Translucent so the highlighted text below shows through the selection. */
 .editor textarea::selection { background: var(--ed-sel); }
-
-.c { color: var(--syn-comment); font-style:italic } /* comment     */
-.s { color: var(--syn-string) }                     /* string      */
-.n { color: var(--syn-number) }                     /* number      */
-.i { color: var(--syn-instr) }                      /* instruction */
-.r { color: var(--syn-reg) }                        /* register    */
-.d { color: var(--syn-directive) }                  /* directive   */
-.l { color: var(--syn-label); font-weight:600 }     /* label       */

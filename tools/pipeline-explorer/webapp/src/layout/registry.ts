@@ -116,6 +116,14 @@ export class ViewRegistry {
         }
     }
 
+    broadcastRemount() {
+        for (const { instance } of this.entries.values()) {
+            const hook = instance.onRemount;
+            if (hook === undefined) continue;
+            guard("onRemount", () => hook.call(instance));
+        }
+    }
+
     broadcastTrace(trace: Trace) {
         for (const { instance } of this.entries.values()) {
             const hook = instance.onTraceChange;
