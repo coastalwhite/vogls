@@ -57,10 +57,15 @@ export class PipelineCanvas {
 
     keyFrame: {
         startTime: number;
-        startOffset: number;
         endTime: number;
-        endOffset: number;
+        startOffsetX: number;
+        endOffsetX: number;
+        startOffsetY: number;
+        endOffsetY: number;
     } | null = null;
+
+    /** Told after every redraw, so a minimap can follow the viewport. */
+    onScroll: (() => void) | null = null;
 
     constructor(
         elem: HTMLElement,
@@ -204,6 +209,8 @@ export class PipelineCanvas {
             maxTextWidth: this.maxTextWidth,
             selection: this.selection,
         });
+
+        this.onScroll?.();
     }
 
     /** The cycles currently (at least partially) on screen. */
@@ -216,6 +223,19 @@ export class PipelineCanvas {
         ) - 1;
         const last = this.pipeline.cycles - 1;
         return [clamp(lo, 0, last), clamp(hi, 0, last)];
+    }
+
+    /**
+     * The display rows currently (at least partially) on screen. Row `r` fills
+     * `[cellH * (r + 1), cellH * (r + 2))` before `offsetY`, so the band has to
+     * overlap the viewport rather than just its top edge.
+     */
+    visibleRows(): [number, number] {
+        const cellH = convertRemToPixels(2);
+        const last = this.trace.instructions.length - 1;
+        const lo = Math.ceil(this.offsetY / cellH) - 1;
+        const hi = Math.ceil((this.offsetY + this.height) / cellH) - 2;
+        return [clamp(lo, 0, Math.max(last, 0)), clamp(hi, 0, Math.max(last, 0))];
     }
 
     /** The cycle under a canvas-relative x, or null when past the trace. */
@@ -402,34 +422,55 @@ export class PipelineCanvas {
     }
 
     moveToCycle(cycle: number, seconds: number) {
-        const targetOffsetX = cycle * convertRemToPixels(2) -
+        this.moveTo(cycle, null, seconds);
+    }
+
+    /**
+     * Centres the viewport on `cycle` and, when it is not null, on `row`. A
+     * null `row` leaves the vertical offset alone, so scrolling to a selected
+     * cycle does not drag the view off the instructions the user is reading.
+     */
+    moveTo(cycle: number, row: number | null, seconds: number) {
+        const cell = convertRemToPixels(2);
+        const targetOffsetX = cycle * cell -
             ((this.width - this.maxTextWidth - textPad * 2) / 2);
+        const targetOffsetY = row === null
+            ? this.offsetY
+            : (row + 1) * cell - this.height / 2;
+
         if (seconds === 0.0) {
             this.keyFrame = null;
             this.offsetX = this.clampOffsetX(targetOffsetX);
+            this.offsetY = this.clampOffsetY(targetOffsetY);
+            this.draw();
             return;
         }
 
         const t = performance.now();
         this.keyFrame = {
             startTime: t,
-            startOffset: this.offsetX,
             endTime: t + seconds * 1000,
-            endOffset: targetOffsetX,
+            startOffsetX: this.offsetX,
+            endOffsetX: targetOffsetX,
+            startOffsetY: this.offsetY,
+            endOffsetY: targetOffsetY,
         };
 
         const frame = this.keyFrame;
-        const { startTime, startOffset, endTime, endOffset } = frame;
-        const dur = endTime - startTime;
+        const dur = frame.endTime - frame.startTime;
         const tick = () => {
             // Superseded by a newer scroll, or interrupted by a touch.
             if (this.keyFrame !== frame) return;
             const now = performance.now();
             const t = dur <= 0
                 ? 1
-                : Math.min(1, Math.max(0, (now - startTime) / dur));
+                : Math.min(1, Math.max(0, (now - frame.startTime) / dur));
+            const eased = easeInOut(t);
             this.offsetX = this.clampOffsetX(
-                lerp(startOffset, endOffset, easeInOut(t)),
+                lerp(frame.startOffsetX, frame.endOffsetX, eased),
+            );
+            this.offsetY = this.clampOffsetY(
+                lerp(frame.startOffsetY, frame.endOffsetY, eased),
             );
             this.draw();
             if (t < 1) requestAnimationFrame(tick);

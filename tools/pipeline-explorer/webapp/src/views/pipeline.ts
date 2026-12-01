@@ -84,12 +84,28 @@ export class PipelineView implements ViewInstance {
                 this.scrubberHost,
                 trace,
                 this.ctx.cycles,
-                (cycle) => this.ctx.goToCycle(cycle),
+                // The cycle goes through the app so the selection follows it;
+                // the row is this canvas's own scroll state.
+                (cycle, row, secs) => {
+                    this.ctx.goToCycle(cycle);
+                    this.canvas?.moveTo(cycle, row, secs);
+                },
             );
+            this.canvas.onScroll = () => this.syncViewport();
+            this.syncViewport();
         } else {
             this.canvas.setTrace(trace);
             this.scrubber?.setTrace(trace);
+            this.syncViewport();
         }
+    }
+
+    /** Shows the canvas's viewport on the minimap. */
+    private syncViewport() {
+        if (this.canvas === null || this.scrubber === null) return;
+        const [startCycle, endCycle] = this.canvas.visibleCycles();
+        const [startRow, endRow] = this.canvas.visibleRows();
+        this.scrubber.setViewport({ startCycle, endCycle, startRow, endRow });
     }
 
     private setFolded(folded: boolean) {
@@ -109,7 +125,10 @@ export class PipelineView implements ViewInstance {
         liveViews.delete(this);
         // PipelineCanvas has no teardown of its own, and its ResizeObserver
         // would otherwise keep observing a detached element.
-        if (this.canvas !== null) this.canvas.ro.disconnect();
+        if (this.canvas !== null) {
+            this.canvas.ro.disconnect();
+            this.canvas.onScroll = null;
+        }
         if (this.scrubber !== null) this.scrubber.ro.disconnect();
         this.canvas = null;
         this.scrubber = null;
