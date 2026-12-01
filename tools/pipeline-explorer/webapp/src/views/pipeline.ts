@@ -67,9 +67,11 @@ export class PipelineView implements ViewInstance {
         this.scrubber?.setSelection(cycles);
         if (this.canvas === null) return;
         this.canvas.setSelection(cycles);
-        // Scrolling to the selection while the user is dragging it out on this
-        // very canvas would fight the gesture.
-        if (!this.canvas.selecting) this.canvas.moveToCycle(cycles.start, 0.25);
+        // Scrolling to the selection while the user is dragging it out -- on
+        // this canvas, or on the scrubber -- would fight the gesture. A
+        // scrubber Ctrl-drag is specified to select without moving the view.
+        if (this.canvas.selecting || this.scrubber?.selecting === true) return;
+        this.canvas.moveToCycle(cycles.start, 0.25);
     }
 
     onTraceChange(trace: Trace) {
@@ -84,12 +86,10 @@ export class PipelineView implements ViewInstance {
                 this.scrubberHost,
                 trace,
                 this.ctx.cycles,
-                // The cycle goes through the app so the selection follows it;
-                // the row is this canvas's own scroll state.
-                (cycle, row, secs) => {
-                    this.ctx.goToCycle(cycle);
-                    this.canvas?.moveTo(cycle, row, secs);
-                },
+                // A plain drag only moves the view -- it must not disturb the
+                // selection, which is the scrubber's Ctrl-drag job.
+                (cycle, row, secs) => this.canvas?.moveTo(cycle, row, secs),
+                (range) => this.ctx.selectCycles(range),
             );
             this.canvas.onScroll = () => this.syncViewport();
             this.syncViewport();

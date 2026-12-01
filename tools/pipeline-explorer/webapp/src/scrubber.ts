@@ -25,11 +25,31 @@ export type Viewport = {
 /** Smallest the viewport box may be drawn, so it stays visible and grabbable. */
 const MIN_BOX_PX = 4;
 
+/**
+ * Inset around the plotted area. A cell or a viewport-box edge at cycle 0, the
+ * last cycle, the first row or the last row would otherwise sit flush against
+ * the canvas boundary, where half of a 1px stroke falls outside it.
+ */
+const PAD_PX = 3;
+
+/** Where the plot sits inside the canvas, and what one cell measures. */
+type Geometry = {
+    pad: number;
+    plotW: number;
+    plotH: number;
+    cellW: number;
+    cellH: number;
+};
+
 export class ScrubberCanvas {
     width: number = 0;
     height: number = 0;
 
-    dragging: boolean = false;
+    /**
+     * The gesture in flight. A plain drag moves the view without touching the
+     * selection; Ctrl-drag lays out a selection without moving the view.
+     */
+    drag: { mode: "navigate" } | { mode: "select"; anchor: number } | null = null;
     selection: CycleRange;
 
     wrap: HTMLDivElement;
@@ -47,13 +67,22 @@ export class ScrubberCanvas {
     /** What the pipeline canvas shows, or null before it has reported. */
     viewport: Viewport | null = null;
 
+    /** Moves the view; must not change the selection. */
     goTo: (cycle: number, row: number, secs: number) => void;
+    /** Changes the selection; must not move the view. */
+    selectRange: (range: CycleRange) => void;
+
+    /** True while a Ctrl-drag is laying out a selection. */
+    get selecting(): boolean {
+        return this.drag?.mode === "select";
+    }
 
     constructor(
         elem: HTMLElement,
         trace: Trace,
         selection: CycleRange,
         goTo: (cycle: number, row: number, secs: number) => void,
+        selectRange: (range: CycleRange) => void,
     ) {
         this.trace = trace;
         this.pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
@@ -76,6 +105,7 @@ export class ScrubberCanvas {
 
         this.selection = selection;
         this.goTo = goTo;
+        this.selectRange = selectRange;
 
         this.ro = new ResizeObserver((entries) => {
             const r = entries[0].contentRect;
@@ -131,6 +161,35 @@ export class ScrubberCanvas {
         this.draw();
     }
 
+    /**
+     * The plot area and cell size, or null when there is nothing to plot.
+     * Cycle `c` spans `[pad + c * cellW, ...)` and row `r` spans
+     * `[pad + r * cellH, ...)`, so cycles `0..cycles-1` and rows
+     * `0..instructions-1` fill the inset area exactly.
+     */
+    private geometry(): Geometry | null {
+        const cycles = this.pipeline.cycles;
+        const numInstructions = this.trace.instructions.length;
+        if (cycles === 0 || numInstructions === 0) return null;
+
+        // A strip too short to inset keeps the whole of itself as the plot.
+        const pad = Math.min(
+            PAD_PX,
+            Math.floor(Math.min(this.width, this.height) / 6),
+        );
+        const plotW = this.width - 2 * pad;
+        const plotH = this.height - 2 * pad;
+        if (plotW <= 0 || plotH <= 0) return null;
+
+        return {
+            pad,
+            plotW,
+            plotH,
+            cellW: plotW / cycles,
+            cellH: plotH / numInstructions,
+        };
+    }
+
     buildLayer(w: number, h: number, dpr: number) {
         const layer = document.createElement("canvas");
         layer.width = w;
@@ -139,9 +198,10 @@ export class ScrubberCanvas {
         this.layerW = w;
         this.layerH = h;
 
+        const geom = this.geometry();
+        if (geom === null) return;
+        const { pad, cellW, cellH } = geom;
         const cycles = this.pipeline.cycles;
-        const numInstructions = this.trace.instructions.length;
-        if (cycles === 0 || numInstructions === 0) return;
 
         const ctx = layer.getContext("2d")!;
         const image = ctx.createImageData(w, h);
@@ -149,8 +209,6 @@ export class ScrubberCanvas {
 
         // Cell size in CSS pixels, as the drawn size is rounded up there to
         // avoid sub-pixel gaps between neighbouring cells.
-        const cellW = this.width / cycles;
-        const cellH = this.height / numInstructions;
         const spanX = Math.max(1, Math.round(Math.ceil(cellW) * dpr));
         const spanY = Math.max(1, Math.round(Math.ceil(cellH) * dpr));
 
@@ -162,8 +220,9 @@ export class ScrubberCanvas {
             for (let c = 0; c < cycles; c++) {
                 const value = stageTrace[c];
                 if (value === 0) continue;
-                const x0 = Math.floor(c * cellW * dpr);
-                const y0 = Math.floor(value * cellH * dpr);
+                // Slots are 1-based instruction indices; row 0 is slot 1.
+                const x0 = Math.floor((pad + c * cellW) * dpr);
+                const y0 = Math.floor((pad + (value - 1) * cellH) * dpr);
                 const x1 = Math.min(w, x0 + spanX);
                 const y1 = Math.min(h, y0 + spanY);
                 for (let y = Math.max(0, y0); y < y1; y++) {
@@ -197,36 +256,32 @@ export class ScrubberCanvas {
             ctx.drawImage(this.layer!, 0, 0, this.width, this.height);
         }
 
-        // The selected span, then the playhead at its start.
-        const span = Math.max(1, this.pipeline.cycles - 1);
-        const startX = (this.selection.start / span) * this.width;
-        if (this.selection.end > this.selection.start) {
-            const endX = (this.selection.end / span) * this.width;
+        // The selected span, then the playhead at its start. Both use the same
+        // cell mapping as the stage cells, so they line up with the cycle they
+        // refer to; they run the full height as time markers.
+        const geom = this.geometry();
+        const startX = geom === null
+            ? 0
+            : geom.pad + this.selection.start * geom.cellW;
+        if (geom !== null && this.selection.end > this.selection.start) {
+            const endX = geom.pad + (this.selection.end + 1) * geom.cellW;
             ctx.fillStyle = "rgba(0, 0, 0, 0.14)";
             ctx.fillRect(startX, 0, Math.max(1, endX - startX), this.height);
         }
-        this.drawViewport(ctx);
+        this.drawViewport(ctx, geom);
 
         ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
         ctx.fillRect(startX - 1, 0, 2, this.height);
     }
 
-    /**
-     * Outlines what the pipeline canvas shows. Rows sit a cell lower than
-     * their index, matching the stage cells: the trace stores 1-based
-     * instruction slots and the layer paints slot `v` at `v * cellH`.
-     */
-    private drawViewport(ctx: CanvasRenderingContext2D) {
+    /** Outlines what the pipeline canvas shows, on the stage cells' mapping. */
+    private drawViewport(ctx: CanvasRenderingContext2D, geom: Geometry | null) {
         const view = this.viewport;
-        if (view === null) return;
-        const cycles = this.pipeline.cycles;
-        const numInstructions = this.trace.instructions.length;
-        if (cycles === 0 || numInstructions === 0) return;
+        if (view === null || geom === null) return;
+        const { pad, cellW, cellH } = geom;
 
-        const cellW = this.width / cycles;
-        const cellH = this.height / numInstructions;
-        const x = view.startCycle * cellW;
-        const y = (view.startRow + 1) * cellH;
+        const x = pad + view.startCycle * cellW;
+        const y = pad + view.startRow * cellH;
         const w = Math.max(MIN_BOX_PX, (view.endCycle - view.startCycle + 1) * cellW);
         const h = Math.max(MIN_BOX_PX, (view.endRow - view.startRow + 1) * cellH);
 
@@ -237,29 +292,58 @@ export class ScrubberCanvas {
         // Half-pixel inset so a 1px stroke lands on the pixel, not across two.
         ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
     }
-    seek(e: PointerEvent) {
+    /** The cycle and row drawn under the pointer, or null with nothing to hit. */
+    pointAt(e: PointerEvent): { cycle: number; row: number } | null {
+        const geom = this.geometry();
+        if (geom === null) return null;
+        const { pad, plotW, plotH, cellW, cellH } = geom;
+
+        // Inverts the cell mapping, in CSS pixels relative to the plot area, so
+        // the cycle and row picked are the ones drawn under the pointer. The
+        // padding counts as part of the nearest cell rather than dead space.
         const rect = this.canvas.getBoundingClientRect();
-        const fx = clamp01((e.clientX - rect.left) / rect.width);
-        const fy = clamp01((e.clientY - rect.top) / rect.height);
-        const last = Math.max(0, this.trace.instructions.length - 1);
-        const cycle = Math.round(fx * Math.max(0, this.pipeline.cycles - 1));
-        // Undo the one-cell offset the stage cells are drawn with, so the row
-        // picked is the one under the pointer.
-        const row = Math.floor(fy * this.trace.instructions.length) - 1;
-        this.goTo(cycle, Math.max(0, Math.min(last, row)), 0.25);
+        const x = clamp01((e.clientX - rect.left - pad) / plotW) * plotW;
+        const y = clamp01((e.clientY - rect.top - pad) / plotH) * plotH;
+
+        const cycle = Math.min(this.pipeline.cycles - 1, Math.floor(x / cellW));
+        const row = Math.min(
+            this.trace.instructions.length - 1,
+            Math.floor(y / cellH),
+        );
+        return { cycle: Math.max(0, cycle), row: Math.max(0, row) };
     }
 
     onPointerDown(e: PointerEvent) {
         if (!e.isPrimary || e.button !== 0) return;
-        this.dragging = true;
+        const at = this.pointAt(e);
+        if (at === null) return;
         this.canvas.setPointerCapture(e.pointerId);
-        this.seek(e);
+        // The modifier is latched for the whole gesture: releasing Ctrl midway
+        // must not turn a selection into a jump.
+        if (e.ctrlKey || e.metaKey) {
+            this.drag = { mode: "select", anchor: at.cycle };
+            this.selectRange({ start: at.cycle, end: at.cycle });
+        } else {
+            this.drag = { mode: "navigate" };
+            this.goTo(at.cycle, at.row, 0.25);
+        }
     }
     onPointerMove(e: PointerEvent) {
-        if (this.dragging) this.seek(e);
+        const drag = this.drag;
+        if (drag === null) return;
+        const at = this.pointAt(e);
+        if (at === null) return;
+        if (drag.mode === "select") {
+            this.selectRange({
+                start: Math.min(drag.anchor, at.cycle),
+                end: Math.max(drag.anchor, at.cycle),
+            });
+        } else {
+            this.goTo(at.cycle, at.row, 0.25);
+        }
     }
     onPointerUp(e: PointerEvent) {
-        this.dragging = false;
+        this.drag = null;
         if (this.canvas.hasPointerCapture(e.pointerId)) {
             this.canvas.releasePointerCapture(e.pointerId);
         }
