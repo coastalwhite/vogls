@@ -668,7 +668,7 @@
     font-variant-numeric: tabular-nums;
     font-size: 0.75rem;
     color: var(--text-h);
-    white-space: nowrap;
+    white-space: pre;
 }
 
 /* The body of a popped-out view's own window. */

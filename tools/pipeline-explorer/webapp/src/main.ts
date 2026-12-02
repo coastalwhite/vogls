@@ -82,12 +82,87 @@ function postToWorker(request: WorkerRequest) {
 }
 /** Cycles asked of the run in flight, for the progress readout. */
 let requestedCycles = 0;
+/** Cycles the run in flight last reported. */
+let reachedCycles = 0;
+/** When the run in flight started, and when it stopped. */
+let runStarted: number | null = null;
+let runEnded: number | null = null;
+/** Moves the clock between progress reports, which are far apart. */
+let progressTicker: number | null = null;
+/** Shown instead of a count: no run yet, or why there is no run. */
+let progressNote: string | null = "No simulation has run yet.";
+
+/** A duration, at the coarsest precision that still says something. */
+function formatDuration(ms: number): string {
+    const secs = ms / 1000;
+    if (secs < 10) return `${secs.toFixed(1)}s`;
+    // Rounded to the unit before it is split, so 119.6s cannot come out as
+    // `1m 60s`, and 59.7s reads as `1m 00s` rather than `60s`.
+    const whole = Math.round(secs);
+    if (whole < 60) return `${whole}s`;
+    if (whole < 3600) {
+        return `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, "0")}s`;
+    }
+    const mins = Math.round(whole / 60);
+    return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
+}
+
+/** How far the run got, and how long it is taking. */
+function renderProgress() {
+    if (progressNote !== null) {
+        simProgress.textContent = progressNote;
+        return;
+    }
+    const lines = [
+        `${reachedCycles.toLocaleString()} / ${requestedCycles.toLocaleString()} cycles`,
+    ];
+    if (runStarted !== null) {
+        const elapsed = (runEnded ?? performance.now()) - runStarted;
+        if (runEnded !== null) {
+            lines.push(`took ${formatDuration(elapsed)}`);
+        } else {
+            const left = requestedCycles - reachedCycles;
+            // A rate needs both a little time and a little progress behind it
+            // to mean anything; until then the elapsed time stands alone.
+            const canEstimate = elapsed > 250 &&
+                reachedCycles > 0 &&
+                Number.isFinite(left) &&
+                left > 0;
+            const remaining = (left * elapsed) / reachedCycles;
+            lines.push(
+                canEstimate
+                    ? `${formatDuration(elapsed)} elapsed, about ${
+                        formatDuration(remaining)
+                    } left`
+                    : `${formatDuration(elapsed)} elapsed`,
+            );
+        }
+    }
+    simProgress.textContent = lines.join("\n");
+}
+
+function startProgressTicker() {
+    if (progressTicker !== null) return;
+    // Progress arrives about a hundred times a run, which on a long one is
+    // many seconds apart. The clock has to move in between.
+    progressTicker = window.setInterval(renderProgress, 1000);
+}
+function stopProgressTicker() {
+    if (progressTicker === null) return;
+    clearInterval(progressTicker);
+    progressTicker = null;
+}
 
 /** The readout behind the spinner. `null` is a message rather than a count. */
 function showProgress(cycles: number | null, note?: string) {
-    simProgress.innerText = cycles === null
-        ? (note ?? "No simulation has run yet.")
-        : `${cycles.toLocaleString()} / ${requestedCycles.toLocaleString()} cycles`;
+    if (cycles === null) {
+        progressNote = note ?? "No simulation has run yet.";
+        stopProgressTicker();
+    } else {
+        progressNote = null;
+        reachedCycles = cycles;
+    }
+    renderProgress();
 }
 showProgress(null);
 
@@ -98,6 +173,11 @@ function describeError(err: unknown): string {
 function settleStatus(ok: boolean) {
     if (pending > 0) return;
     simStatusElem.innerHTML = ok ? `<img src="check.svg"/>` : "";
+    // The run is over whether or not its result could be shown, so stop the
+    // clock rather than leave it counting up against a finished run.
+    if (runStarted !== null && runEnded === null) runEnded = performance.now();
+    stopProgressTicker();
+    renderProgress();
 }
 
 worker.onmessage = (e: MessageEvent<WorkerReply>) => {
@@ -229,7 +309,10 @@ function runSim() {
         dataPoints: ALL_DATA_POINTS,
     });
     requestedCycles = numCyclesInput.valueAsNumber;
+    runStarted = performance.now();
+    runEnded = null;
     showProgress(0);
+    startProgressTicker();
     pending += 1;
     simStatusElem.innerHTML = `<img src="spinner.svg" class="spinner"/>`;
 }
