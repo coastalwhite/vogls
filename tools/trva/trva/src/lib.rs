@@ -1270,7 +1270,7 @@ fn fill_handlers(
     handlers.insert("blez", handler!(blez, @branch_zero BranchKind::Ge, true));
 
     handlers.insert("lb", handler!(lb, @load encoding::Lb));
-    handlers.insert("lh", handler!(lh, @load encoding::Lb));
+    handlers.insert("lh", handler!(lh, @load encoding::Lh));
     handlers.insert("lw", handler!(lw, @load encoding::Lw));
     handlers.insert("lbu", handler!(lbu, @load encoding::Lbu));
     handlers.insert("lhu", handler!(lhu, @load encoding::Lhu));
