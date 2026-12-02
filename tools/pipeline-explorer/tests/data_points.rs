@@ -1,6 +1,6 @@
 use pipeline_explorer::{
-    DataPoints, Ibex, IbexConfig, PicoRV32Config, PicoRv32, Pipeline, Registers, ReturnData,
-    Symbols, evaluate,
+    Core, DataPoints, Description, Ibex, IbexConfig, PicoRV32Config, PicoRv32, Pipeline, Registers,
+    ReturnData, Symbols, evaluate,
 };
 
 const PROGRAM: &str = r#"
