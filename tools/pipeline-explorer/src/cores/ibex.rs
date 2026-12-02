@@ -1,8 +1,8 @@
 use vogls::design::RtSignal;
 
 use super::{
-    Core, DataBuilder, DataPoints, Description,
-    INSTRUCTION_MEMORY_ADDR, REGISTER_NAMES, Sim, Testbench, enabled, lookup, signal, try_signal,
+    Core, DataBuilder, DataPoints, Description, INSTRUCTION_MEMORY_ADDR, REGISTER_NAMES, Sim,
+    Testbench, enabled, lookup, signal, try_signal,
 };
 use crate::TraceError;
 use crate::program::ProgramSections;

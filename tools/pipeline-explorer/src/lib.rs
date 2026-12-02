@@ -221,11 +221,8 @@ pub fn evaluate_with_progress<C: Core>(
             // so the point is dropped rather than reported as zeroes.
             DataBuilder::Registers(rt) if rt.is_empty() => None,
             DataBuilder::Registers(rt) => {
-                let (change_cycles, values) = rt
-                    .history
-                    .into_iter()
-                    .map(|h| (h.cycles, h.values))
-                    .unzip();
+                let (change_cycles, values) =
+                    rt.history.into_iter().map(|h| (h.cycles, h.values)).unzip();
                 Some(ReturnData::Registers(Registers {
                     change_cycles,
                     values,
