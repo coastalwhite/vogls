@@ -845,25 +845,28 @@ impl Tokenized {
                                 let name = &content[j..][..name_length];
                                 i = j + name_length;
 
-                                if if_untaken_depth >= if_stack.len() {
-                                    let Some(mut if_item) = if_stack.pop() else {
-                                        return Err(Box::new(TokenizeError {
-                                            line: self.file_line_offsets[file_idx as usize].len()
-                                                as u64,
-                                            file: self.paths[file_idx as usize].clone(),
-                                            reason: TokenizeErrorReason::PreprocessorMismatch,
-                                        }));
-                                    };
-                                    let is_taken = !if_item.has_been_taken_before
-                                        && macros.is_defined(name) ^ (directive == "ifndef");
-                                    if_item.has_been_taken_before = is_taken;
-                                    if is_taken {
-                                        if_untaken_depth += 1;
-                                    } else {
-                                        if_untaken_depth = if_stack.len();
-                                    }
-                                    if_stack.push(if_item);
+                                let Some(mut if_item) =
+                                    if_stack.pop().filter(|item| !item.has_else)
+                                else {
+                                    return Err(Box::new(TokenizeError {
+                                        line: self.file_line_offsets[file_idx as usize].len()
+                                            as u64,
+                                        file: self.paths[file_idx as usize].clone(),
+                                        reason: TokenizeErrorReason::PreprocessorMismatch,
+                                    }));
+                                };
+
+                                if if_untaken_depth > if_stack.len() {
+                                    if_untaken_depth = if_stack.len();
+                                } else if if_untaken_depth == if_stack.len()
+                                    && !if_item.has_been_taken_before
+                                    && macros.is_defined(name)
+                                {
+                                    if_item.has_been_taken_before = true;
+                                    if_untaken_depth = if_stack.len() + 1;
                                 }
+
+                                if_stack.push(if_item);
                                 continue;
                             }
                             "else" => {
