@@ -129,7 +129,8 @@ export class PipelineView implements ViewInstance {
             this.canvas.ro.disconnect();
             this.canvas.onScroll = null;
         }
-        if (this.scrubber !== null) this.scrubber.ro.disconnect();
+        // Also cancels any redraw it has queued for the next frame.
+        if (this.scrubber !== null) this.scrubber.destroy();
         this.canvas = null;
         this.scrubber = null;
         this.root.remove();

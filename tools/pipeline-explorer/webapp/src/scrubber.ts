@@ -67,6 +67,9 @@ export class ScrubberCanvas {
     /** What the pipeline canvas shows, or null before it has reported. */
     viewport: Viewport | null = null;
 
+    /** A redraw already scheduled for the next frame, if any. */
+    private frame: number | null = null;
+
     /** Moves the view; must not change the selection. */
     goTo: (cycle: number, row: number, secs: number) => void;
     /** Changes the selection; must not move the view. */
@@ -111,7 +114,7 @@ export class ScrubberCanvas {
             const r = entries[0].contentRect;
             this.width = r.width;
             this.height = r.height;
-            this.draw();
+            this.schedule();
         });
         this.ro.observe(this.wrap, { box: "content-box" });
 
@@ -138,11 +141,11 @@ export class ScrubberCanvas {
         this.trace = trace;
         this.pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
         this.layer = null;
-        this.draw();
+        this.schedule();
     }
     setSelection(selection: CycleRange) {
         this.selection = selection;
-        this.draw();
+        this.schedule();
     }
     setViewport(viewport: Viewport) {
         const prev = this.viewport;
@@ -158,7 +161,7 @@ export class ScrubberCanvas {
             return;
         }
         this.viewport = viewport;
-        this.draw();
+        this.schedule();
     }
 
     /**
@@ -236,15 +239,35 @@ export class ScrubberCanvas {
         ctx.putImageData(image, 0, 0);
     }
 
+    /**
+     * Only draw if there is no outstanding draw call yet for this frame.
+     */
+    schedule() {
+        if (this.frame !== null) return;
+        this.frame = requestAnimationFrame(() => {
+            this.frame = null;
+            this.draw();
+        });
+    }
+
+    /** Cancels a pending redraw and stops observing. */
+    destroy() {
+        if (this.frame !== null) cancelAnimationFrame(this.frame);
+        this.frame = null;
+        this.ro.disconnect();
+    }
+
     draw() {
         const dpr = window.devicePixelRatio || 1;
         const w = Math.round(this.width * dpr);
         const h = Math.round(this.height * dpr);
-        this.canvas.width = w;
-        this.canvas.height = h;
+
+        // Reassigning mains reallocating the Canvas' buffer.
+        if (this.canvas.width !== w) this.canvas.width = w;
+        if (this.canvas.height !== h) this.canvas.height = h;
 
         const ctx = this.canvas.getContext("2d")!;
-        ctx.scale(dpr, dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, this.width, this.height);
 
         // A zero-sized canvas has no image data to create, and nothing of it
