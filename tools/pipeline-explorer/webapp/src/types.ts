@@ -19,11 +19,42 @@ export type PipelineData = {
 
 export type RegistersData = {
 	kind: "registers";
-	/** One list per register, one entry per cycle. */
+    // A change list per register.
+	changeCycles: Uint32Array[];
 	values: Uint32Array[];
 	names: string[];
 	cycles: number;
 };
+
+/**
+ * The value of register `reg` at `cycle`.
+ *
+ * A binary search over the change list.
+ */
+export function registerAt(
+	regs: RegistersData,
+	reg: number,
+	cycle: number,
+): number {
+	const at = regs.changeCycles[reg];
+	const values = regs.values[reg];
+	if (at === undefined || values === undefined || at.length === 0) return 0;
+
+	const want = Math.max(0, cycle);
+	let lo = 0;
+	let hi = at.length - 1;
+	let found = -1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >>> 1;
+		if (at[mid] <= want) {
+			found = mid;
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return found < 0 ? 0 : values[found] >>> 0;
+}
 
 /** Where the assembler put every label. Parallel arrays, sorted by address. */
 export type SymbolsData = {

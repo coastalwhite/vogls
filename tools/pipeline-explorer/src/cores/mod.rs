@@ -80,10 +80,19 @@ impl DataPoints {
     }
 }
 
-/// The integer register file, cycle by cycle.
+/// One register's history, as the cycles at which it changed and the value it
+/// took at each.
+#[derive(Clone, Default)]
+pub struct RegisterHistory {
+    pub cycles: Vec<u32>,
+    pub values: Vec<u32>,
+}
+
+/// The integer register file.
 pub struct RegisterTrace {
-    /// One list per register, one entry per cycle.
-    pub values: Vec<Vec<u32>>,
+    pub history: Vec<RegisterHistory>,
+    /// Cycles recorded so far, which is the cycle a new entry starts at.
+    cycle: u32,
 }
 
 /// ABI names of the integer registers, in register order.
@@ -94,28 +103,37 @@ pub const REGISTER_NAMES: [&str; 32] = [
 ];
 
 impl RegisterTrace {
-    pub fn new(num_cycles: u32) -> Self {
+    pub fn new() -> Self {
         Self {
-            values: vec![Vec::with_capacity(num_cycles as usize); REGISTER_NAMES.len()],
+            history: vec![RegisterHistory::default(); REGISTER_NAMES.len()],
+            cycle: 0,
         }
     }
 
-    /// Records every register at the end of a cycle. `x0` is hardwired to zero
-    /// and some cores do not store it at all, so it is always reported as 0.
+    /// True before any cycle has been recorded.
+    pub fn is_empty(&self) -> bool {
+        self.cycle == 0
+    }
+
+    /// Records every register at the end of a cycle.
     pub fn push(&mut self, values: impl IntoIterator<Item = u32>) {
-        let mut n = 0;
-        for (slot, value) in self.values.iter_mut().zip(values) {
-            slot.push(value);
-            n += 1;
+        let cycle = self.cycle;
+        self.cycle += 1;
+        let mut values = values.into_iter();
+        for hist in self.history.iter_mut() {
+            // Taken even for for registers the core did not report.
+            let value = values.next().unwrap_or(0);
+            if hist.values.last() != Some(&value) {
+                hist.cycles.push(cycle);
+                hist.values.push(value);
+            }
         }
-        // A short iterator would desynchronise the per-register lists.
-        for slot in self.values.iter_mut().skip(n) {
-            slot.push(0);
-        }
-        // `x0` is hardwired to zero whatever the core happens to store.
-        if let Some(zero) = self.values.first_mut().and_then(|v| v.last_mut()) {
-            *zero = 0;
-        }
+    }
+}
+
+impl Default for RegisterTrace {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -140,7 +158,7 @@ impl DataBuilder {
             )));
         }
         if points.contains(DataPoints::REGISTERS) {
-            out.push(Self::Registers(RegisterTrace::new(cycles)));
+            out.push(Self::Registers(RegisterTrace::new()));
         }
         out
     }
