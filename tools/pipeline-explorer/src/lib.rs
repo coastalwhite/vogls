@@ -68,8 +68,10 @@ pub struct Pipeline {
 }
 
 pub struct Registers {
-    /// One list per register, one entry per cycle.
+    // Per register, change list.
+    pub change_cycles: Vec<Vec<u32>>,
     pub values: Vec<Vec<u32>>,
+
     pub names: Vec<&'static str>,
     pub cycles: usize,
 }
@@ -121,6 +123,7 @@ impl ReturnData {
             ]),
             ReturnData::Registers(r) => obj(&[
                 ("kind", JsValue::from_str("registers")),
+                ("changeCycles", u32_arrays(r.change_cycles).into()),
                 ("values", u32_arrays(r.values).into()),
                 ("names", str_array(&r.names).into()),
                 ("cycles", r.cycles.into()),
@@ -216,12 +219,20 @@ pub fn evaluate_with_progress<C: Core>(
             })),
             // A core that cannot read its register file never pushed a cycle,
             // so the point is dropped rather than reported as zeroes.
-            DataBuilder::Registers(rt) if rt.values.iter().all(|v| v.is_empty()) => None,
-            DataBuilder::Registers(rt) => Some(ReturnData::Registers(Registers {
-                values: rt.values,
-                names: REGISTER_NAMES.to_vec(),
-                cycles,
-            })),
+            DataBuilder::Registers(rt) if rt.is_empty() => None,
+            DataBuilder::Registers(rt) => {
+                let (change_cycles, values) = rt
+                    .history
+                    .into_iter()
+                    .map(|h| (h.cycles, h.values))
+                    .unzip();
+                Some(ReturnData::Registers(Registers {
+                    change_cycles,
+                    values,
+                    names: REGISTER_NAMES.to_vec(),
+                    cycles,
+                }))
+            }
         })
         .collect();
 

@@ -1,5 +1,5 @@
-import { dataOf } from "../types.ts";
-import type { RegistersData, Trace } from "../types.ts";
+import { dataOf, registerAt } from "../types.ts";
+import type { Trace } from "../types.ts";
 import { Table } from "../table.ts";
 import type { Row as TableRow } from "../table.ts";
 import type {
@@ -64,14 +64,6 @@ export class RegistersView implements ViewInstance {
         this.render();
     }
 
-    /** The value of register `i` at `cycle`, clamped to the run. */
-    private at(regs: RegistersData, i: number, cycle: number): number {
-        const row = regs.values[i];
-        if (row === undefined || row.length === 0) return 0;
-        const c = Math.min(Math.max(cycle, 0), row.length - 1);
-        return row[c] >>> 0;
-    }
-
     private render(): void {
         const regs = dataOf(this.trace, "registers");
         if (regs === null) {
@@ -88,8 +80,8 @@ export class RegistersView implements ViewInstance {
         const rows: TableRow[] = [];
         let changed = 0;
         for (const [i, name] of regs.names.entries()) {
-            const to = this.at(regs, i, end);
-            const from = this.at(regs, i, start);
+            const to = registerAt(regs, i, end);
+            const from = registerAt(regs, i, start);
             const moved = diff && from !== to;
             if (moved) changed += 1;
 
