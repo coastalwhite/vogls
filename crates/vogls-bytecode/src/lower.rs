@@ -6,8 +6,8 @@ use vogls_ir::watchers::WatchMap;
 use vogls_ir::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, ContextFormat, DisplayContext,
     GlobalContext, Instruction, IntrinsicOp, LabelDisplay, LogicMode, ProcessKey, ResizeOp,
-    SCALAR_VSIZE, SelectMerge, ShiftImmOp, SignalBounds, SignalKey, SignalSlice, UnaryOp, VSIZE_64,
-    VariableKey, VariableMap, WatchEdge,
+    SCALAR_VSIZE, SelectMerge, ShiftImmOp, SignalBounds, SignalFlags, SignalKey, SignalSlice,
+    UnaryOp, VSIZE_64, VariableKey, VariableMap, WatchEdge,
 };
 use vogls_runtime::RtSignalKey;
 use vogls_utils::{VgHashMap, VgHashSet};
@@ -2678,7 +2678,9 @@ fn lower_instruction(
 
             let rt_signal = io_signals[signal];
             let lupdt_index = lupdt_indexes.get(&rt_signal).copied();
-            let plugin_rt_index = options.has_plugins.then_some(rt_signal);
+            let plugin_rt_index = (options.has_plugins
+                && gl.signals[*signal].flags.contains(SignalFlags::EXT_PROBE))
+            .then_some(rt_signal);
             let drive_slice = SignalSlice::from_width(*partial, src_size).unwrap();
 
             const SCRATCH1: Reg = T0;
@@ -3037,7 +3039,9 @@ fn lower_instruction(
 
             let rt_signal = io_signals[signal];
             let lupdt_index = lupdt_indexes.get(&rt_signal).copied();
-            let plugin_rt_index = options.has_plugins.then_some(rt_signal);
+            let plugin_rt_index = (options.has_plugins
+                && gl.signals[*signal].flags.contains(SignalFlags::EXT_PROBE))
+            .then_some(rt_signal);
 
             const SCRATCH1: Reg = T0;
             const SCRATCH2: Reg = T2;
