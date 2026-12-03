@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hashbrown::hash_map::Entry;
-use vogls::{ElaboratedDesign, FinalizeContext, SignalHandle};
+use vogls::{ElaboratedDesign, FinalizeContext, HandleOptions, SignalHandle};
 use vogls_bits::SixBitSize;
 use vogls_codegen::{Heap, HeapRef};
 use vogls_ir::{Bits, LogicMode};
@@ -309,7 +309,7 @@ impl vogls::VoglsPlugin for TracePlugin {
             design
                 .table()
                 .symbol_id_iter()
-                .filter_map(|sid| design.get_signal_handle(sid)),
+                .filter_map(|sid| design.get_handle(sid, HandleOptions::ReadWrite)),
         );
     }
 
@@ -387,7 +387,7 @@ impl vogls::VoglsPlugin for UpdateTrackerPlugin {
             design
                 .table()
                 .symbol_id_iter()
-                .filter_map(|sid| design.get_signal_handle(sid)),
+                .filter_map(|sid| design.get_handle(sid, HandleOptions::ReadWrite)),
         );
     }
 

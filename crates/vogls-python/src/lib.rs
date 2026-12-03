@@ -1,4 +1,27 @@
+use ::vogls::HandleOptions;
+
 mod anonymous_map;
+
+pub struct Wrap<T>(T);
+
+impl<'a, 'py> pyo3::FromPyObject<'a, 'py> for Wrap<HandleOptions> {
+    type Error = pyo3::PyErr;
+
+    fn extract(obj: pyo3::Borrowed<'a, 'py, pyo3::PyAny>) -> pyo3::PyResult<Self> {
+        let s = obj.extract::<pyo3::pybacked::PyBackedStr>()?;
+        let options = match &*s {
+            "r" => HandleOptions::Read,
+            "w" => HandleOptions::Write,
+            "rw" => HandleOptions::ReadWrite,
+            other => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "unknown handle options {other:?}; expected 'r', 'w' or 'rw'"
+                )));
+            }
+        };
+        Ok(Wrap(options))
+    }
+}
 
 #[pyo3::pymodule]
 mod vogls {
@@ -11,8 +34,9 @@ mod vogls {
     use pyo3::types::PyDict;
     use pyo3::{FromPyObject, IntoPyObjectExt, PyAny, PyResult, prelude::*};
     use vogls::utils::{IndexMap, VgHashSet};
-    use vogls::{BitsFormatOptions, StdWorld, VectorSize};
+    use vogls::{BitsFormatOptions, HandleOptions, StdWorld, VectorSize};
 
+    use super::Wrap;
     use vogls_plan::agg::{build_array_agg, build_run_vector_agg};
     use vogls_plan::array::{Array, ArrayGet, DslLazyArray, LazyArray, UIntArray};
     use vogls_plan::buffer::Buffer;
@@ -172,17 +196,20 @@ mod vogls {
     #[pymethods]
     impl ElaboratedDesign {
         /// Resolve the signal at the hierarchical `path`, relative to the top-level module, so
-        /// it can be read and written.
-        pub fn signal_handle(&mut self, path: Vec<String>) -> PyResult<Signal> {
-            let handle = self.design()?.signal_handle(&path);
-            signal_or_err(handle, path, true)
-        }
-
-        /// Like `signal_handle`, but the signal can only be read. This leaves the optimizer free
-        /// to assume nothing outside the design drives it.
-        pub fn probe_handle(&mut self, path: Vec<String>) -> PyResult<Signal> {
-            let handle = self.design()?.probe_handle(&path);
-            signal_or_err(handle, path, false)
+        /// it can be read and/or written, as `options` (`"r"`, `"w"` or `"rw"`) says.
+        ///
+        /// A signal that is only read leaves the optimizer free to assume nothing outside the
+        /// design drives it.
+        #[pyo3(signature = (path, options = Wrap(HandleOptions::Read)))]
+        pub fn signal_handle(
+            &mut self,
+            path: Vec<String>,
+            options: Wrap<HandleOptions>,
+        ) -> PyResult<Signal> {
+            let Wrap(options) = options;
+            let handle = self.design()?.handle(&path, options);
+            let writable = matches!(options, HandleOptions::Write | HandleOptions::ReadWrite);
+            signal_or_err(handle, path, writable)
         }
 
         #[pyo3(signature = (path, scope = None))]
@@ -404,7 +431,7 @@ mod vogls {
         ) -> PyResult<()> {
             if !signal.writable {
                 return Err(PyValueError::new_err(format!(
-                    "{} was resolved with probe_handle and cannot be written",
+                    "{} was resolved without write access (options \"w\" or \"rw\") and cannot be written",
                     signal.__repr__()
                 )));
             }

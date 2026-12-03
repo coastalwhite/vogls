@@ -1,6 +1,6 @@
 use crate::design::Arena;
 use crate::design::{Design, DesignState};
-use crate::elaborated_design::SignalHandle;
+use crate::elaborated_design::{HandleOptions, SignalHandle};
 use crate::ir::{Bits, LogicMode, VectorSize};
 use crate::{DesignBuilder, StdWorld};
 
@@ -58,7 +58,7 @@ endmodule
         .ok_or_else(|| anyhow!("Did not find output__ from ID in symtab"))?;
 
     let result_handle = elaborated
-        .get_signal_handle(result_id)
+        .get_handle(result_id, HandleOptions::ReadWrite)
         .ok_or_else(|| anyhow!("Did not find output__ in elaborated design"))?;
 
     let lowered = match elaborated.lower(vec![]) {
@@ -98,13 +98,17 @@ fn lower_with_handles<const N: usize>(
 
     let symbols = elaborated.table().symbol_id_iter().collect::<Vec<_>>();
     for symbol in symbols {
-        elaborated.get_signal_handle(symbol);
+        elaborated.get_handle(symbol, HandleOptions::ReadWrite);
     }
     let symtab = elaborated.table();
     let idents = elaborated.ident_table();
     let top = symtab.resolve_root(idents.get("top").unwrap()).unwrap();
     let symbols = names.map(|name| symtab.resolve(top, idents.get(name).unwrap()).unwrap());
-    let handles = symbols.map(|symbol| elaborated.get_signal_handle(symbol).unwrap());
+    let handles = symbols.map(|symbol| {
+        elaborated
+            .get_handle(symbol, HandleOptions::ReadWrite)
+            .unwrap()
+    });
 
     let Ok(lowered) = elaborated.lower(vec![]) else {
         return Err("lowering error".into());

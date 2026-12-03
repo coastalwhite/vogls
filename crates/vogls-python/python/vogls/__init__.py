@@ -53,11 +53,14 @@ __all__ = [
 Bits = vgr.Bits
 """A bit vector, possibly with `x` and `z` bits. `int(bits)` gives its value."""
 
-Signal = vgr.Signal
+SignalHandle = vgr.Signal
 """A handle to a signal, from `ElaboratedDesign.signals`."""
 
 HammingDistanceTrace = vgr.HammingDistanceTrace
 """A handle to a Hamming distance trace, from `ElaboratedDesign.trace_hamming_distance`."""
+
+HandleOptions = Literal["r", "w", "rw"]
+"""What can be done with a handle?"""
 
 
 class DesignBuilder:
@@ -135,21 +138,16 @@ class ElaboratedSignals:
     def __init__(self, design: vgr.ElaboratedDesign) -> None:
         self._design = design
 
-    def resolve(self, name: str | List[str]) -> Signal:
+    def resolve(
+        self, name: str | List[str], *, options: HandleOptions = "r"
+    ) -> SignalHandle:
         """
-        A handle to read and write the signal `name`.
+        A handle to read and/or write the signal `name`.
 
         `name` is a hierarchical path from the top-level module, either dotted
         (`"dut.core.state"`) or as a list of names.
         """
-        return self._design.signal_handle(_signal_path(name))
-
-    def resolve_probe(self, name: str | List[str]) -> Signal:
-        """
-        Like `resolve`, but the signal can only be read. As nothing outside the
-        design drives it, the optimizer has more freedom than with `resolve`.
-        """
-        return self._design.probe_handle(_signal_path(name))
+        return self._design.signal_handle(_signal_path(name), options=options)
 
 
 class ElaboratedDesign:
@@ -272,11 +270,11 @@ class DesignSignals:
     def __init__(self, design: vgr.Design) -> None:
         self._design = design
 
-    def width(self, signal: Signal) -> int:
+    def width(self, signal: SignalHandle) -> int:
         """The width of `signal` in bits."""
         return self._design.signal_width(signal)
 
-    def set(self, state: State, signal: Signal, value: "Bits | int | str") -> None:
+    def set(self, state: State, signal: SignalHandle, value: "Bits | int | str") -> None:
         """
         Write `value` into `signal`, where it stays until a driver of the signal
         updates it.
@@ -288,7 +286,7 @@ class DesignSignals:
         bits = _to_bits(value, self._design.signal_width(signal))
         self._design.set_signal(state._inner, signal, bits)
 
-    def get(self, state: State, signal: Signal) -> Bits:
+    def get(self, state: State, signal: SignalHandle) -> Bits:
         """The current value of `signal`."""
         return self._design.get_signal(state._inner, signal)
 
@@ -333,7 +331,9 @@ class Design:
         """
         self._inner.start_trace(state._inner, trace)
 
-    def extract_trace(self, state: State, trace: HammingDistanceTrace) -> HammingDistance:
+    def extract_trace(
+        self, state: State, trace: HammingDistanceTrace
+    ) -> HammingDistance:
         """Stop recording `trace` in `state` and take what it recorded."""
         time, dist = self._inner.extract_trace(state._inner, trace)
         return HammingDistance(time=Array._from_py(time), dist=Array._from_py(dist))
@@ -370,7 +370,9 @@ def _to_bits(value: "Bits | int | str", width: int) -> Bits:
         base = m["base"].lower()
         if base == "d":
             if any(c in "xXzZ?" for c in digits):
-                raise ValueError(f"x or z in a decimal literal is not supported: {value!r}")
+                raise ValueError(
+                    f"x or z in a decimal literal is not supported: {value!r}"
+                )
             n = int(digits.replace("_", ""))
             if n >= 1 << size:
                 raise ValueError(f"{value!r} does not fit in {size} bits")

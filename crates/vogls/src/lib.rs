@@ -36,7 +36,7 @@ pub mod sync;
 
 pub use design::{Design, DesignBackend, DesignState};
 pub use design_builder::{DesignBuilder, DesignBuilderError};
-pub use elaborated_design::{ElaboratedDesign, ElaborationError, SignalHandle};
+pub use elaborated_design::{ElaboratedDesign, ElaborationError, HandleOptions, SignalHandle};
 pub use lowered_design::{LowerError, LoweredDesign};
 pub use parsed_design::{ParseError, ParseErrorReason, ParsedDesign};
 pub use plugin::{FinalizeContext, VoglsPlugin};
