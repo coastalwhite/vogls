@@ -17,7 +17,8 @@ use vogls_codegen::HeapAlignment;
 use vogls_ir::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext, Instruction,
     IntrinsicOp, LogicMode, ResizeOp, SCALAR_VSIZE, SelectMerge, ShiftImmOp, SignalBounds,
-    SignalKey, SignalSlice, UnaryOp, VSIZE_32, VSIZE_64, VariableKey, VectorSize, WatchEdge,
+    SignalFlags, SignalKey, SignalSlice, UnaryOp, VSIZE_32, VSIZE_64, VariableKey, VectorSize,
+    WatchEdge,
 };
 use vogls_runtime::RtSignalKey;
 use vogls_utils::{VgHashMap, VgHashSet};
@@ -143,12 +144,17 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
             for &k in &order {
                 let is_cyclic = cyclic_bbs.contains(&k);
                 for instr in &compiler.gl.bbs[k].instrs {
-                    // An upper bound: every `Drive` / `DriveSlice` pushes at most one transaction.
                     let (Instruction::Drive(_, signal, _, _)
                     | Instruction::DriveSlice(_, signal, _, _, _)) = instr
                     else {
                         continue;
                     };
+                    if !compiler.gl.signals[*signal]
+                        .flags
+                        .contains(SignalFlags::EXT_PROBE)
+                    {
+                        continue;
+                    }
                     if !is_cyclic {
                         plan.reserved += 1;
                     } else {
@@ -4414,10 +4420,13 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             b.def_var(vmap[dst], mask);
                         }
 
-                        let num_plugins = self.compiler.num_plugins;
+                        let push_tx = self.compiler.num_plugins > 0
+                            && self.compiler.gl.signals[*signal]
+                                .flags
+                                .contains(SignalFlags::EXT_PROBE);
                         let lupdt = self.compiler.info.lupdt_indexes.get(&rt).copied();
 
-                        if num_plugins > 0 || lupdt.is_some() {
+                        if push_tx || lupdt.is_some() {
                             let cond = if src_size <= VSIZE_64 {
                                 mask
                             } else {
@@ -4430,7 +4439,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             b.ins().brif(cond, poke_bb, &[], post_bb, &[]);
                             b.switch_to_block(poke_bb);
 
-                            if num_plugins > 0 {
+                            if push_tx {
                                 let once =
                                     self.txs_cyclic.contains(&k).then(|| self.txs_once[signal]);
                                 emit_push_tx(b, self.compiler.ptr, cldctx, rt, once);
@@ -4984,10 +4993,13 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             b.def_var(vmap[dst], mask);
                         }
 
-                        let num_plugins = self.compiler.num_plugins;
+                        let push_tx = self.compiler.num_plugins > 0
+                            && self.compiler.gl.signals[*signal]
+                                .flags
+                                .contains(SignalFlags::EXT_PROBE);
                         let lupdt = self.compiler.info.lupdt_indexes.get(&rt).copied();
 
-                        if num_plugins > 0 || lupdt.is_some() {
+                        if push_tx || lupdt.is_some() {
                             let cond = if src_size <= VSIZE_64 {
                                 mask
                             } else {
@@ -5000,7 +5012,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             b.ins().brif(cond, poke_bb, &[], post_bb, &[]);
                             b.switch_to_block(poke_bb);
 
-                            if num_plugins > 0 {
+                            if push_tx {
                                 let once =
                                     self.txs_cyclic.contains(&k).then(|| self.txs_once[signal]);
                                 emit_push_tx(b, self.compiler.ptr, cldctx, rt, once);
