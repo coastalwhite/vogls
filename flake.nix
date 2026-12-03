@@ -137,6 +137,27 @@
               venvDir = ".venv";
             };
 
+            devShells.testing = pkgs.mkShell {
+              packages = with pkgs; [
+                pythonPlatform.python
+                pythonPlatform.venvShellHook
+                pythonPlatform.build
+
+                just
+                uv
+                rustToolchain
+              ];
+
+              postVenvCreation = ''
+                unset CONDA_PREFIX
+                uv sync --project crates/vogls-python --active
+              '';
+              venvDir = ".venv";
+              postShellHook = ''
+                export LD_LIBRARY_PATH="${stdenv.cc.cc.lib}/lib:$PYTHON_SHARED_LIB"
+              '';
+            };
+
             packages.default = self'.packages.vogls;
             packages.vogls = rustPlatform.buildRustPackage {
               name = "vogls";

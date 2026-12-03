@@ -43,9 +43,11 @@ def design_v(tmp_path: Path) -> str:
 def sim(design_v: str):
     dgn = vg.DesignBuilder(design_v).elaborate()
     signals = {
-        name: dgn.signals.resolve(name)
-        for name in ("nrst", "Din", "Key", "Dout", "cnt")
+        name: dgn.signals.resolve(name, options="rw")
+        for name in ("nrst", "Din", "Key", "cnt")
     }
+    # `test_values` checks that a read-only handle cannot be written.
+    signals["Dout"] = dgn.signals.resolve("Dout")
     signals["Low"] = dgn.signals.resolve("Low")
     t = dgn.trace_hamming_distance()
     state, dgn = dgn.lower().to_bytecode()
