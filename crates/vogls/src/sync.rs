@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use vogls_ir::LogicMode;
 use vogls_verilog::arena::Arena;
 
+use crate::elaborated_design::HandleOptions;
 use crate::{LoweredDesign, SignalHandle, VoglsPlugin};
 
 #[derive(Clone)]
@@ -51,14 +52,9 @@ pub struct ElaboratedDesign {
 }
 
 impl ElaboratedDesign {
-    pub fn signal_handle<S: AsRef<str>>(&mut self, path: &[S]) -> Option<SignalHandle> {
+    pub fn handle<S: AsRef<str>>(&mut self, path: &[S], options: HandleOptions) -> Option<SignalHandle> {
         let symbol = self.design.resolve_path(path)?;
-        self.design.get_signal_handle(symbol)
-    }
-
-    pub fn probe_handle<S: AsRef<str>>(&mut self, path: &[S]) -> Option<SignalHandle> {
-        let symbol = self.design.resolve_path(path)?;
-        self.design.get_probe_handle(symbol)
+        self.design.get_handle(symbol, options)
     }
 
     pub fn annotate_sdf(&mut self, path: &Path, scope: Option<&str>) -> Result<(), String> {

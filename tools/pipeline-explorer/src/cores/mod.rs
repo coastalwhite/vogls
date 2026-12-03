@@ -8,8 +8,8 @@ use vogls::design::{Arena, Macro, RtSignal};
 use vogls::frontend::symbol_table::SymbolId;
 use vogls::ir::Mode;
 use vogls::{
-    Bits, Design, DesignState, ElaboratedDesign, LogicMode, NeverWorld, OptFlags, Optimizations,
-    SignalHandle, VectorSize,
+    Bits, Design, DesignState, ElaboratedDesign, HandleOptions, LogicMode, NeverWorld, OptFlags,
+    Optimizations, SignalHandle, VectorSize,
 };
 
 use crate::TraceError;
@@ -465,7 +465,7 @@ impl Testbench {
 /// The signal `ident` declared in `scope`.
 fn signal(design: &mut ElaboratedDesign<'_>, scope: SymbolId, ident: &str) -> SignalHandle {
     let sid = lookup(design, scope, ident);
-    design.get_signal_handle(sid).unwrap()
+    design.get_handle(sid, HandleOptions::ReadWrite).unwrap()
 }
 
 /// The signal at `path` below `scope`, or `None` when any step is missing.
@@ -484,7 +484,7 @@ fn try_signal(
         sid = try_lookup(design, sid, step)?;
     }
     let target = try_lookup(design, sid, last)?;
-    design.get_signal_handle(target)
+    design.get_handle(target, HandleOptions::ReadWrite)
 }
 
 fn try_lookup(design: &ElaboratedDesign<'_>, scope: SymbolId, ident: &str) -> Option<SymbolId> {

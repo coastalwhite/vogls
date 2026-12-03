@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use vogls::design::{Arena, Design, Macro};
 use vogls::utils::{IndexMap, VgHashMap, VgHashSet, new_table_key};
-use vogls::{DesignState, LogicMode, OptFlags, Optimizations, SignalHandle, VoglsPlugin};
+use vogls::{DesignState, HandleOptions, LogicMode, OptFlags, Optimizations, SignalHandle, VoglsPlugin};
 use vogls_trace::HammingDistancePlugin;
 
 use crate::CspAble;
@@ -173,7 +173,7 @@ impl ComputeNode for LazyDesign {
                     symbol = sid;
                 }
 
-                let Some(handle) = design.get_signal_handle(symbol) else {
+                let Some(handle) = design.get_handle(symbol, HandleOptions::ReadWrite) else {
                     return Err(ComputeError::UnknownSignal);
                 };
 

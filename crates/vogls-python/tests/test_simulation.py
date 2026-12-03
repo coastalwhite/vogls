@@ -43,9 +43,10 @@ def design_v(tmp_path: Path) -> str:
 def sim(design_v: str):
     dgn = vg.DesignBuilder(design_v).elaborate()
     signals = {
-        name: dgn.signals.resolve(name) for name in ("nrst", "Din", "Key", "Dout", "cnt")
+        name: dgn.signals.resolve(name)
+        for name in ("nrst", "Din", "Key", "Dout", "cnt")
     }
-    signals["Low"] = dgn.signals.resolve_probe("Low")
+    signals["Low"] = dgn.signals.resolve("Low")
     t = dgn.trace_hamming_distance()
     state, dgn = dgn.lower().to_bytecode()
 
@@ -64,7 +65,9 @@ def test_set_and_get(sim) -> None:
 
     dout = dgn.signals.get(state, s["Dout"])
     assert dout.size == 128
-    assert int(dout) == 0x0123_4567_89AB_CDEF_0011_2233_4455_6677 ^ (0xFFFF0000 * 0x1_0000_0001_0000_0001_0000_0001)
+    assert int(dout) == 0x0123_4567_89AB_CDEF_0011_2233_4455_6677 ^ (
+        0xFFFF0000 * 0x1_0000_0001_0000_0001_0000_0001
+    )
     assert int(dgn.signals.get(state, s["Low"])) == int(dout) & 0xF
     assert dgn.signals.width(s["Din"]) == 128
 
@@ -193,7 +196,7 @@ def test_values(sim) -> None:
             dgn.signals.set(state, s["cnt"], value)
     with pytest.raises(ValueError, match="x or z"):
         dgn.signals.set(state, s["cnt"], "8'hxx")
-    with pytest.raises(ValueError, match="probe_handle"):
+    with pytest.raises(ValueError, match="without write access"):
         dgn.signals.set(state, s["Low"], 1)
 
     # Narrower values are zero-extended; wider ones are fine while the extra bits are 0.
@@ -205,7 +208,7 @@ def test_values(sim) -> None:
 
 def test_four_value(design_v: str) -> None:
     dgn = vg.DesignBuilder(design_v).elaborate(mode="four_value")
-    cnt = dgn.signals.resolve("cnt")
+    cnt = dgn.signals.resolve("cnt", options="w")
     state, dgn = dgn.lower().to_bytecode()
     assert dgn.signals.get(state, cnt).has_unknown
     with pytest.raises(ValueError, match="x or z"):
@@ -225,10 +228,10 @@ def test_resolve_errors(design_v: str) -> None:
 
 def test_cranelift(design_v: str) -> None:
     dgn = vg.DesignBuilder(design_v).elaborate()
-    din = dgn.signals.resolve("Din")
+    din = dgn.signals.resolve("Din", options="rw")
     dout = dgn.signals.resolve("Dout")
-    key = dgn.signals.resolve("Key")
-    nrst = dgn.signals.resolve("nrst")
+    key = dgn.signals.resolve("Key", options="rw")
+    nrst = dgn.signals.resolve("nrst", options="rw")
     state, dgn = dgn.lower().to_cranelift()
     dgn.signals.set(state, nrst, 1)
     dgn.signals.set(state, din, 77)
@@ -239,7 +242,9 @@ def test_cranelift(design_v: str) -> None:
 
 def test_defines_apply_to_sources(tmp_path: Path) -> None:
     path = tmp_path / "d.v"
-    path.write_text("module top; `ifdef WIDE reg [7:0] r; `else reg r; `endif endmodule\n")
+    path.write_text(
+        "module top; `ifdef WIDE reg [7:0] r; `else reg r; `endif endmodule\n"
+    )
     for defines, width in (([], 1), (["WIDE"], 8)):
         dgn = vg.DesignBuilder(str(path), defines=defines).elaborate()
         r = dgn.signals.resolve("r")
@@ -272,7 +277,7 @@ def test_annotate_specify(tmp_path: Path, specify: bool) -> None:
         dgn.annotate_specify()
         with pytest.raises(ValueError, match="already been annotated"):
             dgn.annotate_specify()
-    a, y = dgn.signals.resolve("a"), dgn.signals.resolve_probe("y")
+    a, y = dgn.signals.resolve("a", options="rw"), dgn.signals.resolve("y")
     state, dgn = dgn.lower().to_bytecode()
 
     dgn.run_for(state, 1_000)

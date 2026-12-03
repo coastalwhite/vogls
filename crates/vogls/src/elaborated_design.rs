@@ -67,6 +67,13 @@ pub enum ElaborationErrorKind<'a> {
     Diagnostics(Diagnostics),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HandleOptions {
+    Read,
+    Write,
+    ReadWrite,
+}
+
 impl<'a> fmt::Display for ElaborationError<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // @TODO: Improve errors
@@ -175,13 +182,21 @@ impl<'a> ElaboratedDesign<'a> {
         Some(symbol)
     }
 
-    pub fn get_signal_handle(&mut self, symbol: SymbolId) -> Option<SignalHandle> {
+    pub fn get_handle(&mut self, symbol: SymbolId, options: HandleOptions) -> Option<SignalHandle> {
         let VSymbol::Signal(net) = &self.table[symbol].content else {
             return None;
         };
 
+        use HandleOptions as O;
         let signal = net.terminals.probe_signal();
-        self.gl.signals[signal].flags |= SignalFlags::EXT_DRIVE | SignalFlags::EXT_PROBE;
+        self.gl.signals[signal].flags.set(
+            SignalFlags::EXT_DRIVE,
+            matches!(options, O::Write | O::ReadWrite),
+        );
+        self.gl.signals[signal].flags.set(
+            SignalFlags::EXT_PROBE,
+            matches!(options, O::Read | O::ReadWrite),
+        );
         Some(SignalHandle { symbol })
     }
 
