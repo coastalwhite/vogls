@@ -1,8 +1,12 @@
+use vogls_frontend::symbol_table::SymbolId;
+use vogls_ir::{SignalFlags, SignalKey};
+
 use crate::design::Arena;
 use crate::design::{Design, DesignState};
 use crate::elaborated_design::{HandleOptions, SignalHandle};
 use crate::ir::{Bits, LogicMode, VectorSize};
-use crate::{DesignBuilder, StdWorld};
+use crate::symbol::{SignalValue, Symbol};
+use crate::{DesignBuilder, LoweredDesign, StdWorld};
 
 #[test]
 fn constant_signal_7() -> Result<(), Box<dyn std::error::Error>> {
@@ -282,6 +286,179 @@ endmodule
         design.run(&mut state, &mut StdWorld::new(), 1)?;
         let y1 = row(["1", "1", "x", "x", "1", "1", "1", "1", "11", "1"]);
         assert_eq!(observe(&design, &state), y1, "{mode:?}: after y = 1");
+    }
+    Ok(())
+}
+
+/// Lowers `source` with the signal handles `handles` of module `top`, registered in order, and
+/// returns the lowered design with the symbols of `names`.
+fn lower_with_ext<const N: usize>(
+    source: &str,
+    handles: &[(&[&str], HandleOptions)],
+    names: [&[&str]; N],
+) -> Result<(LoweredDesign, [SymbolId; N]), Box<dyn std::error::Error>> {
+    let arena = Arena::new();
+    let mut db = DesignBuilder::new();
+    db.add_source_str(source)?;
+    let parsed = db.parse(&arena)?;
+    let Ok(mut elaborated) = parsed.elaborate(LogicMode::FourValue, Some("top")) else {
+        return Err("elaboration error".into());
+    };
+    for &(path, options) in handles {
+        let symbol = elaborated.resolve_path(path).unwrap();
+        elaborated.get_handle(symbol, options).unwrap();
+    }
+    let symbols = names.map(|path| elaborated.resolve_path(path).unwrap());
+    let Ok(lowered) = elaborated.lower(vec![]) else {
+        return Err("lowering error".into());
+    };
+    Ok((lowered, symbols))
+}
+
+/// The probe and drive signals of `symbol` after lowering.
+fn refs(lowered: &LoweredDesign, symbol: SymbolId) -> (SignalKey, SignalKey) {
+    let Symbol::Signal(signal) = &lowered.table[symbol].content else {
+        panic!("not a signal");
+    };
+    let SignalValue::Signal(refs) = &signal.value else {
+        panic!("signal is a constant");
+    };
+    (refs.prb.0, refs.drv.0)
+}
+
+fn has_flag(lowered: &LoweredDesign, signal: SignalKey, flag: SignalFlags) -> bool {
+    lowered.gl.signals[signal].flags.contains(flag)
+}
+
+/// An externally written member of a `tran` is written through its drive proxy, which carries the
+/// `EXT_DRIVE` flag instead of the member. Both sides are driven, so that the member is not
+/// aliased to its drive proxy.
+#[test]
+fn ext_flags_on_drive_proxy() -> Result<(), Box<dyn std::error::Error>> {
+    let (lowered, [a]) = lower_with_ext(
+        r#"
+module top;
+  wire a, b;
+  assign a = 1'b1;
+  assign b = 1'b0;
+  tran t (a, b);
+endmodule
+        "#,
+        &[(&["a"], HandleOptions::ReadWrite)],
+        [&["a"]],
+    )?;
+    let (prb, drv) = refs(&lowered, a);
+    assert_ne!(prb, drv, "the external writes go to the drive proxy");
+    assert!(has_flag(&lowered, drv, SignalFlags::EXT_DRIVE));
+    assert!(has_flag(&lowered, prb, SignalFlags::EXT_PROBE));
+    assert!(!has_flag(&lowered, prb, SignalFlags::EXT_DRIVE));
+    Ok(())
+}
+
+/// A probed net that is aliased to its driver flags the driver `EXT_PROBE`.
+#[test]
+fn ext_flags_on_aliased_net() -> Result<(), Box<dyn std::error::Error>> {
+    let (lowered, [w, r]) = lower_with_ext(
+        r#"
+module top;
+  reg r;
+  wire w;
+  assign w = r;
+  initial r = 1'b1;
+endmodule
+        "#,
+        &[(&["w"], HandleOptions::Read)],
+        [&["w"], &["r"]],
+    )?;
+    let (w_prb, _) = refs(&lowered, w);
+    let (r_prb, _) = refs(&lowered, r);
+    assert_eq!(w_prb, r_prb, "`w` is aliased to `r`");
+    assert!(has_flag(&lowered, w_prb, SignalFlags::EXT_PROBE));
+    assert!(!has_flag(&lowered, w_prb, SignalFlags::EXT_DRIVE));
+    Ok(())
+}
+
+/// A variable that is not connected has no node in the drive graph, but is flagged all the same.
+#[test]
+fn ext_flags_on_unconnected_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let (lowered, [r]) = lower_with_ext(
+        r#"
+module top;
+  reg [3:0] r;
+  initial r = 4'd3;
+endmodule
+        "#,
+        &[(&["r"], HandleOptions::ReadWrite)],
+        [&["r"]],
+    )?;
+    let (prb, drv) = refs(&lowered, r);
+    assert_eq!(prb, drv);
+    assert!(has_flag(&lowered, prb, SignalFlags::EXT_PROBE));
+    assert!(has_flag(&lowered, drv, SignalFlags::EXT_DRIVE));
+    Ok(())
+}
+
+/// The `output reg` of a child has a node in the drive graph. A variable is never inverted into the
+/// net it drives, so the net is aliased to the variable instead, which keeps its flags. The net is
+/// watched, so that it is observed.
+#[test]
+fn ext_flags_on_connected_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"
+module child (output reg [1:0] o);
+  initial o = 2'b01;
+endmodule
+
+module top;
+  wire [1:0] w;
+  child c (w);
+  always @(w) $display(w);
+endmodule
+    "#;
+
+    let (lowered, [o, w]) = lower_with_ext(
+        source,
+        &[(&["c", "o"], HandleOptions::Read)],
+        [&["c", "o"], &["w"]],
+    )?;
+    let (prb, _) = refs(&lowered, o);
+    assert_eq!(prb, refs(&lowered, w).0, "`w` is aliased to `c.o`");
+    assert!(has_flag(&lowered, prb, SignalFlags::EXT_PROBE));
+    assert!(!has_flag(&lowered, prb, SignalFlags::EXT_DRIVE));
+
+    let (lowered, [o]) = lower_with_ext(
+        source,
+        &[(&["c", "o"], HandleOptions::ReadWrite)],
+        [&["c", "o"]],
+    )?;
+    let (prb, drv) = refs(&lowered, o);
+    assert!(has_flag(&lowered, prb, SignalFlags::EXT_PROBE));
+    assert!(has_flag(&lowered, drv, SignalFlags::EXT_DRIVE));
+    Ok(())
+}
+
+/// Registering handles on the same signal adds up, in either order.
+#[test]
+fn ext_flags_accumulate() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"
+module top;
+  wire w;
+  assign w = 1'b1;
+endmodule
+    "#;
+    for handles in [
+        [
+            (&["w"][..], HandleOptions::Write),
+            (&["w"][..], HandleOptions::Read),
+        ],
+        [
+            (&["w"][..], HandleOptions::Read),
+            (&["w"][..], HandleOptions::Write),
+        ],
+    ] {
+        let (lowered, [w]) = lower_with_ext(source, &handles, [&["w"]])?;
+        let (prb, drv) = refs(&lowered, w);
+        assert!(has_flag(&lowered, prb, SignalFlags::EXT_PROBE));
+        assert!(has_flag(&lowered, drv, SignalFlags::EXT_DRIVE));
     }
     Ok(())
 }

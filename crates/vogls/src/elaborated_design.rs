@@ -6,12 +6,12 @@ use vogls_frontend::ident_table::{IdentId, IdentTable};
 use vogls_frontend::symbol_table::{FrozenSymbolTable, SymbolId, SymbolTable};
 use vogls_ir::time::TimeResolution;
 use vogls_ir::token_range::TokenRange;
-use vogls_ir::{GlobalContext, LogicMode, ProcessKey, SignalFlags, SignalKey};
+use vogls_ir::{GlobalContext, LogicMode, ProcessKey, SignalKey};
 use vogls_utils::{IndexMap, NonMaxU32, VgHashMap};
 use vogls_verilog::ast::AstId;
 use vogls_verilog::ast::module::{Module, ModuleItem, NonPortModuleItem, TimeScale};
 use vogls_verilog::ast::udp::UdpDeclaration;
-use vogls_verilog::elaborate::{SymbolAstRefs, VSymbol, VSymbolTable};
+use vogls_verilog::elaborate::{ExtHandleOptions, SymbolAstRefs, VSymbol, VSymbolTable};
 use vogls_verilog::lower::drivers::{DriverResolution, FinalizeOptions, FuseTarget};
 use vogls_verilog::lower::for_each_module_item;
 use vogls_verilog::lower::module_or_generate_item::{self, function};
@@ -72,6 +72,16 @@ pub enum HandleOptions {
     Read,
     Write,
     ReadWrite,
+}
+
+impl From<HandleOptions> for ExtHandleOptions {
+    fn from(value: HandleOptions) -> Self {
+        match value {
+            HandleOptions::Read => ExtHandleOptions::PROBE,
+            HandleOptions::Write => ExtHandleOptions::DRIVE,
+            HandleOptions::ReadWrite => ExtHandleOptions::PROBE | ExtHandleOptions::DRIVE,
+        }
+    }
 }
 
 impl<'a> fmt::Display for ElaborationError<'a> {
@@ -183,20 +193,10 @@ impl<'a> ElaboratedDesign<'a> {
     }
 
     pub fn get_handle(&mut self, symbol: SymbolId, options: HandleOptions) -> Option<SignalHandle> {
-        let VSymbol::Signal(net) = &self.table[symbol].content else {
+        let VSymbol::Signal(net) = &mut self.table[symbol].content else {
             return None;
         };
-
-        use HandleOptions as O;
-        let signal = net.terminals.probe_signal();
-        self.gl.signals[signal].flags.set(
-            SignalFlags::EXT_DRIVE,
-            matches!(options, O::Write | O::ReadWrite),
-        );
-        self.gl.signals[signal].flags.set(
-            SignalFlags::EXT_PROBE,
-            matches!(options, O::Read | O::ReadWrite),
-        );
+        net.ext |= options.into();
         Some(SignalHandle { symbol })
     }
 
@@ -204,12 +204,11 @@ impl<'a> ElaboratedDesign<'a> {
     /// written from outside the design, so the drive graph does not need to account for external
     /// drivers.
     pub fn get_probe_handle(&mut self, symbol: SymbolId) -> Option<SignalHandle> {
-        let VSymbol::Signal(net) = &self.table[symbol].content else {
+        let VSymbol::Signal(net) = &mut self.table[symbol].content else {
             return None;
         };
 
-        let signal = net.terminals.probe_signal();
-        self.gl.signals[signal].flags |= SignalFlags::EXT_PROBE;
+        net.ext |= ExtHandleOptions::PROBE;
         Some(SignalHandle { symbol })
     }
 
@@ -495,6 +494,9 @@ impl<'a> ElaboratedDesign<'a> {
                 _ => None,
             })
             .collect::<Vec<_>>();
+
+        // Every net has a node.
+        mctx.driver_resolution.declare_nets(&ctx.table, &mctx.gl);
 
         let mut scan = Scan::default();
         for &(key, module_id) in &modules {

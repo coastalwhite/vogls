@@ -323,6 +323,45 @@ pub struct SignalSymbol {
     pub transform: VectorTransform,
     pub terminals: Terminals,
     pub port_idx: Option<usize>,
+    pub ext: ExtHandleOptions,
+}
+
+/// How a signal is accessed from outside of the design, through a signal handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ExtHandleOptions(u8);
+
+impl ExtHandleOptions {
+    pub const EMPTY: Self = Self(0b00);
+    /// The signal is written from outside of the design.
+    pub const DRIVE: Self = Self(0b01);
+    /// The signal is probed from outside of the design.
+    pub const PROBE: Self = Self(0b10);
+
+    #[inline(always)]
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    #[inline(always)]
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl std::ops::BitOr for ExtHandleOptions {
+    type Output = Self;
+
+    #[inline(always)]
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOrAssign for ExtHandleOptions {
+    #[inline(always)]
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
 }
 
 #[derive(Clone)]

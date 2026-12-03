@@ -7,7 +7,9 @@ use crate::ast::module::{
     FunctionDeclaration, FunctionRangeOrType, TaskDeclaration, TaskPortItemContent,
     TfInputDeclaration, TfType,
 };
-use crate::elaborate::{SignalKind, SignalSymbol, VectorTransform, evaluate_net_msb_lsb};
+use crate::elaborate::{
+    ExtHandleOptions, SignalKind, SignalSymbol, VectorTransform, evaluate_net_msb_lsb,
+};
 use crate::lower::{Diagnostics, LowerContext, VType};
 
 use super::VSymbol;
@@ -82,6 +84,7 @@ pub fn elaborate_fn<'a>(
                 terminals,
                 transform,
                 port_idx: None,
+                ext: ExtHandleOptions::EMPTY,
             }),
         )
         .is_err()
@@ -147,6 +150,7 @@ pub fn elaborate_fn<'a>(
                         terminals,
                         transform,
                         port_idx: None,
+                        ext: ExtHandleOptions::EMPTY,
                     }),
                 )
                 .is_err()
@@ -247,6 +251,7 @@ pub fn elaborate_task<'a>(
                         terminals,
                         transform,
                         port_idx: None,
+                        ext: ExtHandleOptions::EMPTY,
                     }),
                 )
                 .is_err()
