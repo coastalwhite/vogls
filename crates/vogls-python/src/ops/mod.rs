@@ -11,6 +11,7 @@ pub mod minmax;
 pub mod noise;
 pub mod quantize;
 pub mod stats;
+pub mod window_sum;
 
 /// The error for `op` on an array of a dtype it does not support.
 pub(crate) fn unsupported(op: &str, data: DataType) -> PyErr {
