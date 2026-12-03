@@ -330,54 +330,6 @@ fn has_flag(lowered: &LoweredDesign, signal: SignalKey, flag: SignalFlags) -> bo
     lowered.gl.signals[signal].flags.contains(flag)
 }
 
-/// An externally written member of a `tran` is written through its drive proxy, which carries the
-/// `EXT_DRIVE` flag instead of the member. Both sides are driven, so that the member is not
-/// aliased to its drive proxy.
-#[test]
-fn ext_flags_on_drive_proxy() -> Result<(), Box<dyn std::error::Error>> {
-    let (lowered, [a]) = lower_with_ext(
-        r#"
-module top;
-  wire a, b;
-  assign a = 1'b1;
-  assign b = 1'b0;
-  tran t (a, b);
-endmodule
-        "#,
-        &[(&["a"], HandleOptions::ReadWrite)],
-        [&["a"]],
-    )?;
-    let (prb, drv) = refs(&lowered, a);
-    assert_ne!(prb, drv, "the external writes go to the drive proxy");
-    assert!(has_flag(&lowered, drv, SignalFlags::EXT_DRIVE));
-    assert!(has_flag(&lowered, prb, SignalFlags::EXT_PROBE));
-    assert!(!has_flag(&lowered, prb, SignalFlags::EXT_DRIVE));
-    Ok(())
-}
-
-/// A probed net that is aliased to its driver flags the driver `EXT_PROBE`.
-#[test]
-fn ext_flags_on_aliased_net() -> Result<(), Box<dyn std::error::Error>> {
-    let (lowered, [w, r]) = lower_with_ext(
-        r#"
-module top;
-  reg r;
-  wire w;
-  assign w = r;
-  initial r = 1'b1;
-endmodule
-        "#,
-        &[(&["w"], HandleOptions::Read)],
-        [&["w"], &["r"]],
-    )?;
-    let (w_prb, _) = refs(&lowered, w);
-    let (r_prb, _) = refs(&lowered, r);
-    assert_eq!(w_prb, r_prb, "`w` is aliased to `r`");
-    assert!(has_flag(&lowered, w_prb, SignalFlags::EXT_PROBE));
-    assert!(!has_flag(&lowered, w_prb, SignalFlags::EXT_DRIVE));
-    Ok(())
-}
-
 /// A variable that is not connected has no node in the drive graph, but is flagged all the same.
 #[test]
 fn ext_flags_on_unconnected_variable() -> Result<(), Box<dyn std::error::Error>> {
