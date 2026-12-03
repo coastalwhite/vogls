@@ -1,6 +1,49 @@
 use ::vogls::HandleOptions;
 
-mod anonymous_map;
+/// Monomorphize `$body` once per `UInt` width, with `$T` naming the element type.
+macro_rules! with_match_uint_type {(
+    $uint_type:expr, | $_:tt $T:ident | $($body:tt)*
+) => ({
+    macro_rules! __with_uint_ty__ {( $_ $T:ident ) => ( $($body)* )}
+    use $crate::array::UIntType::*;
+    match $uint_type {
+        U8 => __with_uint_ty__! { u8 },
+        U16 => __with_uint_ty__! { u16 },
+        U32 => __with_uint_ty__! { u32 },
+        U64 => __with_uint_ty__! { u64 },
+    }
+})}
+
+/// [`with_match_uint_type`] for two independently-typed widths.
+macro_rules! with_match_uint_type_pair {(
+    $lhs_type:expr, $rhs_type:expr, | $_:tt $T:ident, $__:tt $U:ident | $($body:tt)*
+) => ({
+    macro_rules! __with_uint_ty2__ {( $_ $T:ident, $__ $U:ident ) => ( $($body)* )}
+    use $crate::array::UIntType::*;
+    match ($lhs_type, $rhs_type) {
+        (U8, U8) => __with_uint_ty2__! { u8, u8 },
+        (U8, U16) => __with_uint_ty2__! { u8, u16 },
+        (U8, U32) => __with_uint_ty2__! { u8, u32 },
+        (U8, U64) => __with_uint_ty2__! { u8, u64 },
+        (U16, U8) => __with_uint_ty2__! { u16, u8 },
+        (U16, U16) => __with_uint_ty2__! { u16, u16 },
+        (U16, U32) => __with_uint_ty2__! { u16, u32 },
+        (U16, U64) => __with_uint_ty2__! { u16, u64 },
+        (U32, U8) => __with_uint_ty2__! { u32, u8 },
+        (U32, U16) => __with_uint_ty2__! { u32, u16 },
+        (U32, U32) => __with_uint_ty2__! { u32, u32 },
+        (U32, U64) => __with_uint_ty2__! { u32, u64 },
+        (U64, U8) => __with_uint_ty2__! { u64, u8 },
+        (U64, U16) => __with_uint_ty2__! { u64, u16 },
+        (U64, U32) => __with_uint_ty2__! { u64, u32 },
+        (U64, U64) => __with_uint_ty2__! { u64, u64 },
+    }
+})}
+
+mod array;
+mod buffer;
+mod numpy;
+mod ops;
 
 pub struct Wrap<T>(T);
 
@@ -25,40 +68,17 @@ impl<'a, 'py> pyo3::FromPyObject<'a, 'py> for Wrap<HandleOptions> {
 
 #[pyo3::pymodule]
 mod vogls {
-    use std::num::NonZeroU32;
-    use std::ops::Deref;
     use std::path::PathBuf;
-    use std::sync::{Arc, LazyLock, Mutex};
+    use std::sync::Arc;
 
-    use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
-    use pyo3::types::PyDict;
-    use pyo3::{FromPyObject, IntoPyObjectExt, PyAny, PyResult, prelude::*};
-    use vogls::utils::{IndexMap, VgHashSet};
+    use pyo3::exceptions::{PyException, PyIndexError, PyTypeError, PyValueError};
+    use pyo3::types::{PyDict, PyList};
+    use pyo3::{IntoPyObjectExt, PyAny, PyResult, prelude::*};
     use vogls::{BitsFormatOptions, HandleOptions, StdWorld, VectorSize};
 
     use super::Wrap;
-    use vogls_plan::agg::{build_array_agg, build_run_vector_agg};
-    use vogls_plan::array::{Array, ArrayGet, DslLazyArray, LazyArray, UIntArray};
-    use vogls_plan::buffer::Buffer;
-    use vogls_plan::compute::{ComputeNode, GraphItem, display_dot};
-    use vogls_plan::design::TimeUnit;
-    use vogls_plan::dsl::DslNode;
-    use vogls_plan::entropy::Entropy;
-    use vogls_plan::expand::Expand;
-    use vogls_plan::map::{build_array_map, build_run_vector_map};
-    use vogls_plan::mutual_information::MutualInformation;
-    use vogls_plan::noise::Noise;
-    use vogls_plan::output::{DslLazyOutput, DslPlanComponent, Output};
-    use vogls_plan::pearson_corr::PearsonCorrelation;
-    use vogls_plan::plan::{DslLazyPlan, LazyPlan, Plan};
-    use vogls_plan::quantize::Quantize;
-    use vogls_plan::random::RandomBits;
-    use vogls_plan::run::DslLazyStep;
-    use vogls_plan::run_vector::{DslRunVector, DslRunVectorRepeatArray, LazyRunVector, RunVector};
-    use vogls_plan::ttest::TTest;
-    use vogls_plan::typing::{DataType, Type, TypeKind, UIntType};
-    use vogls_plan::value::{DslLazyValue, LazyValue, UIntValue, Value};
-    use vogls_plan::window_sum::WindowSum;
+    use crate::array::{Array, DataType, UIntArray, UIntType, UIntValue, Value};
+    use crate::buffer::Buffer;
 
     /// A bit vector, possibly with `x` and `z` bits. `int(bits)` gives its value.
     #[pyo3::pyclass(frozen)]
@@ -561,16 +581,11 @@ mod vogls {
                 ));
             }
             let (times, distances) = trace.stop();
-            // `Array` and `HammingDistance` are defined in Python, in the `vogls` package.
-            let vogls = py.import("vogls")?;
-            let array_class = vogls.getattr("Array")?;
-            let array = |v| {
-                let array = PyArray(Array::UInts(UIntArray::U64(Buffer::from_vec(v))));
-                array_class.call_method1("_from_py", (array,))
-            };
-            vogls
+            let array = |v| PyArray(Array::UInts(UIntArray::U64(Buffer::from_vec(v))));
+            // `HammingDistance` is a `NamedTuple` defined in Python, in the `vogls` package.
+            py.import("vogls")?
                 .getattr("HammingDistance")?
-                .call1((array(times)?, array(distances)?))
+                .call1((array(times), array(distances)))
         }
     }
 
@@ -754,73 +769,6 @@ mod vogls {
         parsed.map_err(|_| PyValueError::new_err(format!("invalid {name}")))
     }
 
-    static CONFIG: LazyLock<Mutex<Config>> = LazyLock::new(|| Mutex::new(Config::load_initial()));
-
-    #[pyo3::pyclass(from_py_object)]
-    #[derive(Clone)]
-    pub struct Config {
-        pub num_threads: Option<usize>,
-    }
-    #[pyclass]
-    #[derive(Default)]
-    pub struct ConfigOverrides {
-        pub num_threads: Option<Option<usize>>,
-    }
-
-    impl Config {
-        pub fn load_initial() -> Self {
-            Self {
-                num_threads: Some(0),
-            }
-        }
-
-        pub fn with_overrides(&self, overrides: &ConfigOverrides) -> Config {
-            Self {
-                num_threads: overrides.num_threads.unwrap_or(self.num_threads),
-            }
-        }
-    }
-
-    #[pymethods]
-    impl Config {
-        #[staticmethod]
-        pub fn current() -> Self {
-            CONFIG.lock().unwrap().deref().clone()
-        }
-
-        fn __repr__(&self) -> String {
-            let Self { num_threads } = self;
-            format!("Config {{ num_threads: {num_threads:?} }}")
-        }
-    }
-
-    #[pymethods]
-    impl ConfigOverrides {
-        #[staticmethod]
-        pub fn empty() -> Self {
-            Self::default()
-        }
-
-        fn __repr__(&self) -> String {
-            use std::fmt::Write;
-            let Self { num_threads } = self;
-            let mut s = String::from("PartialConfig { ");
-            let mut fst = true;
-            if let Some(num_threads) = num_threads {
-                if !fst {
-                    write!(&mut s, ", ").unwrap();
-                }
-                write!(&mut s, "num_threads: {num_threads:?}").unwrap();
-                #[allow(unused_assignments)]
-                {
-                    fst = false;
-                }
-            }
-            s.push_str(" }");
-            s
-        }
-    }
-
     #[pymethods]
     impl Bits {
         #[staticmethod]
@@ -948,147 +896,17 @@ mod vogls {
         }
     }
 
-    #[pyo3::pyclass(frozen)]
-    pub struct Trace(vogls_trace::Trace);
+    /// A contiguous array of numbers or bit vectors, all of one dtype.
+    ///
+    /// It shares memory with numpy both ways: `Array(np_array)` and `np.asarray(array)` do not
+    /// copy. Construct it from an `Array`, anything with an `__array_interface__` (float64,
+    /// int64 or uint8 to uint64), or a list of floats.
+    #[pyo3::pyclass(frozen, name = "Array")]
+    pub struct PyArray(pub(crate) Array);
 
-    #[pyo3::pymethods]
-    impl Trace {
-        pub fn hamming_distance(&self, py: pyo3::Python<'_>) -> pyo3::Py<pyo3::types::PyTuple> {
-            let (times, hds) = py.detach(|| self.0.hamming_distance());
-            let times = pyo3::types::PyList::new(py, times).unwrap();
-            let hds = pyo3::types::PyList::new(py, hds).unwrap();
-            pyo3::types::PyTuple::new(py, vec![times, hds])
-                .unwrap()
-                .into()
-        }
-    }
-
-    #[pyo3::pyclass(frozen)]
-    pub struct PyLazyDesign(Arc<vogls_plan::design::LazyDesign>);
-
-    #[pymethods]
-    impl PyLazyDesign {
-        #[new]
-        #[pyo3(signature = (
-            paths,
-            top_level_module = None,
-            defines = Vec::new(),
-            sdf = Vec::new(),
-            mode = "two_value",
-            opt_rounds = 2,
-        ))]
-        fn new(
-            paths: Vec<PathBuf>,
-            top_level_module: Option<String>,
-            defines: Vec<String>,
-            sdf: Vec<(Option<String>, PathBuf)>,
-            mode: &str,
-            opt_rounds: u8,
-        ) -> PyResult<Self> {
-            let mode = match mode {
-                "two_value" => ::vogls::LogicMode::TwoValue,
-                "four_value" => ::vogls::LogicMode::FourValue,
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown mode {other:?}; expected 'two_value' or 'four_value'"
-                    )));
-                }
-            };
-            Ok(Self(Arc::new(vogls_plan::design::LazyDesign {
-                sources: paths,
-                top_level_module,
-                defines,
-                sdf,
-                mode,
-                opt_rounds,
-                trace: true,
-                handles: VgHashSet::default(),
-            })))
-        }
-
-        pub fn run(&self) -> PyRun {
-            PyRun(Arc::new(Mutex::new(self.0.clone().run())))
-        }
-    }
-
-    #[pyo3::pyclass(frozen)]
-    pub struct PyRun(Arc<Mutex<vogls_plan::run::DslLazyRun>>);
-
-    #[pymethods]
-    impl PyRun {
-        pub fn run_for(&self, time: u64) -> Self {
-            self.0
-                .lock()
-                .unwrap()
-                .steps
-                .push(DslLazyStep::RunFor(vogls_plan::design::Time {
-                    value: time,
-                    unit: TimeUnit::Femptoseconds,
-                }));
-            Self(self.0.clone())
-        }
-
-        pub fn repeat(&self, n: usize) -> Self {
-            self.0.lock().unwrap().steps.push(DslLazyStep::Repeat(n));
-            Self(self.0.clone())
-        }
-
-        pub fn trace_start(&self) -> Self {
-            self.0.lock().unwrap().steps.push(DslLazyStep::TraceStart);
-            Self(self.0.clone())
-        }
-        pub fn trace_stop(&self) -> Self {
-            self.0.lock().unwrap().steps.push(DslLazyStep::TraceStop);
-            Self(self.0.clone())
-        }
-
-        pub fn set_signal(&self, name: Vec<String>, value: Py<PyLazyArray>) -> Self {
-            self.0.lock().unwrap().steps.push(DslLazyStep::SetSignal(
-                vogls_plan::design::SignalRef { inner: name },
-                value.get().0.clone(),
-            ));
-            Self(self.0.clone())
-        }
-
-        pub fn hamming_distance(&self, name: String) -> Self {
-            let mut inner = self.0.lock().unwrap();
-            inner.hamming_distance(name);
-            Self(self.0.clone())
-        }
-
-        pub fn finish(&self, py: Python<'_>) -> PyResult<Py<PyLazyPlan>> {
-            let run = self.0.lock().unwrap().clone();
-            Py::new(py, PyLazyPlan(run.finish()))
-        }
-    }
-
-    /// Compute `dsl` without holding the GIL, so that compiling and running designs does not
-    /// block other Python threads. Python callbacks in the plan re-acquire it themselves.
-    fn lazy_compute<Dsl: DslNode + Sync, Lazy: ComputeNode + GraphItem>(
-        overrides: &Bound<ConfigOverrides>,
-        dsl: &Dsl,
-    ) -> PyResult<Lazy::Output>
-    where
-        Lazy::Output: Send,
-    {
-        let py = overrides.py();
-        let overrides = overrides.borrow();
-        let overrides = overrides.deref();
-        let result = py.detach(|| {
-            let (lazy_key, mut graph) = vogls_plan::dsl::convert(dsl)?;
-            let gbl_cfg = CONFIG.lock().unwrap();
-            let cfg = gbl_cfg.with_overrides(overrides);
-            drop(gbl_cfg);
-            let ctx = vogls_plan::compute::ComputeContext::new(cfg.num_threads);
-            vogls_plan::compute::compute::<Lazy>(lazy_key, &mut graph, &ctx)
-        })?;
-        Ok(result)
-    }
-    fn lazy_dot_string<Dsl: DslNode>(dsl: &Dsl) -> PyResult<String> {
-        let (lazy_key, graph) = vogls_plan::dsl::convert(dsl)?;
-        let result = display_dot(&[lazy_key], &graph).to_string();
-        Ok(result)
-    }
+    /// A single number or bit vector, such as an element of an `Array`.
+    #[pyo3::pyclass(frozen, name = "Value")]
+    pub struct PyValue(Value);
 
     fn parse_uint_type(name: &str) -> PyResult<UIntType> {
         Ok(match name {
@@ -1104,7 +922,7 @@ mod vogls {
         })
     }
 
-    /// Coerce a Python `int` bound to the *input*'s dtype.
+    /// Coerce a Python number bound to the *input*'s dtype.
     fn coerce_bound(bound: Option<Bound<'_, PyAny>>, data: DataType) -> PyResult<Option<Value>> {
         let Some(bound) = bound else {
             return Ok(None);
@@ -1125,543 +943,288 @@ mod vogls {
                         size.get()
                     )));
                 }
-                Value::Bits(vogls::Bits::from_u64(size, value))
+                // `from_u64` is capped at 64 bits.
+                let bits = vogls::Bits::from_u64(size.min(VectorSize::new(64).unwrap()), value);
+                Value::Bits(bits.zero_extend(size))
             }
         }))
     }
 
-    /// Validate the Gaussian parameters and resolve `seed = None`.
-    fn build_noise(stddev: f64, mean: f64, seed: Option<u64>) -> PyResult<Noise> {
-        // Box-Muller is symmetric, so a negative `stddev` would be silently
-        // indistinguishable from its absolute value.
-        if !stddev.is_finite() || stddev < 0.0 {
-            return Err(PyValueError::new_err(format!(
-                "noise stddev must be finite and non-negative, got {stddev}"
-            )));
-        }
-        // A NaN parameter poisons the entire output array.
-        if !mean.is_finite() {
-            return Err(PyValueError::new_err(format!(
-                "noise mean must be finite, got {mean}"
-            )));
-        }
-        Ok(Noise {
-            stddev,
-            mean,
-            seed: seed.unwrap_or_else(rand::random::<u64>),
+    /// `str(v)` for a type, else `of type 'name'`, for error messages.
+    fn type_name(v: &Bound<'_, PyAny>) -> PyResult<String> {
+        Ok(if v.is_instance_of::<pyo3::types::PyType>() {
+            v.str()?.to_string()
+        } else {
+            format!("of type '{}'", v.get_type().name()?)
         })
     }
 
-    #[pyo3::pyclass(frozen)]
-    pub struct PyLazyPlan(DslLazyPlan);
-    #[pyo3::pyclass(frozen)]
-    pub struct PyLazyRunVector(DslRunVector);
-    #[pyo3::pyclass(frozen)]
-    pub struct PyLazyArray(DslLazyArray);
-    #[pyo3::pyclass(frozen)]
-    pub struct PyLazyValue(DslLazyValue);
-    #[pyo3::pyclass(frozen)]
-    pub struct PyPlan(Plan);
-    #[pyo3::pyclass(frozen)]
-    pub struct PyRunVector(RunVector);
-    #[pyo3::pyclass(frozen)]
-    pub struct PyArray(pub(crate) Array);
-    #[pyo3::pyclass(frozen)]
-    pub struct PyValue(Value);
-
-    pub struct PyOutput(Output);
-    pub struct PyLazyOutput(DslLazyOutput);
-
-    impl<'py> IntoPyObject<'py> for PyOutput {
-        type Target = PyAny;
-        type Output = Bound<'py, PyAny>;
-        type Error = PyErr;
-
-        fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-            Ok(match self.0 {
-                Output::Value(v) => PyValue(v).into_pyobject(py)?.into_any(),
-                Output::Array(a) => PyArray(a).into_pyobject(py)?.into_any(),
-                Output::Plan(p) => PyPlan(p).into_pyobject(py)?.into_any(),
-                Output::RunVector(r) => PyRunVector(r).into_pyobject(py)?.into_any(),
-            })
-        }
-    }
-    impl<'py> IntoPyObject<'py> for PyLazyOutput {
-        type Target = PyAny;
-        type Output = Bound<'py, PyAny>;
-        type Error = PyErr;
-
-        fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-            Ok(match self.0.ty().kind() {
-                TypeKind::Value => PyLazyValue(self.0.clone().extract_value())
-                    .into_pyobject(py)?
-                    .into_any(),
-                TypeKind::Array => PyLazyArray(self.0.clone().extract_array())
-                    .into_pyobject(py)?
-                    .into_any(),
-                TypeKind::Plan => PyLazyPlan(self.0.clone().extract_plan())
-                    .into_pyobject(py)?
-                    .into_any(),
-                TypeKind::RunVector => PyLazyRunVector(self.0.clone().extract_run_vector())
-                    .into_pyobject(py)?
-                    .into_any(),
-            })
-        }
-    }
-
-    impl FromPyObject<'_, '_> for PyOutput {
-        type Error = PyErr;
-
-        fn extract(obj: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
-            if let Ok(b) = obj.cast::<PyValue>() {
-                return Ok(PyOutput(Output::Value(b.borrow().0.clone())));
-            }
-            if let Ok(b) = obj.cast::<PyArray>() {
-                return Ok(PyOutput(Output::Array(b.borrow().0.clone())));
-            }
-            if let Ok(b) = obj.cast::<PyPlan>() {
-                return Ok(PyOutput(Output::Plan(b.borrow().0.clone())));
-            }
-            if let Ok(b) = obj.cast::<PyRunVector>() {
-                return Ok(PyOutput(Output::RunVector(b.borrow().0.clone())));
-            }
-            Err(PyTypeError::new_err(
-                "expected one of Value, Array, Plan, or RunVector",
-            ))
-        }
-    }
-    impl FromPyObject<'_, '_> for PyLazyOutput {
-        type Error = PyErr;
-
-        fn extract(obj: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
-            if let Ok(b) = obj.cast::<PyLazyValue>() {
-                return Ok(PyLazyOutput(b.borrow().0.clone().into()));
-            }
-            if let Ok(b) = obj.cast::<PyLazyArray>() {
-                return Ok(PyLazyOutput(b.borrow().0.clone().into()));
-            }
-            if let Ok(b) = obj.cast::<PyLazyPlan>() {
-                return Ok(PyLazyOutput(b.borrow().0.clone().into()));
-            }
-            if let Ok(b) = obj.cast::<PyLazyRunVector>() {
-                return Ok(PyLazyOutput(b.borrow().0.clone().into()));
-            }
-            Err(PyTypeError::new_err(
-                "expected one of Value, Array, Plan, or RunVector",
-            ))
-        }
-    }
-
-    #[pymethods]
-    impl PyLazyPlan {
-        pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyPlan> {
-            lazy_compute::<_, LazyPlan>(&overrides, &self.0).map(PyPlan)
-        }
-        pub fn to_dot_graph(&self) -> PyResult<String> {
-            lazy_dot_string::<_>(&self.0)
-        }
-
-        #[staticmethod]
-        pub fn from_dict(dict: Bound<pyo3::types::PyDict>) -> PyResult<Self> {
-            let mut components = IndexMap::<String, DslLazyOutput>::default();
-            for (key, value) in dict.iter() {
-                let key = key.str()?;
-                let value = value.extract::<PyLazyOutput>()?;
-                _ = components.insert(key.to_string(), value.0);
-            }
-            Ok(Self(DslLazyPlan::from_components(components)))
-        }
-
-        pub fn get(&self, key: String) -> PyLazyOutput {
-            PyLazyOutput(
-                DslPlanComponent {
-                    plan: self.0.clone(),
-                    key,
-                }
-                .build(),
-            )
-        }
-    }
-    #[pymethods]
-    impl PyPlan {
-        #[staticmethod]
-        pub fn from_dict(dict: Bound<pyo3::types::PyDict>) -> PyResult<Self> {
-            let mut components = IndexMap::<String, Output>::default();
-            for (key, value) in dict.iter() {
-                let key = key.str()?;
-                let value = value.extract::<PyOutput>()?;
-                _ = components.insert(key.to_string(), value.0);
-            }
-            Ok(Self(Plan::from_components(components)))
-        }
-
-        pub fn lazy(&self) -> PyLazyPlan {
-            PyLazyPlan(self.0.to_lazy_dsl())
-        }
-
-        pub fn get(&self, key: String) -> PyOutput {
-            PyOutput(self.0.components[&key].clone())
-        }
-    }
-
-    #[pymethods]
-    impl PyLazyArray {
-        pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyArray> {
-            lazy_compute::<_, LazyArray>(&overrides, &self.0).map(PyArray)
-        }
-        pub fn to_dot_graph(&self) -> PyResult<String> {
-            lazy_dot_string::<_>(&self.0)
-        }
-
-        pub fn window_sum(
-            &self,
-            by: Bound<PyLazyArray>,
-            width: u64,
-            start: u64,
-            end: u64,
-        ) -> PyResult<PyLazyArray> {
-            Ok(PyLazyArray(build_array_map(
-                WindowSum { width, start, end },
-                [self.0.clone(), by.get().0.clone()],
-            )?))
-        }
-
-        pub fn expand(&self) -> PyResult<PyLazyArray> {
-            Ok(PyLazyArray(build_array_map(Expand, [self.0.clone()])?))
-        }
-
-        #[pyo3(signature = (*, output_dtype = "u16", lowerbound = None, upperbound = None))]
-        pub fn quantize(
-            &self,
-            output_dtype: &str,
-            lowerbound: Option<Bound<'_, PyAny>>,
-            upperbound: Option<Bound<'_, PyAny>>,
-        ) -> PyResult<PyLazyArray> {
-            let data = self.0.ty().data;
-            let quantize = Quantize {
-                lower: coerce_bound(lowerbound, data)?,
-                upper: coerce_bound(upperbound, data)?,
-                output_dtype: parse_uint_type(output_dtype)?,
-            };
-            Ok(PyLazyArray(build_array_map(quantize, [self.0.clone()])?))
-        }
-
-        #[pyo3(signature = (stddev, *, mean = 0.0, seed = None))]
-        pub fn noise(&self, stddev: f64, mean: f64, seed: Option<u64>) -> PyResult<PyLazyArray> {
-            let noise = build_noise(stddev, mean, seed)?;
-            Ok(PyLazyArray(build_array_map(noise, [self.0.clone()])?))
-        }
-
-        #[staticmethod]
-        #[pyo3(signature = (lhs, rhs, order = 1))]
-        pub fn ttest(
-            lhs: Bound<PyLazyRunVector>,
-            rhs: Bound<PyLazyRunVector>,
-            order: u32,
-        ) -> PyResult<Self> {
-            Ok(PyLazyArray(build_run_vector_agg(
-                TTest::new(order),
-                [lhs.get().0.clone(), rhs.get().0.clone()],
-            )?))
-        }
-        #[staticmethod]
-        pub fn mutual_information(
-            lhs: Bound<PyLazyRunVector>,
-            rhs: Bound<PyLazyRunVector>,
-        ) -> PyResult<Self> {
-            Ok(PyLazyArray(build_run_vector_agg(
-                MutualInformation,
-                [lhs.get().0.clone(), rhs.get().0.clone()],
-            )?))
-        }
-
-        #[staticmethod]
-        pub fn pearson_corr(
-            lhs: Bound<PyLazyRunVector>,
-            rhs: Bound<PyLazyRunVector>,
-        ) -> PyResult<Self> {
-            Ok(PyLazyArray(build_run_vector_agg(
-                PearsonCorrelation,
-                [lhs.get().0.clone(), rhs.get().0.clone()],
-            )?))
-        }
-
-        pub fn entropy(&self) -> PyResult<PyLazyValue> {
-            Ok(PyLazyValue(build_array_agg(Entropy, [self.0.clone()])?))
-        }
-
-        pub fn map<'py>(&self, f: Bound<'py, PyAny>) -> PyResult<PyLazyArray> {
-            Ok(PyLazyArray(build_array_map(
-                super::anonymous_map::PyAnonymousMap {
-                    f: Arc::new(f.unbind()),
-                },
-                [self.0.clone()],
-            )?))
-        }
-
-        #[staticmethod]
-        #[pyo3(signature = (length, width, seed = None))]
-        pub fn random_bits(length: usize, width: NonZeroU32, seed: Option<u64>) -> Self {
-            Self(
-                RandomBits {
-                    length,
-                    width,
-                    seed: seed.unwrap_or(0),
-                }
-                .build(),
-            )
-        }
-
-        pub fn get(&self, at: usize) -> PyResult<PyLazyValue> {
-            Ok(PyLazyValue(build_array_agg(
-                ArrayGet(at),
-                [self.0.clone()],
-            )?))
-        }
-
-        pub fn repeat(&self, n: usize) -> PyResult<PyLazyRunVector> {
-            let ty = self.0.ty();
-            Ok(PyLazyRunVector(DslRunVector {
-                ty: Arc::new(Type::RunVector(vogls_plan::typing::RunVectorType {
-                    data: ty.data,
-                    length: ty.length,
-                    width: vogls_plan::typing::RunWidth::Constant(n as u64),
-                })),
-                f: Arc::new(DslRunVectorRepeatArray(self.0.clone(), n)) as _,
-            }))
-        }
-    }
     #[pymethods]
     impl PyArray {
-        pub fn lazy(&self) -> PyLazyArray {
-            PyLazyArray(self.0.to_lazy_dsl())
+        #[new]
+        fn new(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Self> {
+            if let Ok(array) = v.cast::<PyArray>() {
+                return Ok(Self(array.get().0.clone()));
+            }
+            if v.hasattr("__array_interface__")? {
+                return crate::numpy::from_array_interface(py, v.clone()).map(Self);
+            }
+            let floats: Vec<f64> = v.extract().map_err(|_| {
+                PyTypeError::new_err(format!(
+                    "cannot turn {} into an Array; expected an array or a list of floats",
+                    type_name(v).unwrap_or_default()
+                ))
+            })?;
+            Ok(Self(Array::Floats(floats.into())))
         }
 
+        /// `length` random `width`-bit vectors, from a generator seeded with `seed`, or a random
+        /// seed if it is `None`.
         #[staticmethod]
-        pub fn from_f64s(arr: Vec<f64>) -> Self {
-            Self(Array::Floats(arr.into()))
+        #[pyo3(signature = (length, width, seed = None))]
+        fn random_bits(length: usize, width: VectorSize, seed: Option<u64>) -> PyResult<Self> {
+            let size = u32::try_from(length)
+                .ok()
+                .and_then(|length| length.checked_mul(width.get()))
+                .and_then(VectorSize::new)
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "cannot make {length} random {width}-bit vectors"
+                    ))
+                })?;
+            let seed = seed.unwrap_or_else(rand::random::<u64>);
+            Ok(Self(Array::Bits(
+                vogls::bits::random::rand_bits_from_seed(size, vogls::bits::Mode::TwoValue, seed),
+                width,
+            )))
         }
 
         #[getter]
-        pub fn __array_interface__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-            vogls_plan::numpy::to_array_interface(py, &self.0)
+        fn __array_interface__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+            crate::numpy::to_array_interface(py, &self.0)
         }
 
-        #[staticmethod]
-        pub fn from_array_interface<'py>(
-            py: Python<'py>,
-            array: Bound<'py, PyAny>,
-        ) -> PyResult<Self> {
-            vogls_plan::numpy::from_array_interface(py, array).map(Self)
+        fn __len__(&self) -> usize {
+            self.0.len()
         }
 
-        pub fn as_list(&self, py: pyo3::Python<'_>) -> PyResult<pyo3::Py<pyo3::types::PyList>> {
-            use pyo3::types::PyList;
-            use vogls_plan::array::{Array, UIntArray};
-            Ok(match &self.0 {
-                Array::Floats(items) => PyList::new(py, items.iter())?.into(),
-                Array::Ints(items) => PyList::new(py, items.iter())?.into(),
-                Array::UInts(UIntArray::U8(items)) => PyList::new(py, items.iter())?.into(),
-                Array::UInts(UIntArray::U16(items)) => PyList::new(py, items.iter())?.into(),
-                Array::UInts(UIntArray::U32(items)) => PyList::new(py, items.iter())?.into(),
-                Array::UInts(UIntArray::U64(items)) => PyList::new(py, items.iter())?.into(),
-                Array::Bits(..) => todo!(),
-            })
-        }
-    }
-
-    #[pymethods]
-    impl PyLazyValue {
-        pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyValue> {
-            lazy_compute::<_, LazyValue>(&overrides, &self.0).map(PyValue)
-        }
-        pub fn to_dot_graph(&self) -> PyResult<String> {
-            lazy_dot_string::<_>(&self.0)
+        fn __repr__(&self) -> String {
+            format!("Array(dtype={}, len={})", self.0.data_type(), self.0.len())
         }
 
-        #[staticmethod]
-        #[pyo3(signature = (lhs, rhs, order = 1))]
-        pub fn ttest(
-            lhs: Bound<PyLazyArray>,
-            rhs: Bound<PyLazyArray>,
-            order: u32,
-        ) -> PyResult<Self> {
-            Ok(PyLazyValue(build_array_agg(
-                TTest::new(order),
-                [lhs.get().0.clone(), rhs.get().0.clone()],
-            )?))
-        }
-        #[staticmethod]
-        pub fn mutual_information(
-            lhs: Bound<PyLazyArray>,
-            rhs: Bound<PyLazyArray>,
-        ) -> PyResult<Self> {
-            Ok(PyLazyValue(build_array_agg(
-                MutualInformation,
-                [lhs.get().0.clone(), rhs.get().0.clone()],
-            )?))
+        /// The element at index `at`.
+        fn get(&self, at: usize) -> PyResult<PyValue> {
+            if at >= self.0.len() {
+                return Err(PyIndexError::new_err(format!(
+                    "index {at} is out of bounds for an array of length {}",
+                    self.0.len()
+                )));
+            }
+            Ok(PyValue(self.0.get(at)))
         }
 
-        #[staticmethod]
-        pub fn pearson_corr(lhs: Bound<PyLazyArray>, rhs: Bound<PyLazyArray>) -> PyResult<Self> {
-            Ok(PyLazyValue(build_array_agg(
-                PearsonCorrelation,
-                [lhs.get().0.clone(), rhs.get().0.clone()],
-            )?))
-        }
-    }
-    #[pymethods]
-    impl PyValue {
-        pub fn lazy(&self) -> PyLazyValue {
-            PyLazyValue(self.0.to_lazy_dsl())
-        }
-
-        #[staticmethod]
-        pub fn from_float(v: f64) -> Self {
-            Self(Value::Float(v))
-        }
-        #[staticmethod]
-        pub fn from_unsigned_int(v: u64) -> Self {
-            // A bare Python `int` is widest-width; narrowing is the caller's choice.
-            Self(Value::UInt(UIntValue::U64(v)))
-        }
-        #[staticmethod]
-        pub fn from_signed_int(v: i64) -> Self {
-            Self(Value::Int(v))
-        }
-
-        pub fn repeat(&self, n: usize) -> PyArray {
-            PyArray(self.0.repeat(n))
-        }
-
-        pub fn as_pyany(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        /// The elements as a list of numbers, or of `Bits` for bit vectors.
+        fn as_list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
             match &self.0 {
-                Value::Float(v) => v.into_py_any(py),
-                Value::Int(v) => v.into_py_any(py),
-                Value::UInt(v) => v.to_u64().into_py_any(py),
-                Value::Bits(_) => todo!(),
+                Array::Floats(items) => PyList::new(py, items.iter()),
+                Array::Ints(items) => PyList::new(py, items.iter()),
+                Array::UInts(UIntArray::U8(items)) => PyList::new(py, items.iter()),
+                Array::UInts(UIntArray::U16(items)) => PyList::new(py, items.iter()),
+                Array::UInts(UIntArray::U32(items)) => PyList::new(py, items.iter()),
+                Array::UInts(UIntArray::U64(items)) => PyList::new(py, items.iter()),
+                Array::Bits(bits, stride) => PyList::new(
+                    py,
+                    (0..self.0.len()).map(|i| Bits {
+                        inner: bits.slicex(i as u32 * stride.get(), *stride),
+                    }),
+                ),
             }
         }
 
-        pub fn extract_float(&self) -> PyResult<f64> {
-            match &self.0 {
-                Value::Float(v) => Ok(*v),
-                _ => todo!(),
-            }
+        /// `x[i] + x[j]` for every pair `i < j`, in order. The unsigned dtypes narrower than
+        /// uint64 are not supported, as their sums would overflow.
+        fn expand(&self, py: Python<'_>) -> PyResult<PyArray> {
+            py.detach(|| crate::ops::expand::expand(&self.0)).map(PyArray)
         }
 
-        pub fn extract_int(&self) -> PyResult<i64> {
-            match &self.0 {
-                Value::Int(v) => Ok(*v),
-                Value::UInt(v) => Ok(v.to_u64() as i64),
-                _ => todo!(),
-            }
-        }
-    }
-
-    #[pyo3::pymethods]
-    impl PyLazyRunVector {
-        pub fn compute(&self, overrides: Bound<ConfigOverrides>) -> PyResult<PyRunVector> {
-            lazy_compute::<_, LazyRunVector>(&overrides, &self.0).map(PyRunVector)
-        }
-        pub fn to_dot_graph(&self) -> PyResult<String> {
-            lazy_dot_string::<_>(&self.0)
+        /// The entropy, in bits, of the distribution of the values of an unsigned array.
+        fn entropy(&self, py: Python<'_>) -> PyResult<PyValue> {
+            py.detach(|| crate::ops::entropy::entropy(&self.0))
+                .map(|v| PyValue(Value::Float(v)))
         }
 
-        pub fn window_sum(
-            &self,
-            by: Bound<PyLazyRunVector>,
-            width: u64,
-            start: u64,
-            end: u64,
-        ) -> PyResult<PyLazyRunVector> {
-            Ok(PyLazyRunVector(build_run_vector_map(
-                WindowSum { width, start, end },
-                [self.0.clone(), by.get().0.clone()],
-            )?))
-        }
-
-        pub fn expand(&self) -> PyResult<PyLazyRunVector> {
-            Ok(PyLazyRunVector(build_run_vector_map(
-                Expand,
-                [self.0.clone()],
-            )?))
-        }
-
+        /// Quantize to the unsigned `output_dtype`:
+        ///
+        ///     quantize(x) = round((clamp(x, lb, ub) - lb) / (ub - lb) * uXX::MAX)
+        ///
+        /// where `lb` (resp. `ub`) is `lowerbound` (resp. `upperbound`), or `min(x)` (resp.
+        /// `max(x)`) if it is `None`. Bit vectors with `x` or `z` bits quantize to 0.
         #[pyo3(signature = (*, output_dtype = "u16", lowerbound = None, upperbound = None))]
-        pub fn quantize(
+        fn quantize(
             &self,
+            py: Python<'_>,
             output_dtype: &str,
             lowerbound: Option<Bound<'_, PyAny>>,
             upperbound: Option<Bound<'_, PyAny>>,
-        ) -> PyResult<PyLazyRunVector> {
-            let data = self.0.ty().data;
-            let quantize = Quantize {
-                lower: coerce_bound(lowerbound, data)?,
-                upper: coerce_bound(upperbound, data)?,
-                output_dtype: parse_uint_type(output_dtype)?,
-            };
-            Ok(PyLazyRunVector(build_run_vector_map(
-                quantize,
-                [self.0.clone()],
-            )?))
+        ) -> PyResult<PyArray> {
+            let output_dtype = parse_uint_type(output_dtype)?;
+            let data = self.0.data_type();
+            let lower = coerce_bound(lowerbound, data)?;
+            let upper = coerce_bound(upperbound, data)?;
+            py.detach(|| crate::ops::quantize::quantize(&self.0, lower, upper, output_dtype))
+                .map(PyArray)
         }
 
+        /// Add Gaussian noise to integer or floating point data:
+        ///
+        ///     noise(x) = x + sample_gaussian(mean, stddev)
+        ///
+        /// Integers are rounded and saturate at the bounds of their dtype, so on integers a
+        /// `stddev` below 0.5 rarely does anything. The same `seed` gives the same noise; with
+        /// `seed=None`, a random seed is drawn.
         #[pyo3(signature = (stddev, *, mean = 0.0, seed = None))]
-        pub fn noise(
+        fn noise(
             &self,
+            py: Python<'_>,
             stddev: f64,
             mean: f64,
             seed: Option<u64>,
-        ) -> PyResult<PyLazyRunVector> {
-            let noise = build_noise(stddev, mean, seed)?;
-            Ok(PyLazyRunVector(build_run_vector_map(
-                noise,
-                [self.0.clone()],
-            )?))
+        ) -> PyResult<PyArray> {
+            let seed = seed.unwrap_or_else(rand::random::<u64>);
+            py.detach(|| crate::ops::noise::noise(&self.0, stddev, mean, seed))
+                .map(PyArray)
         }
 
-        pub fn entropy(&self) -> PyResult<PyLazyArray> {
-            Ok(PyLazyArray(build_run_vector_agg(
-                Entropy,
-                [self.0.clone()],
-            )?))
-        }
-
-        pub fn map<'py>(&self, f: Bound<'py, PyAny>) -> PyResult<PyLazyRunVector> {
-            Ok(PyLazyRunVector(build_run_vector_map(
-                super::anonymous_map::PyAnonymousMap {
-                    f: Arc::new(f.unbind()),
-                },
-                [self.0.clone()],
-            )?))
+        /// `f(self)`, converted to an `Array`.
+        fn map(slf: &Bound<'_, Self>, f: &Bound<'_, PyAny>) -> PyResult<PyArray> {
+            Self::new(slf.py(), &f.call1((slf,))?)
         }
     }
 
-    #[pyo3::pymethods]
-    impl PyRunVector {
-        pub fn lazy(&self) -> PyLazyRunVector {
-            PyLazyRunVector(
-                Output::RunVector(self.0.clone())
-                    .to_lazy_dsl()
-                    .extract_run_vector(),
-            )
+    #[pymethods]
+    impl PyValue {
+        /// A non-negative `int` becomes a uint64, a negative one an int64, and a `float` a
+        /// float64.
+        #[new]
+        fn new(v: &Bound<'_, PyAny>) -> PyResult<Self> {
+            if v.is_instance_of::<pyo3::types::PyInt>() {
+                // `>= 0`, not `> 0`: zero is the single most likely bound anyone passes,
+                // and it belongs on the unsigned side.
+                return Ok(Self(if v.ge(0)? {
+                    Value::UInt(UIntValue::U64(v.extract()?))
+                } else {
+                    Value::Int(v.extract()?)
+                }));
+            }
+            if v.is_instance_of::<pyo3::types::PyFloat>() {
+                return Ok(Self(Value::Float(v.extract()?)));
+            }
+            Err(PyValueError::new_err(format!(
+                "cannot turn {} into Value",
+                type_name(v)?
+            )))
         }
 
-        #[getter]
-        pub fn __array_interface__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-            vogls_plan::numpy::run_vector_to_array_interface(py, &self.0)
+        /// The value as a Python `float` or `int`, as given by `type`.
+        fn extract<'py>(
+            &self,
+            py: Python<'py>,
+            r#type: &Bound<'py, pyo3::types::PyType>,
+        ) -> PyResult<Bound<'py, PyAny>> {
+            let wrong = || {
+                PyTypeError::new_err(format!(
+                    "cannot extract {} from a Value of {}",
+                    type_name(r#type).unwrap_or_default(),
+                    self.0.data_type()
+                ))
+            };
+            if r#type.is(py.get_type::<pyo3::types::PyFloat>()) {
+                return match &self.0 {
+                    Value::Float(v) => v.into_bound_py_any(py),
+                    _ => Err(wrong()),
+                };
+            }
+            if r#type.is(py.get_type::<pyo3::types::PyInt>()) {
+                return match &self.0 {
+                    Value::Int(v) => v.into_bound_py_any(py),
+                    Value::UInt(v) => v.to_u64().into_bound_py_any(py),
+                    Value::Float(_) | Value::Bits(_) => Err(wrong()),
+                };
+            }
+            Err(PyValueError::new_err(format!(
+                "cannot extract {} from Value",
+                type_name(r#type)?
+            )))
         }
 
-        pub fn as_list(&self, py: pyo3::Python<'_>) -> PyResult<pyo3::Py<pyo3::types::PyList>> {
-            let lst = pyo3::types::PyList::new(
-                py,
-                self.0
-                    .array_iter()
-                    .map(|arr| PyArray(arr).as_list(py))
-                    .collect::<PyResult<Vec<_>>>()?,
-            )?;
-            Ok(lst.into())
+        /// An array of `n` copies of this value.
+        fn repeat(&self, n: usize) -> PyArray {
+            PyArray(self.0.repeat(n))
         }
+
+        fn __repr__(&self) -> String {
+            match &self.0 {
+                Value::Float(v) => format!("Value({v:?})"),
+                Value::Int(v) => format!("Value({v})"),
+                Value::UInt(v) => format!("Value({})", v.to_u64()),
+                Value::Bits(v) => format!("Value({})", Bits { inner: v.clone() }.__repr__()),
+            }
+        }
+    }
+
+    /// Welch's t-test between two unsigned arrays, for the statistical moment `order`: a
+    /// higher-order TVLA.
+    ///
+    /// - `order == 1` compares the means (classic first-order TVLA).
+    /// - `order == 2` compares the variances (samples pre-processed as `(x - mu)^2`).
+    /// - `order >= 3` compares the standardised central moments (samples pre-processed as
+    ///   `((x - mu) / sigma)^order`).
+    #[pyfunction]
+    #[pyo3(signature = (lhs, rhs, order = 1))]
+    fn welch_t_test(
+        py: Python<'_>,
+        lhs: PyRef<'_, PyArray>,
+        rhs: PyRef<'_, PyArray>,
+        order: i64,
+    ) -> PyResult<PyValue> {
+        let order = u32::try_from(order)
+            .ok()
+            .filter(|&order| order >= 1)
+            .ok_or_else(|| PyValueError::new_err(format!("`order` must be >= 1, got {order}")))?;
+        let (lhs, rhs) = (&lhs.0, &rhs.0);
+        py.detach(|| crate::ops::stats::welch_t_test(lhs, rhs, order))
+            .map(|v| PyValue(Value::Float(v)))
+    }
+
+    /// The mutual information, in bits, between the paired elements of two unsigned arrays of
+    /// the same length. For the entropy `H`:
+    ///
+    ///     I(X; Y) = H(X) - H(X | Y)
+    ///
+    /// Each array is first binned into 64 equal-width bins.
+    #[pyfunction]
+    fn mutual_information(
+        py: Python<'_>,
+        lhs: PyRef<'_, PyArray>,
+        rhs: PyRef<'_, PyArray>,
+    ) -> PyResult<PyValue> {
+        let (lhs, rhs) = (&lhs.0, &rhs.0);
+        py.detach(|| crate::ops::stats::mutual_information(lhs, rhs))
+            .map(|v| PyValue(Value::Float(v)))
+    }
+
+    /// The Pearson correlation coefficient between the paired elements of two unsigned arrays
+    /// of the same length:
+    ///
+    ///     rho(X, Y) = cov(X, Y) / (sigma_X * sigma_Y)
+    #[pyfunction]
+    fn pearson_corr(
+        py: Python<'_>,
+        lhs: PyRef<'_, PyArray>,
+        rhs: PyRef<'_, PyArray>,
+    ) -> PyResult<PyValue> {
+        let (lhs, rhs) = (&lhs.0, &rhs.0);
+        py.detach(|| crate::ops::stats::pearson_corr(lhs, rhs))
+            .map(|v| PyValue(Value::Float(v)))
     }
 }

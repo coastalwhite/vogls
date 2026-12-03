@@ -182,23 +182,21 @@ def test_signed_input_with_data_bounds() -> None:
     assert _quantized(src, output_dtype="u8").tolist() == _reference(src, -7, 9, "u8")
 
 
-def test_negative_bound_on_unsigned_input_raises_at_build_time() -> None:
-    # Raised by the bound coercion on the `quantize()` call itself, not during
-    # `.compute()`, because the input's dtype is already known there.
-    lazy = vg.Array(SRC).lazy()
+def test_negative_bound_on_unsigned_input_raises() -> None:
+    # Raised by coercing the bound to the input's dtype.
     with pytest.raises((OverflowError, ValueError, TypeError)):
-        lazy.quantize(output_dtype="u16", lowerbound=-1)
+        vg.Array(SRC).quantize(output_dtype="u16", lowerbound=-1)
 
 
-def test_bound_too_large_for_the_input_width_raises_at_build_time() -> None:
-    lazy = vg.Array(np.asarray([1, 2, 3], dtype=np.uint8)).lazy()
+def test_bound_too_large_for_the_input_width_raises() -> None:
+    src = vg.Array(np.asarray([1, 2, 3], dtype=np.uint8))
     with pytest.raises((OverflowError, ValueError, TypeError)):
-        lazy.quantize(output_dtype="u16", upperbound=300)
+        src.quantize(output_dtype="u16", upperbound=300)
 
 
 def test_unknown_output_dtype_is_rejected() -> None:
     with pytest.raises(ValueError, match="output_dtype"):
-        vg.Array(SRC).lazy().quantize(output_dtype="u12")
+        vg.Array(SRC).quantize(output_dtype="u12")
 
 def test_float_input_quantizes() -> None:
     src = np.asarray([0.0, 0.25, 0.5, 1.0])
@@ -244,12 +242,12 @@ def test_float_data_bounds() -> None:
 
 
 def test_bit_vector_output_scales_consistently_across_widths() -> None:
-    bits = vg.LazyArray.random_bits(64, 8, seed=11)
+    bits = vg.Array.random_bits(64, 8, seed=11)
     narrow = np.asarray(
-        bits.quantize(output_dtype="u8", lowerbound=0, upperbound=255).compute()
+        bits.quantize(output_dtype="u8", lowerbound=0, upperbound=255)
     )
     wide = np.asarray(
-        bits.quantize(output_dtype="u16", lowerbound=0, upperbound=255).compute()
+        bits.quantize(output_dtype="u16", lowerbound=0, upperbound=255)
     )
 
     assert narrow.dtype == np.dtype(np.uint8)
@@ -264,8 +262,8 @@ def test_bit_vector_output_scales_consistently_across_widths() -> None:
 def test_wide_bit_vector_input_takes_the_slow_path() -> None:
     # 128-bit elements exceed every primitive, so these go through `Bits`
     # arithmetic rather than the u128 kernel.
-    bits = vg.LazyArray.random_bits(16, 128, seed=3)
-    out = np.asarray(bits.quantize(output_dtype="u16").compute())
+    bits = vg.Array.random_bits(16, 128, seed=3)
+    out = np.asarray(bits.quantize(output_dtype="u16"))
 
     assert out.dtype == np.dtype(np.uint16)
     assert len(out) == 16
@@ -275,40 +273,9 @@ def test_wide_bit_vector_input_takes_the_slow_path() -> None:
 
 
 def test_bit_vector_bound_must_fit_the_input_width() -> None:
-    bits = vg.LazyArray.random_bits(8, 4, seed=1)
+    bits = vg.Array.random_bits(8, 4, seed=1)
     with pytest.raises(ValueError, match="does not fit"):
         bits.quantize(output_dtype="u8", upperbound=100)
-
-
-# --------------------------------------------------------------------------- #
-# RunVector
-# --------------------------------------------------------------------------- #
-
-
-def test_run_vector_bounds_are_global_across_runs() -> None:
-    # `repeat(2)` gives one run per element, so every run is constant. Per-run
-    # bounds would make lb == ub inside each run and flatten everything to zero;
-    # only a global min/max keeps the runs comparable.
-    rv = vg.Array(np.asarray([0, 10, 20, 30], dtype=np.uint64)).lazy().repeat(2)
-    out = rv.quantize(output_dtype="u16").compute().as_list()
-
-    expected = _reference([0, 10, 20, 30], 0, 30, "u16")
-    assert out == [[v, v] for v in expected]
-    assert out != [[0, 0]] * 4
-
-
-def test_run_vector_respects_explicit_bounds() -> None:
-    rv = vg.Array(np.asarray([0, 10, 20, 30], dtype=np.uint64)).lazy().repeat(1)
-    out = rv.quantize(output_dtype="u8", lowerbound=0, upperbound=60).compute()
-
-    expected = _reference([0, 10, 20, 30], 0, 60, "u8")
-    assert out.as_list() == [[v] for v in expected]
-
-
-def test_run_vector_upper_below_lower_is_an_error() -> None:
-    rv = vg.Array(SRC).lazy().repeat(1)
-    with pytest.raises(ValueError, match="below lowerbound"):
-        rv.quantize(output_dtype="u16", lowerbound=30, upperbound=10).compute()
 
 
 # --------------------------------------------------------------------------- #
@@ -319,19 +286,20 @@ def test_run_vector_upper_below_lower_is_an_error() -> None:
 def test_quantized_output_feeds_the_aggregators() -> None:
     a = vg.Array(np.asarray([1, 2, 3, 4, 5, 6, 7, 8], dtype=np.uint64))
     b = vg.Array(np.asarray([2, 2, 3, 5, 4, 9, 4, 6], dtype=np.uint64))
-    qa = a.quantize(output_dtype="u16").lazy()
-    qb = b.quantize(output_dtype="u16").lazy()
+    qa = a.quantize(output_dtype="u16")
+    qb = b.quantize(output_dtype="u16")
 
-    assert isinstance(vg.welch_t_test(qa, qb).compute().extract(float), float)
-    assert isinstance(vg.pearson_corr(qa, qb).compute().extract(float), float)
-    assert isinstance(vg.mutual_information(qa, qb).compute().extract(float), float)
+    assert isinstance(vg.welch_t_test(qa, qb).extract(float), float)
+    assert isinstance(vg.pearson_corr(qa, qb).extract(float), float)
+    assert isinstance(vg.mutual_information(qa, qb).extract(float), float)
     assert isinstance(a.quantize(output_dtype="u8").entropy().extract(float), float)
 
 
 def test_quantize_is_a_terminal_dtype_for_accumulating_nodes() -> None:
     # `quantize(...).expand()` is an error by choice: a clean error beats a
-    # wrong number. Quantizing to u64 is the escape hatch.
+    # wrong number. Not even uint64 has headroom left, as quantizing maps the
+    # largest value onto its maximum.
     with pytest.raises(ValueError):
-        vg.Array(SRC).lazy().quantize(output_dtype="u16").expand()
-
-    assert vg.Array(SRC).lazy().quantize(output_dtype="u64").expand() is not None
+        vg.Array(SRC).quantize(output_dtype="u16").expand()
+    with pytest.raises(OverflowError):
+        vg.Array(SRC).quantize(output_dtype="u64").expand()

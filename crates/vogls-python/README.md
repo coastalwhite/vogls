@@ -1,93 +1,78 @@
-# Vogls Plan
+# Vogls
 
 Vogls is a Verilog simulation library. This Python package provides a wrapper
 of that library to perform side-channel analysis on designs.
 
 > [!WARNING]
 > 
-> Although we use Vogls Plan for our own research, it is still very much
-> *alpha* software. We hope to develop in the open and collaborate to resolve
-> bugs and implement missing features.
+> Although we use Vogls for our own research, it is still very much *alpha*
+> software. We hope to develop in the open and collaborate to resolve bugs and
+> implement missing features.
 
-Vogls Plan is a declarative API, similar to [SQL] or [Polars], to perform
-side-channel analysis. In a declarative or lazy API, you describe a _plan_ for
-a computation, meaning that function calls are not immediately evaluated. In
-Vogls Plan, your plan is evaluated when you call `.compute()`. At which time,
-the plan will be materialized and executed. This way the plan can be smartly
-optimized and parallelized i.e. allowing much more efficient evaluation.
+A design goes through the same stages as in the Rust API:
+
+    DesignBuilder -> ElaboratedDesign -> LoweredDesign -> (State, Design)
+
+Signals and traces are set up on the `ElaboratedDesign`, since they are part
+of what gets compiled. The compiled `Design` holds no simulation state: each of
+its methods acts on a `State`, which can be forked to branch a simulation.
+
+Recorded traces are `Array`s, which share memory with numpy. They can be
+quantized, noised, and compared with statistics such as `welch_t_test`.
 
 # Usage
 
-Below is an example to perform _Test-Vector Leakage Assessment_ (TVLA) that
-shows all the basic concepts of this library. You can output a DOT graph of the
-computation plan by calling `.to_dot_graph()` where you would call
-`.compute()`.
+Below is an example to perform _Test-Vector Leakage Assessment_ (TVLA) on
+[`xor.v`](./xor.v), which computes `a ^ b` once every 8 cycles.
 
 ```python
+import numpy as np
 import vogls as vg
-from random import randint
 
-CYCLE = 2
+CYCLE = 2  # The clock period of `xor.v`, in its timescale.
 N_CYCLES = 8
+NUM_RUNS = 100
 
-NUM_RUNS = 5
-
-def run(*, random: bool) -> vg.LazyRunVector:
-    # Initialize a design from the `xor.v` file.
-    design = vg.LazyDesign("xor.v")
-
-    # Describe a run for the design.
-    r = design.run()
-
-    # Either set the input signals or do nothing per run. Since the input
-    # arrays are a certain length, that many runs will happen.
-    if random:
-        r = r.set_signal(
-            "a", vg.LazyArray.random_bits(NUM_RUNS, 32, seed=randint(0, 100))
-        )
-        r = r.set_signal(
-            "b", vg.LazyArray.random_bits(NUM_RUNS, 32, seed=randint(0, 100))
-        )
-    else:
-        r = r.repeat(NUM_RUNS)
-
-    r = (
-      r
-        # Start tracing the signal activity.
-        .trace_start()
-
-        # Run the simulation for a certain amount of clock cycles.
-        .run_for(CYCLE * N_CYCLES)
-
-        # Get the Hamming distance for each time step since tracing started.
-        .hamming_distance("hd")
-
-        # Finish the simulation run.
-        .finish()
-    )
-
-    # Get both the Hamming distance and the time step value.
-    hd = r.get("hd", vg.LazyPlan)
-    dist = hd.get("dist", vg.LazyRunVector)
-    time = hd.get("time", vg.LazyRunVector)
-
-    # Create one value per clock cycle by all Hamming distance values per cycle.
-    return dist.window_sum(by=time, width=CYCLE, start=0, end=CYCLE * N_CYCLES)
+# Elaborate the design, resolve the inputs to write, and add a Hamming distance
+# trace. Then compile it, which gives the initial simulation state.
+elaborated = vg.DesignBuilder("xor.v").elaborate()
+a = elaborated.signals.resolve("a", options="w")
+b = elaborated.signals.resolve("b", options="w")
+trace = elaborated.trace_hamming_distance()
+state, design = elaborated.lower().to_bytecode()
 
 
-# Define two plans.
-fixed = run(random=False)
-random = run(random=True)
+def run(a_value: vg.Bits | int, b_value: vg.Bits | int) -> np.ndarray:
+    """The number of bits that toggle in each clock cycle of one run."""
+    # Every run continues from a fork of the initial state.
+    run_state = state.fork()
+    design.start_trace(run_state, trace)
+    design.signals.set(run_state, a, a_value)
+    design.signals.set(run_state, b, b_value)
+    design.run_for(run_state, N_CYCLES * CYCLE)
+    hd = design.extract_trace(run_state, trace)
 
-# Compute the TVLA score for each cycle.
-print(vg.welch_t_test(fixed, random).compute())
+    time, dist = np.asarray(hd.time), np.asarray(hd.dist)
+    per_cycle = np.bincount(time // CYCLE, weights=dist, minlength=N_CYCLES)
+    return per_cycle[:N_CYCLES].astype(np.uint64)
+
+
+# One row per cycle, one column per run.
+fixed = np.stack([run(0x1234_5678, 0x9ABC_DEF0) for _ in range(NUM_RUNS)], axis=1)
+random = np.stack(
+    [
+        run(vg.Bits.random_from_seed(32, seed=2 * i), vg.Bits.random_from_seed(32, seed=2 * i + 1))
+        for i in range(NUM_RUNS)
+    ],
+    axis=1,
+)
+
+# The TVLA score for each cycle.
+for cycle in range(N_CYCLES):
+    t = vg.welch_t_test(vg.Array(fixed[cycle]), vg.Array(random[cycle]))
+    print(f"cycle {cycle}: t = {t.extract(float):.2f}")
 ```
 
-This utilizes the following computation plan. As you can see, the design is deduplicated and shared between both runs.
-
-<p align="center">
-  <img src="./assets/tvla.svg" width="100%" />
-</p>
-
-[SQL]: https://en.wikipedia.org/wiki/SQL
-[Polars]: https://en.wikipedia.org/wiki/Polars_(software)
+This prints a large score for cycle 7, where `a ^ b` is computed. In the other
+cycles, the same bits toggle in every run, so neither group has any variance
+and the score is `nan`.

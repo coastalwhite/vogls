@@ -1,38 +1,12 @@
 //! Additive Gaussian noise on a numeric array.
 
-use std::fmt;
-use std::hash::{Hash, Hasher};
-
+use pyo3::PyResult;
+use pyo3::exceptions::PyValueError;
 use rand::rngs::ChaCha12Rng;
 use rand::{Rng, SeedableRng};
 
 use crate::array::{Array, UIntElement};
 use crate::buffer::Buffer;
-use crate::compute::{ComputeContext, ComputeError, ComputeResult};
-use crate::map::Map;
-use crate::typing::{ArrayType, DataType};
-
-#[derive(Clone, PartialEq)]
-pub struct Noise {
-    pub stddev: f64,
-    pub mean: f64,
-    pub seed: u64,
-}
-
-impl Eq for Noise {}
-
-impl Hash for Noise {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.stddev.to_bits().hash(state);
-        self.mean.to_bits().hash(state);
-        self.seed.hash(state);
-    }
-}
-
-#[derive(Default)]
-pub struct NoiseScratch {
-    call_index: u64,
-}
 
 /// `2^-53`, the scale that turns 53 random bits into a uniform.
 const TWO_POW_NEG_53: f64 = 1.0 / 9007199254740992.0;
@@ -104,63 +78,38 @@ fn noise_uints<T: UIntElement>(
         .collect()
 }
 
-impl Map for Noise {
-    type Inputs<Input>
-        = [Input; 1]
-    where
-        Input: Send + Sync;
-
-    type Scratches = NoiseScratch;
-
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { stddev, mean, seed } = self;
-        write!(
-            f,
-            "Noise {{ stddev: {stddev}, mean: {mean}, seed: {seed} }}"
-        )
+/// `input` plus Gaussian noise drawn from a generator seeded with `seed`. Integers are rounded
+/// half-up and saturate at the bounds of their dtype.
+pub fn noise(input: &Array, stddev: f64, mean: f64, seed: u64) -> PyResult<Array> {
+    // Box-Muller is symmetric, so a negative `stddev` would be silently
+    // indistinguishable from its absolute value.
+    if !stddev.is_finite() || stddev < 0.0 {
+        return Err(PyValueError::new_err(format!(
+            "noise stddev must be finite and non-negative, got {stddev}"
+        )));
+    }
+    // A NaN parameter poisons the entire output array.
+    if !mean.is_finite() {
+        return Err(PyValueError::new_err(format!(
+            "noise mean must be finite, got {mean}"
+        )));
     }
 
-    fn output_type(&self, inputs: Self::Inputs<ArrayType>) -> ComputeResult<ArrayType> {
-        let [input] = inputs;
-        if matches!(input.data, DataType::Bits(_)) {
-            return Err(ComputeError::InvalidTypes);
+    let mut rng = ChaCha12Rng::from_seed(seed_bytes(seed));
+    rng.set_stream(0);
+    let g = Gaussian { mean, stddev };
+
+    Ok(match input {
+        Array::Floats(d) => Array::Floats(noise_floats(d.as_slice(), &g, &mut rng)),
+        Array::Ints(d) => Array::Ints(noise_ints(d.as_slice(), &g, &mut rng)),
+        Array::UInts(d) => {
+            let max = d.ty().max_value();
+            Array::UInts(with_match_uint_type!(d.ty(), |$T| {
+                <$T as UIntElement>::into_uint_array(
+                    noise_uints::<$T>(d.as_slice::<$T>(), max, &g, &mut rng)
+                )
+            }))
         }
-        Ok(ArrayType {
-            data: input.data,
-            length: input.length,
-        })
-    }
-
-    fn compute(
-        &self,
-        inputs: Self::Inputs<Array>,
-        _ctx: &ComputeContext,
-        scratch: &mut Self::Scratches,
-    ) -> ComputeResult<Array> {
-        let [input] = inputs;
-
-        let mut rng = ChaCha12Rng::from_seed(seed_bytes(self.seed));
-        rng.set_stream(scratch.call_index);
-        scratch.call_index += 1;
-
-        let g = Gaussian {
-            mean: self.mean,
-            stddev: self.stddev,
-        };
-
-        Ok(match &input {
-            Array::Floats(d) => Array::Floats(noise_floats(d.as_slice(), &g, &mut rng)),
-            Array::Ints(d) => Array::Ints(noise_ints(d.as_slice(), &g, &mut rng)),
-            Array::UInts(d) => {
-                let max = d.ty().max_value();
-                Array::UInts(with_match_uint_type!(d.ty(), |$T| {
-                    <$T as UIntElement>::into_uint_array(
-                        noise_uints::<$T>(d.as_slice::<$T>(), max, &g, &mut rng)
-                    )
-                }))
-            }
-            // Rejected in `output_type`.
-            Array::Bits(..) => return Err(ComputeError::InvalidTypes),
-        })
-    }
+        Array::Bits(..) => return Err(super::unsupported("noise", input.data_type())),
+    })
 }

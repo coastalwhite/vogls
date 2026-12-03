@@ -45,7 +45,6 @@ vogls-runtime.path = "crates/vogls-runtime"
 vogls-vcd.path = "crates/vogls-vcd"
 vogls-sdf.path = "crates/vogls-sdf"
 vogls-trace.path = "crates/vogls-trace"
-vogls-plan.path = "crates/vogls-plan"
 vogls-world = { path = "crates/vogls-world", default-features = false }
 
 trva.path = "tools/trva/trva"

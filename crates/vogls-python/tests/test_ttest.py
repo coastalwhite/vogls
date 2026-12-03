@@ -24,9 +24,9 @@ def _reference_ttest(a: np.ndarray, b: np.ndarray, order: int) -> float:
 
 
 def _vogls_ttest(a: np.ndarray, b: np.ndarray, order: int = 1) -> float:
-    la = vg.Array(a.astype(np.uint64)).lazy()
-    lb = vg.Array(b.astype(np.uint64)).lazy()
-    return vg.welch_t_test(la, lb, order=order).compute().extract(float)
+    la = vg.Array(a.astype(np.uint64))
+    lb = vg.Array(b.astype(np.uint64))
+    return vg.welch_t_test(la, lb, order=order).extract(float)
 
 
 A = np.array([1, 2, 3, 4, 5, 6, 7, 8], dtype=np.uint64)
@@ -41,9 +41,9 @@ def test_ttest_matches_reference(order: int) -> None:
 
 
 def test_ttest_default_is_first_order() -> None:
-    la, lb = vg.Array(A).lazy(), vg.Array(B).lazy()
-    default = vg.welch_t_test(la, lb).compute().extract(float)
-    first = vg.welch_t_test(la, lb, order=1).compute().extract(float)
+    la, lb = vg.Array(A), vg.Array(B)
+    default = vg.welch_t_test(la, lb).extract(float)
+    first = vg.welch_t_test(la, lb, order=1).extract(float)
     assert default == first
 
 
@@ -62,6 +62,6 @@ def test_ttest_known_first_order_value() -> None:
 
 
 def test_ttest_rejects_order_below_one() -> None:
-    la, lb = vg.Array(A).lazy(), vg.Array(B).lazy()
+    la, lb = vg.Array(A), vg.Array(B)
     with pytest.raises(ValueError):
         vg.welch_t_test(la, lb, order=0)
