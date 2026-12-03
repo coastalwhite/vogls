@@ -49,3 +49,18 @@ jobs:
         run: |
           just integration-test-setup
           just integration-test
+
+  python:
+    runs-on: ubuntu-latest
+    name: ubuntu / python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # tag=v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Python Tests
+        run: nix develop .#testing --command just python-test

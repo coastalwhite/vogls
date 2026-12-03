@@ -25,6 +25,10 @@ test *FLAGS:
 cargo-test:
     cargo test --workspace
 
+# Expects the Python environment of `nix develop .#testing`.
+python-test *FLAGS:
+    python -m pytest {{justfile_directory()}}/crates/vogls-python/tests {{FLAGS}}
+
 integration-test-setup:
     git submodule update --init
     {{just_executable()}} -f tests/bench/prime/Justfile build
