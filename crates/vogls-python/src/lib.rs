@@ -358,14 +358,22 @@ mod vogls {
             })
         }
 
-        /// Lower the design and run `opt_rounds` rounds of optimization over it.
+        /// Lower the design and run `opt_rounds` rounds of optimization over it. With
+        /// `drive_opt=False`, the drive graph of the nets is not optimized, e.g. by aliasing
+        /// nets, as with the CLI's `--drive-opt no`.
         ///
         /// This consumes the elaborated design: resolve all signals and add all traces before
         /// lowering.
-        #[pyo3(signature = (*, opt_rounds = 2))]
-        pub fn lower(&mut self, py: Python<'_>, opt_rounds: u8) -> PyResult<LoweredDesign> {
+        #[pyo3(signature = (*, opt_rounds = 2, drive_opt = true))]
+        pub fn lower(
+            &mut self,
+            py: Python<'_>,
+            opt_rounds: u8,
+            drive_opt: bool,
+        ) -> PyResult<LoweredDesign> {
             self.design()?;
-            let design = self.inner.take().unwrap();
+            let mut design = self.inner.take().unwrap();
+            design.set_drive_graph_opt(drive_opt);
             let plugins = std::mem::take(&mut self.plugins);
             py.detach(|| {
                 let mut design = design
