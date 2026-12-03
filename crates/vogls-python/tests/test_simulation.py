@@ -267,3 +267,55 @@ def test_annotate_specify(tmp_path: Path, specify: bool) -> None:
     assert int(dgn.signals.get(state, y)) == (0 if specify else 1)
     dgn.run_for(state, 3_000)
     assert int(dgn.signals.get(state, y)) == 1
+
+
+def _hd(time: list[int], dist: list[int]) -> vg.HammingDistance:
+    return vg.HammingDistance(
+        time=vg.Array(np.asarray(time, dtype=np.uint64)),
+        dist=vg.Array(np.asarray(dist, dtype=np.uint64)),
+    )
+
+
+def test_window_sum() -> None:
+    hd = _hd([0, 1, 2, 5, 7, 9, 12], [1, 2, 4, 8, 16, 32, 64])
+    assert np.asarray(hd.window_sum(width=5, end=15)).tolist() == [7, 56, 64]
+    # Windows start at `start`, and the last one is cut off at `end`.
+    assert np.asarray(hd.window_sum(width=5, start=2, end=10)).tolist() == [12, 48]
+    assert np.asarray(hd.window_sum(width=5, start=2, end=9)).tolist() == [12, 16]
+    assert len(hd.window_sum(width=5, start=3, end=3)) == 0
+
+
+def test_window_sum_misuse() -> None:
+    hd = _hd([0, 1], [1, 2])
+    with pytest.raises(ValueError, match="positive"):
+        hd.window_sum(width=0, end=4)
+    with pytest.raises(ValueError, match="after end"):
+        hd.window_sum(width=1, start=5, end=4)
+    with pytest.raises(ValueError, match="sorted"):
+        _hd([1, 0], [1, 2]).window_sum(width=1, end=4)
+
+
+def test_window_sum_of_a_trace(sim) -> None:
+    dgn, state, s, t = sim
+    dgn.start_trace(state, t)
+    start = state.time
+    dgn.run_for(state, 4 * CYCLE)
+    hd = dgn.extract_trace(state, t)
+
+    end = start + 4 * CYCLE
+    per_cycle = np.asarray(hd.window_sum(width=CYCLE, start=start, end=end))
+    assert len(per_cycle) == 4
+    # The windows are half-open, so a timestep at `end` falls outside them.
+    time, dist = np.asarray(hd.time), np.asarray(hd.dist)
+    assert per_cycle.sum() == dist[time < end].sum()
+
+
+def test_hamming_distance_construction() -> None:
+    hd = _hd([0, 1], [1, 2])
+    time, dist = hd
+    assert np.asarray(time).tolist() == [0, 1]
+    assert np.asarray(dist).tolist() == [1, 2]
+    with pytest.raises(ValueError, match="same length"):
+        _hd([0, 1], [1])
+    with pytest.raises(ValueError, match="uint64"):
+        vg.HammingDistance(time=vg.Array([0.0]), dist=vg.Array([1.0]))

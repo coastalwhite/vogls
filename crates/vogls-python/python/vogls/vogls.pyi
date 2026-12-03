@@ -1,9 +1,7 @@
 """Type stubs for the native `vogls.vogls` extension module."""
 
 from os import PathLike
-from typing import Any, Callable, ClassVar, Literal, Self, Sequence, final, overload
-
-from vogls import HammingDistance
+from typing import Any, Callable, ClassVar, Iterator, Literal, Self, Sequence, final, overload
 
 _Path = str | PathLike[str]
 _HandleOptions = Literal["r", "w", "rw"]
@@ -260,3 +258,19 @@ def mutual_information(lhs: Array, rhs: Array) -> Value:
 
 def pearson_corr(lhs: Array, rhs: Array) -> Value:
     """The Pearson correlation coefficient between two unsigned arrays."""
+
+@final
+class HammingDistance:
+    """
+    A recorded Hamming distance trace: at `time[i]`, `dist[i]` bits changed value
+    since the previous timestep. It unpacks as `time, dist = hd`.
+    """
+
+    def __init__(self, time: Array, dist: Array) -> None: ...
+    @property
+    def time(self) -> Array: ...
+    @property
+    def dist(self) -> Array: ...
+    def __iter__(self) -> Iterator[Array]: ...
+    def window_sum(self, *, width: int, start: int = 0, end: int) -> Array:
+        """The distance summed over each window of `width` from `start` to `end`."""

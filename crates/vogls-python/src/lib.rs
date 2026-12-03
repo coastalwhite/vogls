@@ -576,12 +576,12 @@ mod vogls {
         }
 
         /// Stop recording `trace` in `state` and take what it recorded, as a `HammingDistance`.
-        pub fn extract_trace<'py>(
+        pub fn extract_trace(
             &self,
-            py: Python<'py>,
+            py: Python<'_>,
             mut state: PyRefMut<State>,
             trace: &HammingDistanceTrace,
-        ) -> PyResult<Bound<'py, PyAny>> {
+        ) -> PyResult<HammingDistance> {
             let trace = Self::trace(&mut state, trace)?;
             if !trace.is_running() {
                 return Err(PyValueError::new_err(
@@ -589,11 +589,11 @@ mod vogls {
                 ));
             }
             let (times, distances) = trace.stop();
-            let array = |v| PyArray(Array::UInts(UIntArray::U64(Buffer::from_vec(v))));
-            // `HammingDistance` is a `NamedTuple` defined in Python, in the `vogls` package.
-            py.import("vogls")?
-                .getattr("HammingDistance")?
-                .call1((array(times), array(distances)))
+            let array = |v| Py::new(py, PyArray(Array::UInts(UIntArray::U64(Buffer::from_vec(v)))));
+            Ok(HammingDistance {
+                time: array(times)?,
+                dist: array(distances)?,
+            })
         }
     }
 
@@ -1234,5 +1234,70 @@ mod vogls {
         let (lhs, rhs) = (&lhs.0, &rhs.0);
         py.detach(|| crate::ops::stats::pearson_corr(lhs, rhs))
             .map(|v| PyValue(Value::Float(v)))
+    }
+
+    /// A recorded Hamming distance trace: at `time[i]`, `dist[i]` bits changed value since the
+    /// previous timestep. The first entry is the baseline, with a distance of 0, at the time the
+    /// trace was started.
+    ///
+    /// It unpacks as `time, dist = hd`.
+    #[pyo3::pyclass(frozen)]
+    pub struct HammingDistance {
+        time: Py<PyArray>,
+        dist: Py<PyArray>,
+    }
+
+    #[pymethods]
+    impl HammingDistance {
+        /// `time` and `dist` must be uint64 arrays of the same length.
+        #[new]
+        fn new(time: Py<PyArray>, dist: Py<PyArray>) -> PyResult<Self> {
+            for (name, array) in [("time", &time.get().0), ("dist", &dist.get().0)] {
+                if !matches!(array, Array::UInts(UIntArray::U64(_))) {
+                    return Err(PyValueError::new_err(format!(
+                        "{name} must be an array of uint64, not of {}",
+                        array.data_type()
+                    )));
+                }
+            }
+            let (time_len, dist_len) = (time.get().0.len(), dist.get().0.len());
+            if time_len != dist_len {
+                return Err(PyValueError::new_err(format!(
+                    "time and dist must have the same length, got {time_len} and {dist_len}"
+                )));
+            }
+            Ok(Self { time, dist })
+        }
+
+        /// The time of each timestep, in the precision of the design's timescale.
+        #[getter]
+        fn time(&self, py: Python<'_>) -> Py<PyArray> {
+            self.time.clone_ref(py)
+        }
+
+        /// The number of bits that changed value at each timestep.
+        #[getter]
+        fn dist(&self, py: Python<'_>) -> Py<PyArray> {
+            self.dist.clone_ref(py)
+        }
+
+        fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyIterator>> {
+            pyo3::types::PyTuple::new(py, [&self.time, &self.dist])?.try_iter()
+        }
+
+        fn __repr__(&self) -> String {
+            format!("HammingDistance(len={})", self.time.get().0.len())
+        }
+
+        /// The distance summed over each window of time from `start` to `end`:
+        /// `[start + k * width, start + (k + 1) * width)`, with the last window cut off at
+        /// `end`. For a design whose clock period is `width`, starting at a clock edge, this
+        /// gives the distance per cycle.
+        #[pyo3(signature = (*, width, start = 0, end))]
+        fn window_sum(&self, py: Python<'_>, width: u64, start: u64, end: u64) -> PyResult<PyArray> {
+            let (dist, time) = (&self.dist.get().0, &self.time.get().0);
+            py.detach(|| crate::ops::window_sum::window_sum(dist, time, width, start, end))
+                .map(PyArray)
+        }
     }
 }
