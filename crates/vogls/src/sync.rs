@@ -52,7 +52,11 @@ pub struct ElaboratedDesign {
 }
 
 impl ElaboratedDesign {
-    pub fn handle<S: AsRef<str>>(&mut self, path: &[S], options: HandleOptions) -> Option<SignalHandle> {
+    pub fn handle<S: AsRef<str>>(
+        &mut self,
+        path: &[S],
+        options: HandleOptions,
+    ) -> Option<SignalHandle> {
         let symbol = self.design.resolve_path(path)?;
         self.design.get_handle(symbol, options)
     }

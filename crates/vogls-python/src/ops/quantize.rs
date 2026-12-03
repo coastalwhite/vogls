@@ -212,9 +212,7 @@ fn int_bound(value: &Value) -> PyResult<i128> {
         Value::UInt(v) => Ok(v.to_u64() as i128),
         Value::Int(v) => Ok(*v as i128),
         Value::Bits(b) => bits_to_u64(b).map(|v| v as i128).ok_or_else(|| {
-            PyValueError::new_err(
-                "quantize bound is a bit-vector containing x or z".to_string(),
-            )
+            PyValueError::new_err("quantize bound is a bit-vector containing x or z".to_string())
         }),
         Value::Float(_) => Err(bound_mismatch()),
     }
@@ -232,9 +230,9 @@ fn bits_bound(value: &Value) -> PyResult<Bits> {
 
 fn float_bound(value: &Value) -> PyResult<f64> {
     match value {
-        Value::Float(v) if v.is_nan() => Err(PyValueError::new_err(
-            "quantize bound is NaN".to_string(),
-        )),
+        Value::Float(v) if v.is_nan() => {
+            Err(PyValueError::new_err("quantize bound is NaN".to_string()))
+        }
         Value::Float(v) => Ok(*v),
         Value::UInt(_) | Value::Int(_) | Value::Bits(_) => Err(bound_mismatch()),
     }

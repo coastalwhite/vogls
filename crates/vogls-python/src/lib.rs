@@ -198,7 +198,10 @@ mod vogls {
 
         /// Add `path` to the directories searched by `` `include``, for the sources added after
         /// it.
-        fn add_include_dir<'py>(mut slf: PyRefMut<'py, Self>, path: PathBuf) -> PyRefMut<'py, Self> {
+        fn add_include_dir<'py>(
+            mut slf: PyRefMut<'py, Self>,
+            path: PathBuf,
+        ) -> PyRefMut<'py, Self> {
             slf.inner.push_include_dir(path);
             slf
         }
@@ -340,7 +343,10 @@ mod vogls {
         }
 
         /// Dump a VCD trace of the whole design to `path`.
-        fn trace_vcd<'py>(mut slf: PyRefMut<'py, Self>, path: PathBuf) -> PyResult<PyRefMut<'py, Self>> {
+        fn trace_vcd<'py>(
+            mut slf: PyRefMut<'py, Self>,
+            path: PathBuf,
+        ) -> PyResult<PyRefMut<'py, Self>> {
             slf.design()?.trace_vcd(path);
             Ok(slf)
         }
@@ -589,7 +595,12 @@ mod vogls {
                 ));
             }
             let (times, distances) = trace.stop();
-            let array = |v| Py::new(py, PyArray(Array::UInts(UIntArray::U64(Buffer::from_vec(v)))));
+            let array = |v| {
+                Py::new(
+                    py,
+                    PyArray(Array::UInts(UIntArray::U64(Buffer::from_vec(v)))),
+                )
+            };
             Ok(HammingDistance {
                 time: array(times)?,
                 dist: array(distances)?,
@@ -607,7 +618,11 @@ mod vogls {
     impl DesignSignals {
         /// The width of `signal` in bits.
         fn width(&self, signal: &Signal) -> u32 {
-            self.design.get().inner.resolve_handle_width(signal.handle).get()
+            self.design
+                .get()
+                .inner
+                .resolve_handle_width(signal.handle)
+                .get()
         }
 
         /// Write `value` into `signal`, where it stays until a driver of the signal updates it.
@@ -659,7 +674,11 @@ mod vogls {
         /// The current value of `signal`.
         fn get(&self, state: PyRef<State>, signal: &Signal) -> Bits {
             Bits {
-                inner: self.design.get().inner.read_handle(&state.inner, signal.handle),
+                inner: self
+                    .design
+                    .get()
+                    .inner
+                    .read_handle(&state.inner, signal.handle),
             }
         }
     }
@@ -690,9 +709,8 @@ mod vogls {
     fn int_to_bits(value: &Bound<'_, PyAny>, width: VectorSize) -> PyResult<vogls::Bits> {
         let py = value.py();
         let original = value.call_method0("__index__")?;
-        let doesnt_fit = || {
-            PyValueError::new_err(format!("{original} does not fit in {width} bits"))
-        };
+        let doesnt_fit =
+            || PyValueError::new_err(format!("{original} does not fit in {width} bits"));
         let one = 1u32.into_pyobject(py)?;
         let limit = one.lshift(width.get())?;
         let mut value = original.clone();
@@ -1052,7 +1070,8 @@ mod vogls {
         /// `x[i] + x[j]` for every pair `i < j`, in order. The unsigned dtypes narrower than
         /// uint64 are not supported, as their sums would overflow.
         fn expand(&self, py: Python<'_>) -> PyResult<PyArray> {
-            py.detach(|| crate::ops::expand::expand(&self.0)).map(PyArray)
+            py.detach(|| crate::ops::expand::expand(&self.0))
+                .map(PyArray)
         }
 
         /// The entropy, in bits, of the distribution of the values of an unsigned array.
@@ -1294,7 +1313,13 @@ mod vogls {
         /// `end`. For a design whose clock period is `width`, starting at a clock edge, this
         /// gives the distance per cycle.
         #[pyo3(signature = (*, width, start = 0, end))]
-        fn window_sum(&self, py: Python<'_>, width: u64, start: u64, end: u64) -> PyResult<PyArray> {
+        fn window_sum(
+            &self,
+            py: Python<'_>,
+            width: u64,
+            start: u64,
+            end: u64,
+        ) -> PyResult<PyArray> {
             let (dist, time) = (&self.dist.get().0, &self.time.get().0);
             py.detach(|| crate::ops::window_sum::window_sum(dist, time, width, start, end))
                 .map(PyArray)
