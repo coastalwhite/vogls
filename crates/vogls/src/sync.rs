@@ -75,6 +75,12 @@ impl ElaboratedDesign {
         self.design.trace_vcd(path);
     }
 
+    /// Whether lowering optimizes the drive graph of the nets, e.g. by aliasing nets. On by
+    /// default.
+    pub fn set_drive_graph_opt(&mut self, optimize: bool) {
+        self.design.drive_graph_opt = optimize;
+    }
+
     pub fn lower(self, plugins: Vec<Box<dyn VoglsPlugin>>) -> Result<LoweredDesign, ()> {
         self.design.lower(plugins).map_err(|_| ())
     }

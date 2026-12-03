@@ -84,8 +84,11 @@ class ElaboratedDesign:
     def trace_hamming_distance(self) -> HammingDistanceTrace:
         """Add a stopped trace of the Hamming distance over all signals in the design."""
 
-    def lower(self, *, opt_rounds: int = 2) -> LoweredDesign:
-        """Lower and optimize the design. This consumes the elaborated design."""
+    def lower(self, *, opt_rounds: int = 2, drive_opt: bool = True) -> LoweredDesign:
+        """
+        Lower and optimize the design; `drive_opt=False` skips optimizing the drive
+        graph of the nets. This consumes the elaborated design.
+        """
 
 @final
 class LoweredDesign:
