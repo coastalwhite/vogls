@@ -8,7 +8,11 @@ use crate::array::{Array, UIntArray, UIntElement};
 use crate::ops::entropy::prenormalized_entropy;
 
 /// Both inputs as unsigned integer arrays, else an error naming `op`.
-fn uint_pair<'a>(op: &str, lhs: &'a Array, rhs: &'a Array) -> PyResult<(&'a UIntArray, &'a UIntArray)> {
+fn uint_pair<'a>(
+    op: &str,
+    lhs: &'a Array,
+    rhs: &'a Array,
+) -> PyResult<(&'a UIntArray, &'a UIntArray)> {
     match (lhs, rhs) {
         (Array::UInts(l), Array::UInts(r)) => Ok((l, r)),
         (Array::UInts(_), other) | (other, _) => Err(super::unsupported(op, other.data_type())),

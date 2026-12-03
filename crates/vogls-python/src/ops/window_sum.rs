@@ -11,7 +11,11 @@ use crate::buffer::Buffer;
 pub fn window_sum(on: &Array, by: &Array, width: u64, start: u64, end: u64) -> PyResult<Array> {
     let (Array::UInts(UIntArray::U64(on)), Array::UInts(UIntArray::U64(by))) = (on, by) else {
         // `sum += on[i]` accumulates, so a narrower dtype would overflow.
-        let other = if matches!(on, Array::UInts(UIntArray::U64(_))) { by } else { on };
+        let other = if matches!(on, Array::UInts(UIntArray::U64(_))) {
+            by
+        } else {
+            on
+        };
         return Err(super::unsupported("window_sum", other.data_type()));
     };
     if width == 0 {
@@ -44,9 +48,9 @@ pub fn window_sum(on: &Array, by: &Array, width: u64, start: u64, end: u64) -> P
             while let Some(&t) = by.get(i)
                 && t < window_end
             {
-                sum = sum
-                    .checked_add(on[i])
-                    .ok_or_else(|| PyOverflowError::new_err("window_sum: a sum overflows uint64"))?;
+                sum = sum.checked_add(on[i]).ok_or_else(|| {
+                    PyOverflowError::new_err("window_sum: a sum overflows uint64")
+                })?;
                 i += 1;
             }
             Ok(sum)

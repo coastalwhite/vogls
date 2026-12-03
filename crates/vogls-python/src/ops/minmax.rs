@@ -54,8 +54,9 @@ impl Array {
     /// The smallest and largest value in a single pass, or `None` when there is none.
     pub fn minmax(&self) -> Option<(Value, Value)> {
         match self {
-            Array::Floats(items) => minmax(items.iter().copied())
-                .map(|(lo, hi)| (Value::Float(lo), Value::Float(hi))),
+            Array::Floats(items) => {
+                minmax(items.iter().copied()).map(|(lo, hi)| (Value::Float(lo), Value::Float(hi)))
+            }
             Array::Ints(items) => {
                 minmax(items.iter().copied()).map(|(lo, hi)| (Value::Int(lo), Value::Int(hi)))
             }
