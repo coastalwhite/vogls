@@ -149,26 +149,6 @@ def test_forking_a_running_trace(sim) -> None:
     assert np.asarray(a.dist).tolist() == np.asarray(b.dist).tolist()
 
 
-def test_trace_matches_plan(design_v: str) -> None:
-    # The plan API traces from t = 0 with the first timestep as its baseline; a trace
-    # started at t = 0 has the initial values as its baseline, so it has one more
-    # entry and the same distances after the first timestep.
-    dgn = vg.DesignBuilder(design_v).elaborate()
-    t = dgn.trace_hamming_distance()
-    state, dgn = dgn.lower().to_bytecode()
-    dgn.start_trace(state, t)
-    dgn.run_for(state, 8 * CYCLE)
-    hd = dgn.extract_trace(state, t)
-
-    r = vg.LazyDesign(design_v).run().trace_start().run_for(8 * CYCLE)
-    plan = r.hamming_distance("hd").finish().compute().get("hd", vg.Plan)
-    times = plan.get("time", vg.RunVector).as_list()[0]
-    dists = plan.get("dist", vg.RunVector).as_list()[0]
-
-    assert np.asarray(hd.time).tolist()[1:] == times
-    assert np.asarray(hd.dist).tolist()[2:] == dists[1:]
-
-
 def test_trace_misuse(sim) -> None:
     dgn, state, _, t = sim
     with pytest.raises(ValueError, match="start_trace"):

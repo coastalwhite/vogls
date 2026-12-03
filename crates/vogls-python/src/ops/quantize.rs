@@ -1,35 +1,19 @@
-//! Linear quantization of a numeric array onto a narrower unsigned width.
+//! Linear quantization of a numeric array onto a narrower unsigned width:
+//!
+//! ```text
+//! quantize(x) = round((clamp(x, lb, ub) - lb) / (ub - lb) * uXX::MAX)
+//! ```
 
 use std::cmp::Ordering;
-use std::fmt;
 use std::num::NonZeroU32;
 
 use vogls::{Bits, VectorSize};
 
-use crate::array::{Array, UIntArray, UIntElement};
+use pyo3::exceptions::PyValueError;
+use pyo3::{PyErr, PyResult};
+
+use crate::array::{Array, UIntArray, UIntElement, UIntType, Value};
 use crate::buffer::Buffer;
-use crate::compute::{ComputeContext, ComputeError, ComputeResult};
-use crate::map::Map;
-use crate::run_vector::RunVector;
-use crate::typing::{ArrayType, DataType, UIntType};
-use crate::value::Value;
-
-/// Linearly map an array between two bounds onto `output_dtype`:
-///
-/// ```text
-/// quantize(x) = round((clamp(x, lb, ub) - lb) / (ub - lb) * uXX::MAX)
-/// ```
-#[derive(Hash, PartialEq, Eq, Clone)]
-pub struct Quantize {
-    pub lower: Option<Value>,
-    pub upper: Option<Value>,
-    pub output_dtype: UIntType,
-}
-
-#[derive(Default)]
-pub struct QuantizeScratch {
-    resolved: Option<Bounds>,
-}
 
 /// Resolved bounds, in the numeric domain of the input.
 #[derive(Clone)]
@@ -116,13 +100,13 @@ struct WideBitsKernel {
 }
 
 impl WideBitsKernel {
-    fn new(lo: Bits, hi: Bits, max: u64) -> ComputeResult<Self> {
+    fn new(lo: Bits, hi: Bits, max: u64) -> PyResult<Self> {
         let stride = lo.size().get();
         let width = stride
             .checked_add(64)
             .and_then(VectorSize::new)
             .ok_or_else(|| {
-                ComputeError::InvalidUsage(format!(
+                PyValueError::new_err(format!(
                     "quantize cannot widen a {stride}-bit vector far enough for its \
                      intermediate product"
                 ))
@@ -223,41 +207,53 @@ fn quantize_ints<O: UIntElement>(data: &[i64], kernel: &IntKernel) -> UIntArray 
     )
 }
 
-fn int_bound(value: &Value) -> ComputeResult<i128> {
+fn int_bound(value: &Value) -> PyResult<i128> {
     match value {
         Value::UInt(v) => Ok(v.to_u64() as i128),
         Value::Int(v) => Ok(*v as i128),
         Value::Bits(b) => bits_to_u64(b).map(|v| v as i128).ok_or_else(|| {
-            ComputeError::InvalidUsage(
+            PyValueError::new_err(
                 "quantize bound is a bit-vector containing x or z".to_string(),
             )
         }),
-        Value::Float(_) => Err(ComputeError::InvalidTypes),
+        Value::Float(_) => Err(bound_mismatch()),
     }
 }
 
-fn bits_bound(value: &Value) -> ComputeResult<Bits> {
+fn bits_bound(value: &Value) -> PyResult<Bits> {
     match value {
-        Value::Bits(b) if b.contains_special() => Err(ComputeError::InvalidUsage(
+        Value::Bits(b) if b.contains_special() => Err(PyValueError::new_err(
             "quantize bound is a bit-vector containing x or z".to_string(),
         )),
         Value::Bits(b) => Ok(b.clone()),
-        Value::UInt(_) | Value::Int(_) | Value::Float(_) => Err(ComputeError::InvalidTypes),
+        Value::UInt(_) | Value::Int(_) | Value::Float(_) => Err(bound_mismatch()),
     }
 }
 
-fn float_bound(value: &Value) -> ComputeResult<f64> {
+fn float_bound(value: &Value) -> PyResult<f64> {
     match value {
-        Value::Float(v) if v.is_nan() => Err(ComputeError::InvalidUsage(
+        Value::Float(v) if v.is_nan() => Err(PyValueError::new_err(
             "quantize bound is NaN".to_string(),
         )),
         Value::Float(v) => Ok(*v),
-        Value::UInt(_) | Value::Int(_) | Value::Bits(_) => Err(ComputeError::InvalidTypes),
+        Value::UInt(_) | Value::Int(_) | Value::Bits(_) => Err(bound_mismatch()),
     }
 }
 
+/// The error for a bound whose dtype differs from the input's; the bounds are coerced to the
+/// input's dtype before they get here.
+fn bound_mismatch() -> PyErr {
+    PyValueError::new_err("quantize bound does not have the dtype of the input")
+}
+
+/// The explicit bounds, with the data's own extremes in place of the missing ones.
+struct Quantize {
+    lower: Option<Value>,
+    upper: Option<Value>,
+}
+
 impl Quantize {
-    fn resolve(&self, data: &Array) -> ComputeResult<Bounds> {
+    fn resolve(&self, data: &Array) -> PyResult<Bounds> {
         let bounds = match data {
             Array::Floats(_) => {
                 let (lo, hi) = self.resolve_with(data, float_bound, 0.0)?;
@@ -287,7 +283,7 @@ impl Quantize {
                 .then(|| "is below lowerbound".to_string()),
         };
         if let Some(detail) = inverted {
-            return Err(ComputeError::InvalidUsage(format!(
+            return Err(PyValueError::new_err(format!(
                 "quantize upperbound {detail}"
             )));
         }
@@ -297,9 +293,9 @@ impl Quantize {
     fn resolve_with<T: Clone>(
         &self,
         data: &Array,
-        convert: fn(&Value) -> ComputeResult<T>,
+        convert: fn(&Value) -> PyResult<T>,
         empty: T,
-    ) -> ComputeResult<(T, T)> {
+    ) -> PyResult<(T, T)> {
         let lower = self.lower.as_ref().map(convert).transpose()?;
         let upper = self.upper.as_ref().map(convert).transpose()?;
 
@@ -327,146 +323,77 @@ impl Quantize {
     }
 }
 
-impl Map for Quantize {
-    type Inputs<Input>
-        = [Input; 1]
-    where
-        Input: Send + Sync;
+/// Quantize `input` onto `output_dtype`, between `lower` and `upper`, or the data's own
+/// extremes where they are `None`. The bounds must have the dtype of the input.
+pub fn quantize(
+    input: &Array,
+    lower: Option<Value>,
+    upper: Option<Value>,
+    output_dtype: UIntType,
+) -> PyResult<Array> {
+    let bounds = Quantize { lower, upper }.resolve(input)?;
 
-    type Scratches = QuantizeScratch;
-
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let bound = |b: &Option<Value>| match b {
-            Some(v) => format!("{v:?}"),
-            None => "data".to_string(),
-        };
-        write!(
-            f,
-            "Quantize {{ dtype: {:?}, lower: {}, upper: {} }}",
-            self.output_dtype,
-            bound(&self.lower),
-            bound(&self.upper)
-        )
+    let degenerate = match &bounds {
+        Bounds::Int { lo, hi } => hi == lo,
+        Bounds::Float { lo, hi } => hi == lo,
+        Bounds::WideBits { lo, hi } => hi.unsigned_cmp(lo) == Some(Ordering::Equal),
+    };
+    if degenerate {
+        // `ub == lb` so all values are quantized to the same value.
+        return Ok(Array::UInts(UIntArray::zeros(output_dtype, input.len())));
     }
 
-    fn output_type(&self, inputs: Self::Inputs<ArrayType>) -> ComputeResult<ArrayType> {
-        let [input] = inputs;
-
-        for bound in [&self.lower, &self.upper] {
-            if let Some(bound) = bound
-                && bound.data_type() != input.data
-            {
-                return Err(ComputeError::InvalidTypes);
-            }
+    let data = match bounds {
+        Bounds::Int { lo, hi } => {
+            let kernel = IntKernel {
+                lo,
+                hi,
+                den: (hi - lo) as u128,
+                max: output_dtype.max_value() as u128,
+            };
+            with_match_uint_type!(output_dtype, |$O| match input {
+                Array::UInts(d) => quantize_uints::<$O>(d, &kernel),
+                Array::Ints(d) => quantize_ints::<$O>(d, &kernel),
+                Array::Bits(bits, stride) => quantize_bits::<$O>(
+                    bits,
+                    *stride,
+                    input.len(),
+                    BitsKernel::Narrow(&kernel)
+                ),
+                Array::Floats(_) => return Err(bound_mismatch()),
+            })
         }
-
-        Ok(ArrayType {
-            data: DataType::UInt(self.output_dtype),
-            length: input.length,
-        })
-    }
-
-    fn prepare_scratches_array(
-        &self,
-        inputs: &Self::Inputs<Array>,
-        _ctx: &ComputeContext,
-        scratch: &mut Self::Scratches,
-    ) -> ComputeResult<()> {
-        let [input] = inputs;
-        scratch.resolved = Some(self.resolve(input)?);
-        Ok(())
-    }
-
-    fn prepare_scratches_run_vector(
-        &self,
-        inputs: &Self::Inputs<RunVector>,
-        _ctx: &ComputeContext,
-        scratch: &mut Self::Scratches,
-    ) -> ComputeResult<()> {
-        let [input] = inputs;
-        scratch.resolved = Some(self.resolve(&input.data)?);
-        Ok(())
-    }
-
-    fn compute(
-        &self,
-        inputs: Self::Inputs<Array>,
-        _ctx: &ComputeContext,
-        scratch: &mut Self::Scratches,
-    ) -> ComputeResult<Array> {
-        let [input] = inputs;
-        let Some(bounds) = scratch.resolved.as_ref() else {
-            return Err(ComputeError::InvalidUsage(
-                "quantize bounds were never resolved; prepare_scratches did not run".to_string(),
-            ));
-        };
-
-        let degenerate = match bounds {
-            Bounds::Int { lo, hi } => hi == lo,
-            Bounds::Float { lo, hi } => hi == lo,
-            Bounds::WideBits { lo, hi } => hi.unsigned_cmp(lo) == Some(Ordering::Equal),
-        };
-        if degenerate {
-            // `ub == lb` so all values are quantized to the same value.
-            return Ok(Array::UInts(UIntArray::zeros(
-                self.output_dtype,
-                input.len(),
-            )));
+        Bounds::Float { lo, hi } => {
+            let max = output_dtype.max_value();
+            let kernel = FloatKernel {
+                lo,
+                hi,
+                den: hi - lo,
+                max: max as f64,
+                max_int: max,
+            };
+            with_match_uint_type!(output_dtype, |$O| match input {
+                Array::Floats(d) => quantize_floats::<$O>(d, &kernel),
+                Array::UInts(_) | Array::Ints(_) | Array::Bits(..) => {
+                    return Err(bound_mismatch());
+                }
+            })
         }
+        Bounds::WideBits { lo, hi } => {
+            let kernel = WideBitsKernel::new(lo, hi, output_dtype.max_value())?;
+            with_match_uint_type!(output_dtype, |$O| match input {
+                Array::Bits(bits, stride) => quantize_bits::<$O>(
+                    bits,
+                    *stride,
+                    input.len(),
+                    BitsKernel::Wide(&kernel)
+                ),
+                Array::Floats(_) | Array::UInts(_) | Array::Ints(_) => {
+                    return Err(bound_mismatch());
+                }
+            })
+        }
+    };
 
-        let data = match bounds {
-            Bounds::Int { lo, hi } => {
-                let kernel = IntKernel {
-                    lo: *lo,
-                    hi: *hi,
-                    den: (hi - lo) as u128,
-                    max: self.output_dtype.max_value() as u128,
-                };
-                with_match_uint_type!(self.output_dtype, |$O| match &input {
-                    Array::UInts(d) => quantize_uints::<$O>(d, &kernel),
-                    Array::Ints(d) => quantize_ints::<$O>(d, &kernel),
-                    Array::Bits(bits, stride) => quantize_bits::<$O>(
-                        bits,
-                        *stride,
-                        input.len(),
-                        BitsKernel::Narrow(&kernel)
-                    ),
-                    Array::Floats(_) => return Err(ComputeError::InvalidTypes),
-                })
-            }
-            Bounds::Float { lo, hi } => {
-                let max = self.output_dtype.max_value();
-                let kernel = FloatKernel {
-                    lo: *lo,
-                    hi: *hi,
-                    den: hi - lo,
-                    max: max as f64,
-                    max_int: max,
-                };
-                with_match_uint_type!(self.output_dtype, |$O| match &input {
-                    Array::Floats(d) => quantize_floats::<$O>(d, &kernel),
-                    Array::UInts(_) | Array::Ints(_) | Array::Bits(..) => {
-                        return Err(ComputeError::InvalidTypes);
-                    }
-                })
-            }
-            Bounds::WideBits { lo, hi } => {
-                let kernel =
-                    WideBitsKernel::new(lo.clone(), hi.clone(), self.output_dtype.max_value())?;
-                with_match_uint_type!(self.output_dtype, |$O| match &input {
-                    Array::Bits(bits, stride) => quantize_bits::<$O>(
-                        bits,
-                        *stride,
-                        input.len(),
-                        BitsKernel::Wide(&kernel)
-                    ),
-                    Array::Floats(_) | Array::UInts(_) | Array::Ints(_) => {
-                        return Err(ComputeError::InvalidTypes);
-                    }
-                })
-            }
-        };
-
-        Ok(Array::UInts(data))
-    }
+    Ok(Array::UInts(data))
 }

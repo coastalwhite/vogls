@@ -1,5 +1,4 @@
 import math
-import re
 
 import numpy as np
 import pytest
@@ -183,83 +182,27 @@ def test_float_input_stays_float() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 2. Per-run independence
-# --------------------------------------------------------------------------- #
-
-
-def _ragged(widths: list[int], value: int = 100):
-    """A ragged `RunVector`: run `i` holds `widths[i]` copies of `value`."""
-    src = vg.Array(np.arange(len(widths), dtype=np.uint64)).lazy().repeat(1)
-
-    def one_run(run: vg.Array) -> vg.Array:
-        i = int(np.asarray(run)[0])
-        return vg.Array(np.full(widths[i], value, dtype=np.uint64))
-
-    return src.map(one_run)
-
-
-def test_runs_get_different_noise() -> None:
-    rv = vg.Array(np.full(4, 1000, dtype=np.uint64)).lazy().repeat(8)
-    runs = rv.noise(40.0, seed=17).compute().as_list()
-
-    assert len(runs) == 4
-    # Noise shared between traces is a *signal*, and the statistics in this
-    # crate would find it.
-    assert len({tuple(r) for r in runs}) == 4
-
-
-def test_a_later_run_widening_does_not_move_an_earlier_one() -> None:
-    # The raggedness property the per-run substreams exist to provide: without
-    # them, "I removed a trace and all my SNR numbers moved".
-    wide = _ragged([4, 4, 6]).noise(4.0, seed=5).compute().as_list()
-    narrow = _ragged([4, 4, 2]).noise(4.0, seed=5).compute().as_list()
-
-    assert [len(r) for r in wide] == [4, 4, 6]
-    assert [len(r) for r in narrow] == [4, 4, 2]
-    assert wide[0] == narrow[0]
-    assert wide[1] == narrow[1]
-
-
-def test_run_noise_is_a_function_of_seed_run_and_element_only() -> None:
-    # Run `i` uses substream `i` from element 0, independent of its own width.
-    runs = _ragged([2, 5]).noise(4.0, seed=5).compute().as_list()
-
-    for i, run in enumerate(runs):
-        assert run == _reference_uint(
-            [100] * len(run), seed=5, stddev=4.0, bits=64, stream=i
-        )
-
-
-# --------------------------------------------------------------------------- #
-# 3. Loop-order safety
+# 2. The array path
 #
-# `map.rs` invokes `compute` once per run in a sequential loop, and no run index
-# reaches the kernel -- it is reconstructed by counting calls. Parallelizing that
-# loop has to break a test rather than silently move numbers.
+# An array is noised from stream 0 of the seed's keystream.
 # --------------------------------------------------------------------------- #
 
-# `seed = 99`, `stddev = 4`, `mean = 0`, on three runs of four zeros each.
-PINNED_RUNS = [[3, -2, -9, -2], [-1, -7, 2, 3], [-5, 0, -5, -7]]
+# `seed = 99`, `stddev = 4`, `mean = 0`, on four zeros.
+PINNED_STREAM_0 = [3, -2, -9, -2]
 
 
-def test_pinned_per_run_values() -> None:
-    rv = vg.Array(np.zeros(3, dtype=np.int64)).lazy().repeat(4)
-    assert rv.noise(4.0, seed=99).compute().as_list() == PINNED_RUNS
-
-
-def test_pinned_per_run_values_match_the_reference_substreams() -> None:
-    for i, run in enumerate(PINNED_RUNS):
-        assert run == [math.floor(n + 0.5) for n in _samples(99, i, 4.0, n=len(run))]
-
-
-def test_the_array_path_is_the_first_substream() -> None:
-    # One `compute` call, so `call_index == 0`: the same bytes run 0 gets.
+def test_pinned_stream_0_values() -> None:
     flat = np.asarray(vg.Array(np.zeros(4, dtype=np.int64)).noise(4.0, seed=99))
-    assert flat.tolist() == PINNED_RUNS[0]
+    assert flat.tolist() == PINNED_STREAM_0
+
+
+def test_pinned_stream_0_values_match_the_reference() -> None:
+    expected = [math.floor(n + 0.5) for n in _samples(99, 0, 4.0, n=4)]
+    assert PINNED_STREAM_0 == expected
 
 
 # --------------------------------------------------------------------------- #
-# 4. Saturation boundaries
+# 3. Saturation boundaries
 # --------------------------------------------------------------------------- #
 
 
@@ -294,7 +237,7 @@ def test_signed_output_saturates_at_the_i64_rails() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 5. Dedup semantics
+# 4. Seeds
 # --------------------------------------------------------------------------- #
 
 
@@ -303,8 +246,7 @@ def test_the_same_seed_is_bit_identical() -> None:
     a = np.asarray(vg.Array(src).noise(1.0, seed=42))
     b = np.asarray(vg.Array(src).noise(1.0, seed=42))
 
-    # Same input, same `Map` -- one node. Any correlation between `a` and `b`
-    # reads 1.0, which looks like a result.
+    # Any correlation between `a` and `b` reads 1.0, which looks like a result.
     np.testing.assert_array_equal(a, b)
 
 
@@ -318,7 +260,7 @@ def test_a_drawn_seed_differs_between_calls() -> None:
     assert not np.array_equal(c, d)
 
 
-def test_mean_and_stddev_participate_in_node_identity() -> None:
+def test_stddev_changes_the_noise() -> None:
     src = np.zeros(32)
     assert not np.array_equal(
         np.asarray(vg.Array(src).noise(1.0, seed=42)),
@@ -326,29 +268,8 @@ def test_mean_and_stddev_participate_in_node_identity() -> None:
     )
 
 
-def test_the_drawn_seed_is_recoverable_from_the_plan_graph() -> None:
-    # `-> Self` stays intact, so `fmt` is the only way back to an unrepeatable
-    # realization -- and the SCA flow already dumps plan graphs.
-    lazy = vg.Array(np.zeros(16)).lazy().noise(3.0, mean=1.0)
-    dot = lazy.to_dot_graph()
-
-    match = re.search(r"Noise \{ stddev: 3, mean: 1, seed: (\d+) \}", dot)
-    assert match is not None, dot
-
-    drawn = int(match.group(1))
-    np.testing.assert_array_equal(
-        np.asarray(lazy.compute()),
-        np.asarray(vg.Array(np.zeros(16)).noise(3.0, mean=1.0, seed=drawn)),
-    )
-
-
-def test_an_explicit_seed_is_used_verbatim() -> None:
-    dot = vg.Array(np.zeros(4)).lazy().noise(1.0, seed=12345).to_dot_graph()
-    assert "seed: 12345" in dot
-
-
 # --------------------------------------------------------------------------- #
-# 6. Degenerate and invalid parameters
+# 5. Degenerate and invalid parameters
 # --------------------------------------------------------------------------- #
 
 
@@ -387,20 +308,20 @@ def test_a_negative_stddev_raises_on_the_noise_call() -> None:
     # Box-Muller is symmetric, so a negative stddev would be silently
     # indistinguishable from its absolute value.
     with pytest.raises(ValueError, match="non-negative"):
-        vg.Array(np.zeros(4)).lazy().noise(-1.0)
+        vg.Array(np.zeros(4)).noise(-1.0)
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
 def test_a_non_finite_stddev_raises_on_the_noise_call(bad) -> None:
     with pytest.raises(ValueError, match="finite"):
-        vg.Array(np.zeros(4)).lazy().noise(bad)
+        vg.Array(np.zeros(4)).noise(bad)
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
 def test_a_non_finite_mean_raises_on_the_noise_call(bad) -> None:
     # A NaN parameter would poison the entire output array.
     with pytest.raises(ValueError, match="mean must be finite"):
-        vg.Array(np.zeros(4)).lazy().noise(1.0, mean=bad)
+        vg.Array(np.zeros(4)).noise(1.0, mean=bad)
 
 
 def test_an_empty_input_gives_an_empty_output() -> None:
@@ -421,7 +342,7 @@ def test_float_propagates_nan_and_infinities() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 7. Statistical sanity
+# 6. Statistical sanity
 #
 # The only test here that catches Box-Muller being wrong by a factor of sqrt(2).
 # --------------------------------------------------------------------------- #
@@ -437,45 +358,34 @@ def test_sample_mean_and_variance_converge() -> None:
     assert out.var() == pytest.approx(9.0, rel=0.02)
 
 
-def test_the_noise_is_zero_mean_per_run() -> None:
-    # Noise that is not centred shifts every trace.
-    rv = vg.Array(np.zeros(8)).lazy().repeat(20_000)
-    runs = np.asarray(rv.noise(2.0, seed=777).compute().as_list())
+def test_different_seeds_are_uncorrelated() -> None:
+    a = np.asarray(vg.Array(np.zeros(50_000)).noise(1.0, seed=31337))
+    b = np.asarray(vg.Array(np.zeros(50_000)).noise(1.0, seed=31338))
 
-    assert runs.shape == (8, 20_000)
-    np.testing.assert_allclose(runs.mean(axis=1), 0.0, atol=0.1)
-
-
-def test_different_runs_are_uncorrelated() -> None:
-    rv = vg.Array(np.zeros(2)).lazy().repeat(50_000)
-    a, b = np.asarray(rv.noise(1.0, seed=31337).compute().as_list())
-
-    # Cross-run correlation is the failure mode that reads downstream as
+    # Correlation between traces is the failure mode that reads downstream as
     # leakage, so it is worth asserting on directly.
     assert abs(np.corrcoef(a, b)[0, 1]) < 0.02
 
 
 # --------------------------------------------------------------------------- #
-# 8. Bits input
+# 7. Bits input
 # --------------------------------------------------------------------------- #
 
 
 def test_bit_vector_input_is_rejected() -> None:
-    # `Array::slice` is `todo!()` for `Bits`, so a `Bits` run-vector panics
-    # rather than errors inside any `Map`. `output_type` converts that into a
-    # diagnosable error -- revisit once `Array::slice` handles `Bits`.
+    # Bit vectors have no numeric value to add noise to; quantize them first.
     with pytest.raises(ValueError):
-        vg.LazyArray.random_bits(8, 8, seed=1).noise(1.0)
+        vg.Array.random_bits(8, 8, seed=1).noise(1.0)
 
 
 def test_wide_bit_vector_input_is_rejected_too() -> None:
     with pytest.raises(ValueError):
-        vg.LazyArray.random_bits(8, 128, seed=1).noise(1.0)
+        vg.Array.random_bits(8, 128, seed=1).noise(1.0)
 
 
 def test_quantizing_first_is_the_way_in_from_bits() -> None:
-    bits = vg.LazyArray.random_bits(32, 8, seed=1)
-    out = np.asarray(bits.quantize(output_dtype="u8").noise(10.0, seed=1).compute())
+    bits = vg.Array.random_bits(32, 8, seed=1)
+    out = np.asarray(bits.quantize(output_dtype="u8").noise(10.0, seed=1))
 
     assert out.dtype == np.dtype(np.uint8)
     assert len(out) == 32
@@ -488,23 +398,15 @@ def test_quantizing_first_is_the_way_in_from_bits() -> None:
 
 def test_noisy_output_feeds_the_aggregators() -> None:
     # noise -> quantize -> statistic is the SNR-sweep chain this node exists for.
-    a = vg.Array(np.zeros(64)).noise(1.0, seed=1).lazy().quantize(output_dtype="u16")
-    b = vg.Array(np.zeros(64)).noise(1.0, seed=2).lazy().quantize(output_dtype="u16")
+    a = vg.Array(np.zeros(64)).noise(1.0, seed=1).quantize(output_dtype="u16")
+    b = vg.Array(np.zeros(64)).noise(1.0, seed=2).quantize(output_dtype="u16")
 
-    assert isinstance(vg.welch_t_test(a, b).compute().extract(float), float)
-    assert isinstance(vg.pearson_corr(a, b).compute().extract(float), float)
+    assert isinstance(vg.welch_t_test(a, b).extract(float), float)
+    assert isinstance(vg.pearson_corr(a, b).extract(float), float)
 
 
 def test_noise_is_not_a_terminal_dtype() -> None:
     # Unlike `quantize`, the output dtype is the input dtype, so the nodes that
     # refuse a narrowed width are still reachable afterwards.
     src = np.full(8, 3, dtype=np.uint64)
-    assert vg.Array(src).lazy().noise(1.0, seed=1).expand() is not None
-
-
-def test_the_eager_and_lazy_array_surfaces_agree() -> None:
-    src = np.full(16, 500, dtype=np.uint32)
-
-    eager = np.asarray(vg.Array(src).noise(20.0, mean=1.0, seed=9))
-    lazy = np.asarray(vg.Array(src).lazy().noise(20.0, mean=1.0, seed=9).compute())
-    np.testing.assert_array_equal(eager, lazy)
+    assert vg.Array(src).noise(1.0, seed=1).expand() is not None

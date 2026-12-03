@@ -1,13 +1,12 @@
-use pyo3::exceptions::PyValueError;
-use pyo3::types::{PyDict, PyDictMethods, PyTuple};
-use pyo3::{Bound, PyResult, Python};
-
-use crate::array::{Array, UIntArray};
-use crate::run_vector::{RunOffsets, RunVector};
+//! Zero-copy exchange of arrays with numpy, through the buffer protocol and
+//! `__array_interface__`.
 
 use pyo3::buffer::{Element, PyBuffer};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
 
+use crate::array::{Array, UIntArray};
 use crate::buffer::{Buffer, SharedStorage};
 
 fn import_contiguous<T: Element + Copy + Send + 'static>(
@@ -31,6 +30,7 @@ fn import_contiguous<T: Element + Copy + Send + 'static>(
         return Err(PyValueError::new_err("buffer is not aligned for T"));
     }
 
+    // SAFETY: the buffer stays valid for as long as `buf`, which the storage owns.
     let storage = unsafe { SharedStorage::from_foreign(ptr, len, Box::new(buf)) };
     Ok(Buffer::from_storage(storage))
 }
@@ -41,59 +41,16 @@ pub fn to_array_interface<'py>(py: Python<'py>, arr: &Array) -> PyResult<Bound<'
     d.set_item("shape", PyTuple::new(py, [arr.len()])?)?;
     d.set_item(
         "typestr",
-        arr.ty()
-            .data
-            .type_str()
-            .ok_or_else(|| PyValueError::new_err("cannot export to numpy"))?,
+        arr.data_type().type_str().ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "an array of {} cannot be exported to numpy",
+                arr.data_type()
+            ))
+        })?,
     )?;
     d.set_item(
         "data",
         PyTuple::new(py, [arr.as_byte_ptr() as usize, 0_usize])?,
-    )?;
-    d.set_item("strides", py.None())?;
-    Ok(d)
-}
-
-/// Export a run vector as a 2-D `__array_interface__` of shape `(runs, width)`.
-pub fn run_vector_to_array_interface<'py>(
-    py: Python<'py>,
-    rv: &RunVector,
-) -> PyResult<Bound<'py, PyDict>> {
-    let (runs, width) = match &rv.offsets {
-        RunOffsets::Scalar(runs) => (*runs, 1_usize),
-        RunOffsets::Constant(width, runs) => (*runs, *width as usize),
-        RunOffsets::Offsets(..) => {
-            return Err(PyValueError::new_err(
-                "a variable-width RunVector has no rectangular numpy shape; use as_list()",
-            ));
-        }
-    };
-
-    // The rows are only back-to-back in `data` -- and so only C-contiguous --
-    // if the declared extent really is covered by the buffer.
-    let extent = runs
-        .checked_mul(width)
-        .ok_or_else(|| PyValueError::new_err("RunVector shape overflows"))?;
-    if extent > rv.data.len() {
-        return Err(PyValueError::new_err(format!(
-            "RunVector declares {runs}x{width} elements but holds {}",
-            rv.data.len()
-        )));
-    }
-
-    let d = PyDict::new(py);
-    d.set_item("version", 3)?;
-    d.set_item("shape", PyTuple::new(py, [runs, width])?)?;
-    d.set_item(
-        "typestr",
-        rv.data
-            .data_type()
-            .type_str()
-            .ok_or_else(|| PyValueError::new_err("cannot export to numpy"))?,
-    )?;
-    d.set_item(
-        "data",
-        PyTuple::new(py, [rv.data.as_byte_ptr() as usize, 0_usize])?,
     )?;
     d.set_item("strides", py.None())?;
     Ok(d)
@@ -109,7 +66,7 @@ pub fn from_array_interface<'py>(py: Python<'py>, obj: Bound<'_, PyAny>) -> PyRe
         .ok_or_else(|| PyValueError::new_err("missing typestr"))?
         .extract::<String>()?;
 
-    match &typestr[1..] {
+    match typestr.get(1..).unwrap_or_default() {
         "f8" => Ok(Array::Floats(import_contiguous::<f64>(obj)?)),
         "i8" => Ok(Array::Ints(import_contiguous::<i64>(obj)?)),
         "u1" => Ok(Array::UInts(UIntArray::U8(import_contiguous::<u8>(obj)?))),

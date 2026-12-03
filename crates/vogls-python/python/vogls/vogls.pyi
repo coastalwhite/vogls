@@ -1,7 +1,7 @@
 """Type stubs for the native `vogls.vogls` extension module."""
 
 from os import PathLike
-from typing import Any, ClassVar, Literal, Self, Sequence, final
+from typing import Any, Callable, ClassVar, Literal, Self, Sequence, final, overload
 
 from vogls import HammingDistance
 
@@ -191,5 +191,69 @@ class Bits:
     def __eq__(self, other: object) -> bool: ...
     def __repr__(self) -> str: ...
 
-# The rest of the native module is not typed yet.
-def __getattr__(name: str) -> Any: ...
+@final
+class Array:
+    """
+    A contiguous array of numbers or bit vectors, all of one dtype. It shares
+    memory with numpy both ways.
+    """
+
+    def __init__(self, v: Array | Any | Sequence[float]) -> None:
+        """From an `Array`, anything with an `__array_interface__`, or a list of floats."""
+
+    @staticmethod
+    def random_bits(length: int, width: int, seed: int | None = None) -> Array:
+        """`length` random `width`-bit vectors."""
+
+    @property
+    def __array_interface__(self) -> dict[str, Any]: ...
+    def __len__(self) -> int: ...
+    def get(self, at: int) -> Value:
+        """The element at index `at`."""
+
+    def as_list(self) -> list[Any]:
+        """The elements as a list of numbers, or of `Bits` for bit vectors."""
+
+    def expand(self) -> Array:
+        """`x[i] + x[j]` for every pair `i < j`."""
+
+    def entropy(self) -> Value:
+        """The entropy, in bits, of the values of an unsigned array."""
+
+    def quantize(
+        self,
+        *,
+        output_dtype: Literal["u8", "u16", "u32", "u64"] = "u16",
+        lowerbound: int | float | None = None,
+        upperbound: int | float | None = None,
+    ) -> Array:
+        """Linearly map the values onto the unsigned `output_dtype`."""
+
+    def noise(
+        self, stddev: float, *, mean: float = 0.0, seed: int | None = None
+    ) -> Array:
+        """Add Gaussian noise to integer or floating point data."""
+
+    def map(self, f: Callable[[Array], Any]) -> Array:
+        """`f(self)`, converted to an `Array`."""
+
+@final
+class Value:
+    """A single number or bit vector, such as an element of an `Array`."""
+
+    def __init__(self, v: int | float) -> None: ...
+    @overload
+    def extract(self, type: type[float]) -> float: ...
+    @overload
+    def extract(self, type: type[int]) -> int: ...
+    def repeat(self, n: int) -> Array:
+        """An array of `n` copies of this value."""
+
+def welch_t_test(lhs: Array, rhs: Array, order: int = 1) -> Value:
+    """Welch's t-test between two unsigned arrays, for the moment `order`."""
+
+def mutual_information(lhs: Array, rhs: Array) -> Value:
+    """The mutual information, in bits, between two unsigned arrays."""
+
+def pearson_corr(lhs: Array, rhs: Array) -> Value:
+    """The Pearson correlation coefficient between two unsigned arrays."""

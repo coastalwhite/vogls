@@ -46,7 +46,6 @@ enum BackingStorage {
     },
     ForeignOwner(Box<dyn Any + Send + 'static>),
     External,
-    Leaked,
 }
 
 unsafe impl<T: Sync + Send> Send for SharedStorage<T> {}
@@ -100,7 +99,7 @@ impl<T> Drop for SharedStorageInner<T> {
                     (vtable.drop_buffer)(self.ptr.cast(), original_capacity);
                 }
             },
-            BackingStorage::External | BackingStorage::Leaked => {}
+            BackingStorage::External => {}
         }
     }
 }
@@ -125,28 +124,6 @@ impl<T> SharedStorageInner<T> {
 }
 
 impl<T> SharedStorage<T> {
-    /// Creates an empty SharedStorage.
-    pub const fn empty() -> Self {
-        assert!(align_of::<T>() <= 1 << 30);
-        static INNER: SharedStorageInner<()> = SharedStorageInner {
-            ref_count: AtomicU64::new(1),
-            ptr: core::ptr::without_provenance_mut(1 << 30), // Very overaligned for any T.
-            length_in_bytes: 0,
-            backing: BackingStorage::Leaked,
-            phantom: PhantomData,
-        };
-
-        Self {
-            inner: NonNull::new(&raw const INNER as *mut SharedStorageInner<T>).unwrap(),
-            phantom: PhantomData,
-        }
-    }
-
-    pub fn from_static(slice: &'static [T]) -> Self {
-        // SAFETY: the slice has a static lifetime.
-        unsafe { Self::from_slice_unchecked(slice) }
-    }
-
     pub fn from_vec(v: Vec<T>) -> Self {
         Self {
             inner: NonNull::new(Box::into_raw(Box::new(SharedStorageInner::from_vec(v)))).unwrap(),
@@ -176,26 +153,6 @@ impl<T> SharedStorage<T> {
         }
     }
 
-    /// # Safety
-    ///
-    /// Slice's lifetime should be valid for the time it used.
-    pub unsafe fn from_slice_unchecked(slice: &[T]) -> Self {
-        #[expect(clippy::manual_slice_size_calculation)]
-        let length_in_bytes = slice.len() * size_of::<T>();
-        let ptr = slice.as_ptr().cast_mut();
-        let inner = SharedStorageInner {
-            ref_count: AtomicU64::new(1),
-            ptr,
-            length_in_bytes,
-            backing: BackingStorage::External,
-            phantom: PhantomData,
-        };
-        Self {
-            inner: NonNull::new(Box::into_raw(Box::new(inner))).unwrap(),
-            phantom: PhantomData,
-        }
-    }
-
     #[inline(always)]
     const fn inner(&self) -> &SharedStorageInner<T> {
         unsafe { &*self.inner.as_ptr() }
@@ -211,11 +168,6 @@ impl<T> SharedStorage<T> {
         self.inner().length_in_bytes / size_of::<T>()
     }
 
-    #[inline(always)]
-    pub const fn is_empty(&self) -> bool {
-        self.inner().length_in_bytes == 0
-    }
-
     /// # Safety
     /// May only be called once.
     #[cold]
@@ -227,10 +179,6 @@ impl<T> SharedStorage<T> {
 impl<T> Drop for SharedStorage<T> {
     fn drop(&mut self) {
         let inner = self.inner();
-        if matches!(inner.backing, BackingStorage::Leaked) {
-            return;
-        }
-
         // Ordering semantics copied from Arc<T>.
         if inner.ref_count.fetch_sub(1, Ordering::Release) == 1 {
             std::sync::atomic::fence(Ordering::Acquire);
@@ -243,11 +191,8 @@ impl<T> Drop for SharedStorage<T> {
 
 impl<T> Clone for SharedStorage<T> {
     fn clone(&self) -> Self {
-        let inner = self.inner();
-        if !matches!(inner.backing, BackingStorage::Leaked) {
-            // Ordering semantics copied from Arc<T>.
-            inner.ref_count.fetch_add(1, Ordering::Relaxed);
-        }
+        // Ordering semantics copied from Arc<T>.
+        self.inner().ref_count.fetch_add(1, Ordering::Relaxed);
         Self {
             inner: self.inner,
             phantom: PhantomData,
@@ -289,10 +234,6 @@ impl<T> Buffer<T> {
         }
     }
 
-    pub fn from_static(data: &'static [T]) -> Self {
-        Self::from_storage(SharedStorage::from_static(data))
-    }
-
     pub fn from_vec(data: Vec<T>) -> Self {
         Self::from_storage(SharedStorage::from_vec(data))
     }
@@ -309,11 +250,6 @@ impl<T> Buffer<T> {
     #[inline]
     pub fn len(&self) -> usize {
         self.length
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.length == 0
     }
 
     #[inline(always)]

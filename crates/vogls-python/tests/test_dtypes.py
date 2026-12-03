@@ -74,17 +74,17 @@ def test_aggregators_accept_every_width(dtype) -> None:
     a = np.asarray([1, 2, 3, 4, 5, 6, 7, 8], dtype=dtype)
     b = np.asarray([2, 2, 3, 5, 4, 9, 4, 6], dtype=dtype)
 
-    narrow = (vg.Array(a).lazy(), vg.Array(b).lazy())
+    narrow = (vg.Array(a), vg.Array(b))
     wide = (
-        vg.Array(a.astype(np.uint64)).lazy(),
-        vg.Array(b.astype(np.uint64)).lazy(),
+        vg.Array(a.astype(np.uint64)),
+        vg.Array(b.astype(np.uint64)),
     )
 
     # These four widen to `f64`/`u64` internally, so a narrow input must give a
     # bit-identical result: this stage changes no numbers.
     for agg in (vg.welch_t_test, vg.pearson_corr, vg.mutual_information):
-        assert agg(*narrow).compute().extract(float) == (
-            agg(*wide).compute().extract(float)
+        assert agg(*narrow).extract(float) == (
+            agg(*wide).extract(float)
         )
 
     assert vg.Array(a).entropy().extract(float) == (
@@ -100,36 +100,26 @@ def test_two_input_aggregators_accept_mixed_widths(ldtype, rdtype) -> None:
     a = np.asarray([1, 2, 3, 4, 5, 6, 7, 8])
     b = np.asarray([2, 2, 3, 5, 4, 9, 4, 6])
 
-    mixed = (vg.Array(a.astype(ldtype)).lazy(), vg.Array(b.astype(rdtype)).lazy())
+    mixed = (vg.Array(a.astype(ldtype)), vg.Array(b.astype(rdtype)))
     wide = (
-        vg.Array(a.astype(np.uint64)).lazy(),
-        vg.Array(b.astype(np.uint64)).lazy(),
+        vg.Array(a.astype(np.uint64)),
+        vg.Array(b.astype(np.uint64)),
     )
 
     for agg in (vg.welch_t_test, vg.pearson_corr, vg.mutual_information):
-        assert agg(*mixed).compute().extract(float) == (
-            agg(*wide).compute().extract(float)
+        assert agg(*mixed).extract(float) == (
+            agg(*wide).extract(float)
         )
 
 
 @pytest.mark.parametrize("dtype", NARROW_DTYPES)
 def test_expand_rejects_narrow_widths(dtype) -> None:
-    # `out.push(x + y)` accumulates, so the width is rejected at graph-build time
-    # rather than wrapping in a release build.
+    # `out.push(x + y)` accumulates, so the width is rejected rather than wrapping in a
+    # release build.
     with pytest.raises(ValueError):
-        vg.Array(_sample(dtype)).lazy().expand()
+        vg.Array(_sample(dtype)).expand()
 
 
 def test_expand_accepts_u64() -> None:
     out = np.asarray(vg.Array(np.asarray([1, 2, 3], dtype=np.uint64)).expand())
     np.testing.assert_array_equal(np.sort(out), np.asarray([3, 4, 5]))
-
-
-@pytest.mark.parametrize("dtype", NARROW_DTYPES)
-def test_window_sum_rejects_narrow_widths(dtype) -> None:
-    # `sum += on[i]` accumulates; same reasoning as `expand`.
-    on = vg.Array(_sample(dtype)).lazy().repeat(1)
-    by = vg.Array(np.arange(6, dtype=np.uint64)).lazy().repeat(1)
-
-    with pytest.raises(ValueError):
-        on.window_sum(by=by, width=2, start=0, end=6)

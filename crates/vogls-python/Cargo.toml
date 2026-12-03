@@ -10,11 +10,9 @@ doc = false
 
 [dependencies]
 pyo3.workspace = true
-vogls = { workspace = true, features = ["random", "unstable"] }
+vogls = { workspace = true, features = ["random", "unstable", "stdworld"] }
 vogls-trace.workspace = true
-vogls-plan = { workspace = true, features = ["python"] }
-rand.workspace = true
-hashbrown.workspace = true
+rand = { workspace = true, features = ["chacha"] }
 
 [features]
 default = ["native"]
