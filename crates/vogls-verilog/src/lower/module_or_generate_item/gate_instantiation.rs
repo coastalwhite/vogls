@@ -584,14 +584,8 @@ fn lower_pass_switch_instance<'a>(
         sites
             .into_iter()
             .map(|site| match site.content {
-                SourceSiteContent::Signal {
-                    signal,
-                    slice,
-                    kind,
-                } => {
-                    mctx.driver_resolution.declare_net(&mctx.gl, signal, kind);
-                    Ok((signal, slice))
-                }
+                // The nets are declared in the drive graph from the start.
+                SourceSiteContent::Signal { signal, slice, .. } => Ok((signal, slice)),
                 SourceSiteContent::Constant(_)
                 | SourceSiteContent::OutOfBounds { .. }
                 | SourceSiteContent::Expr { .. } => {

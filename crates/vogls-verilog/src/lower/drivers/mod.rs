@@ -53,7 +53,7 @@ use crate::ast::expr::Expr;
 use crate::ast::module::{GateInstantiation, TimeScale};
 use crate::ast::statement::{Delay2, Delay3};
 use crate::ast::udp::{UdpDeclaration, UdpInstance};
-use crate::elaborate::{NetResolution, SignalKind, VSymbol};
+use crate::elaborate::{ExtHandleOptions, NetResolution, SignalKind, VSymbol, VSymbolTable};
 use crate::lower::delay_pointer::DelayPtr;
 use crate::lower::expression::{coerce_to, get_used_signals, lower_expr};
 use crate::lower::fuse::{DestinationSite, DestinationSiteContent};
@@ -739,10 +739,79 @@ impl<'a> DriverResolution<'a> {
         self.pending_probes.push((node, probes));
     }
 
-    /// Declares the net `signal` of `kind`, before it is connected bidirectionally, so that its
-    /// resolution is known even if it is never driven.
-    pub fn declare_net(&mut self, gl: &GlobalContext, signal: SignalKey, kind: SignalKind) {
-        self.signal_node(gl, signal, kind);
+    /// Declares the net `signal` of `kind`, so that its resolution is known even if it is never
+    /// driven, with how it is accessed through signal handles as `ext`.
+    fn declare_net(
+        &mut self,
+        gl: &GlobalContext,
+        signal: SignalKey,
+        kind: SignalKind,
+        ext: ExtHandleOptions,
+    ) {
+        let node = self.signal_node(gl, signal, kind);
+        *self.nodes[node].flags_mut().unwrap() |= NodeFlags::from_ext(ext);
+    }
+
+    /// Declares every net of `table`, with how it is accessed through signal handles. This happens
+    /// before anything is connected, so every net that is connected already has its node.
+    ///
+    /// Variables are not declared: they only get a node when they are connected, and their handles
+    /// are not in the drive graph, see [`Self::write_variable_ext_flags`].
+    pub fn declare_nets(&mut self, table: &VSymbolTable, gl: &GlobalContext) {
+        for sid in table.symbol_id_iter() {
+            if let VSymbol::Signal(signal) = &table[sid].content
+                && let SignalKind::Net(_) = signal.kind
+            {
+                let probe = signal.terminals.probe_signal();
+                self.declare_net(gl, probe, signal.kind, signal.ext);
+            }
+        }
+    }
+
+    /// Sets the `EXT_DRIVE` and `EXT_PROBE` flags on the signals that the signal handles resolve
+    /// to, once the drive graph is aliased: an external probe goes to where the probe fuse map
+    /// redirects the signal, an external write to where the write fuse map redirects it.
+    ///
+    /// Before, no signal has these flags: the signal handles only flag the nodes of the nets,
+    /// which keep their flags with them as the graph is transformed. The variables are flagged by
+    /// [`Self::write_variable_ext_flags`].
+    fn write_ext_flags(&self, gl: &mut GlobalContext) {
+        for node in self.nodes.values() {
+            if let DriveNode::Net { key, flags, .. } = node {
+                self.flag_ext(gl, *key, *flags);
+            }
+        }
+    }
+
+    /// Sets the `EXT_DRIVE` and `EXT_PROBE` flags of the variables of `table` from their signal
+    /// handles. A variable is never aliased or inverted, as it is always assumed to be written
+    /// through a signal handle, so its own signal is flagged.
+    fn write_variable_ext_flags(&self, table: &VSymbolTable, gl: &mut GlobalContext) {
+        for sid in table.symbol_id_iter() {
+            if let VSymbol::Signal(signal) = &table[sid].content
+                && signal.kind == SignalKind::Variable
+                && !signal.ext.is_empty()
+            {
+                let probe = signal.terminals.probe_signal();
+                self.flag_ext(gl, probe, NodeFlags::from_ext(signal.ext));
+            }
+        }
+    }
+
+    /// Flags where the external accesses `flags` of `signal` resolve to.
+    fn flag_ext(&self, gl: &mut GlobalContext, signal: SignalKey, flags: NodeFlags) {
+        if flags.contains(NodeFlags::DRIVE_EXT) {
+            let to = self.write_fuse.get(&signal).map_or(signal, |&(to, _)| to);
+            gl.signals[to].flags |= SignalFlags::EXT_DRIVE;
+        }
+        if flags.contains(NodeFlags::PROBE_EXT) {
+            match self.probe_fuse.get(&signal) {
+                None => gl.signals[signal].flags |= SignalFlags::EXT_PROBE,
+                Some(FuseTarget::Signal(to, _)) => gl.signals[*to].flags |= SignalFlags::EXT_PROBE,
+                // The signal handle resolves to the constant itself.
+                Some(FuseTarget::Constant(_)) => {}
+            }
+        }
     }
 
     /// How the drivers of the drivee of `node` are resolved. The input of a specify delay
@@ -819,21 +888,9 @@ impl<'a> DriverResolution<'a> {
     /// B --+                         0 -------------+->|     |
     ///                                                 +-----+
     /// ```
-    fn lower_net_types(&mut self, ctx: &LowerContext<'a, '_>, gl: &mut GlobalContext) {
-        // A net without drivers has no node yet, but still gets the value of its pull or supply.
-        for sid in ctx.table.symbol_id_iter() {
-            if let VSymbol::Signal(symbol) = &ctx.table[sid].content
-                && let SignalKind::Net(
-                    NetResolution::Tri0
-                    | NetResolution::Tri1
-                    | NetResolution::Supply0
-                    | NetResolution::Supply1,
-                ) = symbol.kind
-            {
-                self.signal_node(gl, symbol.terminals.probe_signal(), symbol.kind);
-            }
-        }
-
+    fn lower_net_types(&mut self, gl: &mut GlobalContext) {
+        // Every net has a node, see `declare_nets`, so also a net without drivers gets the value of
+        // its pull or supply.
         let mut ins = Vec::new();
         for node in self.nodes.table_key_iter().collect::<Vec<_>>() {
             let DriveNode::Net {
@@ -1677,8 +1734,7 @@ impl<'a> DriverResolution<'a> {
         for (signal, mask) in members {
             // Every member is declared before it is connected.
             let net = self.signal_lut[&signal];
-            let is_ext = self.nodes[net].flags().contains(NodeFlags::DRIVE_EXT)
-                || gl.signals[signal].flags.contains(SignalFlags::EXT_DRIVE);
+            let is_ext = self.nodes[net].flags().contains(NodeFlags::DRIVE_EXT);
             if !is_ext && self.nodes[net].fst_in().is_none() {
                 continue;
             }
@@ -1695,8 +1751,6 @@ impl<'a> DriverResolution<'a> {
             let driven = if is_ext {
                 // The drive proxy is written instead of the member, so it keeps a value of its own
                 // and every bit may be driven.
-                gl.signals[signal].flags.set(SignalFlags::EXT_DRIVE, false);
-                gl.signals[proxy].flags.set(SignalFlags::EXT_DRIVE, true);
                 self.nodes[net]
                     .flags_mut()
                     .unwrap()
@@ -1864,7 +1918,7 @@ impl<'a> DriverResolution<'a> {
         if self.has_uwires {
             error |= self.check_uwires(&mctx.gl, &mut mctx.diagnostics).is_err();
         }
-        self.lower_net_types(ctx, &mut mctx.gl);
+        self.lower_net_types(&mut mctx.gl);
         // After the nets without drivers that get a pull or supply have a node, so that their
         // reads are not lost.
         error |= self.push_reads(ctx, mctx).is_err();
@@ -1880,6 +1934,8 @@ impl<'a> DriverResolution<'a> {
             self.remove_unobserved();
         }
         self.alias(&mctx.gl, options.max_rounds, options.optimize);
+        self.write_ext_flags(&mut mctx.gl);
+        self.write_variable_ext_flags(&ctx.table, &mut mctx.gl);
         self.write_initial_values(ctx, &mut mctx.gl);
         if let Some(w) = options.optimized_dot {
             self.write_dot(&mctx.gl, w).unwrap();

@@ -301,6 +301,10 @@ struct World {
     signals: Vec<SignalKey>,
     /// Signals that are written outside of the drive graph.
     writes: Vec<SignalKey>,
+    /// Nets that are written through a signal handle.
+    handle_drives: Vec<SignalKey>,
+    /// Nets that are probed through a signal handle.
+    handle_probes: Vec<SignalKey>,
     /// Signals whose last update time is observed. A delay observes that of its input.
     lupdt: Vec<SignalKey>,
     watches: Vec<WatchCondition>,
@@ -336,33 +340,34 @@ fn build<'a>(spec: &GraphSpec, ast: &Ast<'a>) -> (DriverResolution<'a>, GlobalCo
         let (key, signal) = match n.kind {
             KindSpec::Net | KindSpec::Variable => {
                 let is_variable = matches!(n.kind, KindSpec::Variable);
-                // Every variable is written outside of the drive graph, by its processes or a
-                // `$readmem`. Those writes are redirected with the variable when it is inverted, so
-                // only a net that is written externally is flagged.
+                // Every variable is written outside of the drive graph, by its processes, a
+                // `$readmem` or a signal handle, which the drive graph assumes without a flag. A
+                // net is flagged when it is written through a signal handle.
                 let mut signal_flags = SignalFlags::EMPTY;
                 signal_flags.set(SignalFlags::POKE_T0, is_variable && n.poke_t0);
-                signal_flags.set(SignalFlags::EXT_DRIVE, !is_variable && n.drive_ext);
-                signal_flags.set(SignalFlags::EXT_PROBE, !is_variable && n.probe_ext);
                 let signal = new_signal(format!("s{i}"), signal_flags);
-                let kind = if is_variable {
-                    SignalKind::Variable
+                let key = if is_variable {
+                    dr.signal_node(&gl, signal, SignalKind::Variable)
                 } else {
-                    SignalKind::Net(crate::elaborate::NetResolution::Wire)
+                    // A net is declared with how it is accessed through signal handles.
+                    let mut ext = ExtHandleOptions::EMPTY;
+                    if n.drive_ext {
+                        ext |= ExtHandleOptions::DRIVE;
+                        world.handle_drives.push(signal);
+                    }
+                    if n.probe_ext {
+                        ext |= ExtHandleOptions::PROBE;
+                        world.handle_probes.push(signal);
+                    }
+                    let kind = SignalKind::Net(crate::elaborate::NetResolution::Wire);
+                    dr.declare_net(&gl, signal, kind, ext);
+                    dr.signal_lut[&signal]
                 };
-                let key = dr.signal_node(&gl, signal, kind);
 
-                let mut flags = NodeFlags::EMPTY;
-                if !is_variable && n.drive_ext {
-                    flags |= NodeFlags::DRIVE_EXT;
-                }
-                if !is_variable && n.probe_ext {
-                    flags |= NodeFlags::PROBE_EXT;
-                }
                 if n.lupdt {
-                    flags |= NodeFlags::LUPDT;
+                    *dr.nodes[key].flags_mut().unwrap() |= NodeFlags::LUPDT;
                     world.lupdt.push(signal);
                 }
-                *dr.nodes[key].flags_mut().unwrap() = flags;
 
                 world.signals.push(signal);
                 if is_variable || n.drive_ext {
@@ -1085,6 +1090,35 @@ fn check(
 ///
 /// A net that is only written externally is kept by [`DriverResolution::remove_unobserved`], but
 /// as nothing reads it, nothing observes it either.
+/// Checks that every signal that a signal handle resolves to has the `EXT_DRIVE` or `EXT_PROBE`
+/// flag, see [`DriverResolution::write_ext_flags`].
+fn check_ext_flags(gl: &GlobalContext, world: &World, after: &DriverResolution) -> Vec<String> {
+    let mut errors = Vec::new();
+    let name = |s: SignalKey| gl.signals[s].name.as_str();
+    for &s in &world.handle_drives {
+        let (to, _) = external_write_location(after, s, 0);
+        if !gl.signals[to].flags.contains(SignalFlags::EXT_DRIVE) {
+            errors.push(format!(
+                "external write of {} goes to {}, which is not flagged `EXT_DRIVE`",
+                name(s),
+                name(to)
+            ));
+        }
+    }
+    for &s in &world.handle_probes {
+        if let Ok((to, _)) = probe_location(after, s, 0)
+            && !gl.signals[to].flags.contains(SignalFlags::EXT_PROBE)
+        {
+            errors.push(format!(
+                "external probe of {} goes to {}, which is not flagged `EXT_PROBE`",
+                name(s),
+                name(to)
+            ));
+        }
+    }
+    errors
+}
+
 fn observed_signals(
     world: &World,
     before: &DriverResolution,
@@ -1301,8 +1335,10 @@ proptest! {
             after.remove_unobserved();
         }
         after.alias(&gl, spec.max_rounds, spec.optimize);
+        after.write_ext_flags(&mut gl);
 
-        let errors = check(&gl, &world, &before, &after);
+        let mut errors = check(&gl, &world, &before, &after);
+        errors.extend(check_ext_flags(&gl, &world, &after));
         prop_assert!(
             errors.is_empty(),
             "{}\n\nprobe fuse: {:?}\nwrite fuse: {:?}\n\nbefore:\n{}\nafter:\n{}",

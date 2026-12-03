@@ -16,13 +16,15 @@
 
 use std::cmp;
 use std::io::{self, Write};
-use std::ops::{BitOr, BitOrAssign};
+use std::ops::{BitAnd, BitOr, BitOrAssign};
 
 use vogls_ir::{
-    BasicBlock, BasicBlockTerminator, Bits, GlobalContext, Instruction, IntrinsicOp, SignalFlags,
-    SignalKey, SignalSlice,
+    BasicBlock, BasicBlockTerminator, Bits, GlobalContext, Instruction, IntrinsicOp, SignalKey,
+    SignalSlice,
 };
 use vogls_utils::{Bitset, TableKey, VgHashMap, VgHashSet};
+
+use crate::elaborate::ExtHandleOptions;
 
 use super::{
     DelayKind, DriveEdgeKey, DriveNode, DriveNodeKey, DriverResolution, ExprSource, ReadEdgeKey,
@@ -33,9 +35,9 @@ pub struct NodeFlags(u8);
 
 impl NodeFlags {
     pub(super) const EMPTY: Self = Self(0b0000_0000);
-    /// Bits of the signal are written outside of the drive graph.
+    /// The signal is written from outside of the design.
     pub(super) const DRIVE_EXT: Self = Self(0b0000_0001);
-    /// The signal is probed outside of the design.
+    /// The signal is read from outside of the design.
     pub(super) const PROBE_EXT: Self = Self(0b0000_0010);
     /// The last update time of the signal is observed.
     pub(super) const LUPDT: Self = Self(0b0000_0100);
@@ -55,6 +57,26 @@ impl NodeFlags {
     #[inline(always)]
     pub(super) fn remove(&mut self, flags: NodeFlags) {
         self.0 &= !flags.0;
+    }
+
+    pub(super) fn from_ext(ext: ExtHandleOptions) -> Self {
+        let mut flags = Self::EMPTY;
+        if ext.contains(ExtHandleOptions::DRIVE) {
+            flags |= Self::DRIVE_EXT;
+        }
+        if ext.contains(ExtHandleOptions::PROBE) {
+            flags |= Self::PROBE_EXT;
+        }
+        flags
+    }
+}
+
+impl BitAnd for NodeFlags {
+    type Output = Self;
+
+    #[inline(always)]
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
     }
 }
 
@@ -302,23 +324,8 @@ impl<'a> DriverResolution<'a> {
     // Flags
     // ---------------------------------------------------------------------------------------------
 
-    /// Determines how every net and variable is used outside of the drive graph.
+    /// Determines how every net and variable is used by processes outside of the drive graph.
     pub(super) fn collect_flags(&mut self, gl: &GlobalContext) {
-        for node in self.nodes.values_mut() {
-            let (DriveNode::Net { key, flags, .. } | DriveNode::Variable { key, flags, .. }) = node
-            else {
-                continue;
-            };
-            *flags = NodeFlags::EMPTY;
-            let signal = &gl.signals[*key];
-            if signal.flags.contains(SignalFlags::EXT_DRIVE) {
-                *flags |= NodeFlags::DRIVE_EXT;
-            }
-            if signal.flags.contains(SignalFlags::EXT_PROBE) {
-                *flags |= NodeFlags::PROBE_EXT;
-            }
-        }
-
         for bb in gl.bbs.values() {
             for i in &bb.instrs {
                 use Instruction as I;
@@ -1140,9 +1147,8 @@ impl<'a> DriverResolution<'a> {
         let DriveNode::Net { key: s, .. } = self.nodes[n] else {
             return;
         };
-        // The drivers would observe the external writes of `B`. The `DRIVE_EXT` flag of the node
-        // cannot tell, as it is also set by inverting a variable into a slice of `B`.
-        if gl.signals[s].flags.contains(SignalFlags::EXT_DRIVE) {
+        // The drivers would observe the external writes of `B`.
+        if self.nodes[n].flags().contains(NodeFlags::DRIVE_EXT) {
             return;
         }
 
@@ -1179,9 +1185,10 @@ impl<'a> DriverResolution<'a> {
             }
 
             let driver = self.edges[e].from;
-            let (driver_signal, driver_flags, is_variable) = match self.nodes[driver] {
-                DriveNode::Net { key, flags, .. } => (key, flags, false),
-                DriveNode::Variable { key, flags, .. } => (key, flags, true),
+            let (driver_signal, driver_flags) = match self.nodes[driver] {
+                DriveNode::Net { key, flags, .. } => (key, flags),
+                // A variable may be written through by a procedural code, so it is never inverted.
+                DriveNode::Variable { .. } => continue,
                 DriveNode::Constant { .. } | DriveNode::Expr { .. } | DriveNode::Delay { .. } => {
                     continue;
                 }
@@ -1212,23 +1219,6 @@ impl<'a> DriverResolution<'a> {
                 continue;
             }
 
-            let slice = (drivee_slice != n_full).then_some(drivee_slice);
-            if is_variable {
-                // The variable is probed through a slice of `B` and its initial value becomes that
-                // of the slice. Both have to keep their last update time.
-                let n_flags = self.nodes[n].flags();
-                let poke_t0 = gl.signals[driver_signal]
-                    .flags
-                    .contains(SignalFlags::POKE_T0);
-                if slice.is_some()
-                    && (driver_flags.intersects(NodeFlags::LUPDT | NodeFlags::WATCH)
-                        || (n_flags.contains(NodeFlags::LUPDT)
-                            && poke_t0 != gl.signals[s].mode.is_two_value()))
-                {
-                    continue;
-                }
-            }
-
             *reached_fixed_point = false;
 
             // 1. Claim the slice of `B`.
@@ -1236,24 +1226,6 @@ impl<'a> DriverResolution<'a> {
                 .entry(s)
                 .or_default()
                 .push((driver_signal, drivee_slice));
-
-            if is_variable {
-                // 2. The process of the variable writes B[0] instead, outside of the drive graph.
-                //
-                // A net has no drive map entry: its drivers are drained into `B` below, and the
-                // edge `B[0] -> A` that drives it is lowered to a drive of `A` itself.
-                self.write_fuse.insert(driver_signal, (s, drivee_slice));
-                self.probe_fuse
-                    .insert(driver_signal, FuseTarget::Signal(s, slice));
-                self.remove_edge(e);
-                self.move_reads(driver, n, drivee_slice.lsb());
-                if let Some(flags) = self.nodes[n].flags_mut() {
-                    *flags |= NodeFlags::DRIVE_EXT;
-                }
-                self.inverted_variables
-                    .push((driver_signal, s, drivee_slice));
-                continue;
-            }
 
             // 2. Drain driver fanin into drivee fanin.
             self.collect_in(driver, moved);

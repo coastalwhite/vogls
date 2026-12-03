@@ -31,7 +31,7 @@ use crate::ast::statement::{
     StatementOrNull, WaitStatement,
 };
 use crate::ast::{AstId, AstIdRange, AstItem, Identifier};
-use crate::elaborate::{FunctionSymbol, TaskSymbol};
+use crate::elaborate::{ExtHandleOptions, FunctionSymbol, TaskSymbol};
 use crate::lower::drivers::DriverResolution;
 use crate::lower::{
     Diagnostics, LowerContext, MutLowerContext, VType, VValue, eval_constant_expr, resolve_hident,
@@ -291,6 +291,7 @@ pub fn elaborate<'a>(
                     terminals: net,
                     transform: VectorTransform::default(),
                     port_idx: None,
+                    ext: ExtHandleOptions::EMPTY,
                 };
                 let symbol = VSymbol::Signal(symbol);
 
@@ -801,6 +802,7 @@ fn elaborate_module<'a, 'b>(
                             terminals: st.dummy_net(),
                             transform: VectorTransform::default(),
                             port_idx: Some(port_idx),
+                            ext: ExtHandleOptions::EMPTY,
                         };
                         let symbol = VSymbol::Signal(symbol);
                         let Ok(sid) = try_table_insert(
@@ -841,6 +843,7 @@ fn elaborate_module<'a, 'b>(
                         terminals: st.dummy_net(),
                         transform: VectorTransform::default(),
                         port_idx: Some(port_idx),
+                        ext: ExtHandleOptions::EMPTY,
                     };
                     let symbol = VSymbol::Signal(symbol);
                     let Ok(sid) = try_table_insert(
@@ -1010,6 +1013,7 @@ fn extend_module_or_generate_item_sids<'a, 'b>(
                                 terminals: st.dummy_net(),
                                 transform: VectorTransform::default(),
                                 port_idx: None,
+                                ext: ExtHandleOptions::EMPTY,
                             };
                             let symbol = VSymbol::Signal(symbol);
 
@@ -1057,6 +1061,7 @@ fn extend_module_or_generate_item_sids<'a, 'b>(
                                 terminals: st.dummy_net(),
                                 transform: VectorTransform::default(),
                                 port_idx: None,
+                                ext: ExtHandleOptions::EMPTY,
                             };
                             let symbol = VSymbol::Signal(symbol);
 
@@ -1777,6 +1782,7 @@ fn extend_variable_type_sids<'a, 'b>(
             terminals: st.dummy_net(),
             transform: VectorTransform::default(),
             port_idx: None,
+            ext: ExtHandleOptions::EMPTY,
         };
         let symbol = VSymbol::Signal(symbol);
 
