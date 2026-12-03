@@ -1,6 +1,145 @@
 """Type stubs for the native `vogls.vogls` extension module."""
 
-from typing import Any, ClassVar, final
+from os import PathLike
+from typing import Any, ClassVar, Literal, Self, Sequence, final
+
+from vogls import HammingDistance
+
+_Path = str | PathLike[str]
+_HandleOptions = Literal["r", "w", "rw"]
+
+@final
+class DesignBuilder:
+    """
+    Collects the Verilog sources of a design. `elaborate()` parses and elaborates
+    them into an `ElaboratedDesign`.
+    """
+
+    def __init__(
+        self,
+        sources: _Path | Sequence[_Path] = ...,
+        *,
+        defines: Sequence[str] = ...,
+        include_dirs: Sequence[_Path] = ...,
+    ) -> None: ...
+    def add_source(self, path: _Path) -> Self:
+        """Add the Verilog source file at `path`."""
+
+    def add_source_str(self, source: str) -> Self:
+        """Add Verilog source code that is given as a string."""
+
+    def define(self, name: str) -> Self:
+        """Define the macro `name`, for the sources added after it."""
+
+    def add_include_dir(self, path: _Path) -> Self:
+        """Add `path` to the `` `include`` directories, for the sources added after it."""
+
+    def elaborate(
+        self,
+        *,
+        mode: Literal["two_value", "four_value"] = "two_value",
+        top_level_module: str | None = None,
+    ) -> ElaboratedDesign:
+        """Parse and elaborate the sources. The builder can be elaborated again."""
+
+@final
+class SignalHandle:
+    """A handle to a signal, from `ElaboratedDesign.signals`."""
+
+    @property
+    def path(self) -> list[str]: ...
+    @property
+    def writable(self) -> bool: ...
+
+@final
+class HammingDistanceTrace:
+    """A handle to a Hamming distance trace, from `ElaboratedDesign.trace_hamming_distance`."""
+
+@final
+class ElaboratedSignals:
+    """The signals of an `ElaboratedDesign`, see `ElaboratedDesign.signals`."""
+
+    def resolve(
+        self, name: str | Sequence[str], *, options: _HandleOptions = "r"
+    ) -> SignalHandle:
+        """A handle to read and/or write the signal `name`, dotted or as a list of names."""
+
+@final
+class ElaboratedDesign:
+    """An elaborated design. `lower()` turns it into a `LoweredDesign`."""
+
+    @property
+    def signals(self) -> ElaboratedSignals:
+        """Resolve signals, to read and write them in the compiled `Design`."""
+
+    def annotate_sdf(self, path: _Path, *, scope: str | None = None) -> Self:
+        """Annotate the delays in the SDF file at `path`, for the instance at `scope`."""
+
+    def annotate_specify(self) -> Self:
+        """Annotate the delays of the `specify` blocks in the design, only once."""
+
+    def trace_vcd(self, path: _Path) -> Self:
+        """Dump a VCD trace of the whole design to `path`."""
+
+    def trace_hamming_distance(self) -> HammingDistanceTrace:
+        """Add a stopped trace of the Hamming distance over all signals in the design."""
+
+    def lower(self, *, opt_rounds: int = 2) -> LoweredDesign:
+        """Lower and optimize the design. This consumes the elaborated design."""
+
+@final
+class LoweredDesign:
+    """A lowered design, ready to be compiled."""
+
+    def to_bytecode(self) -> tuple[State, Design]:
+        """Compile to bytecode, giving the initial state and the design."""
+
+    def to_cranelift(self) -> tuple[State, Design]:
+        """Compile to native code, giving the initial state and the design."""
+
+@final
+class State:
+    """The state of a simulation of a `Design`."""
+
+    def fork(self) -> State:
+        """An independent copy of this state, to continue the simulation from."""
+
+    @property
+    def time(self) -> int:
+        """The simulation time, in the precision of the design's timescale."""
+
+@final
+class DesignSignals:
+    """The signals of a `Design`, see `Design.signals`."""
+
+    def width(self, signal: SignalHandle) -> int:
+        """The width of `signal` in bits."""
+
+    def set(self, state: State, signal: SignalHandle, value: Bits | int | str) -> None:
+        """Write a `Bits`, an `int` or a Verilog literal such as `"8'hzz"` into `signal`."""
+
+    def get(self, state: State, signal: SignalHandle) -> Bits:
+        """The current value of `signal`."""
+
+@final
+class Design:
+    """A compiled design. Every method takes the `State` to act on."""
+
+    @property
+    def signals(self) -> DesignSignals:
+        """Read and write the signals resolved on the `ElaboratedDesign`."""
+
+    def run_for(self, state: State, duration: int) -> None:
+        """Run `state` for `duration` past its current time."""
+
+    def run_until(self, state: State, time: int) -> None:
+        """Run `state` until the absolute `time`."""
+
+    def start_trace(self, state: State, trace: HammingDistanceTrace) -> None:
+        """Start recording `trace` in `state` from its current time."""
+
+    def extract_trace(self, state: State, trace: HammingDistanceTrace) -> HammingDistance:
+        """Stop recording `trace` in `state` and take what it recorded."""
 
 @final
 class Bits:
