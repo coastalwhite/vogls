@@ -247,6 +247,9 @@ impl RtSignal {
     pub fn key(&self) -> RtSignalKey {
         self.key
     }
+    pub fn slice(&self) -> Option<SignalSlice> {
+        self.slice
+    }
 }
 
 /// Reports the error that ended the simulation on the standard error of `world`.

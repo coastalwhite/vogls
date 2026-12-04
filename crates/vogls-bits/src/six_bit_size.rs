@@ -92,6 +92,13 @@ impl SixBitSize {
 
         Some(Self::new_masked(size.get() - 1))
     }
+    #[inline(always)]
+    pub fn saturate_from_vector_size(size: VectorSize) -> Self {
+        let saturated_size = size.get().min(64) as u8;
+
+        // SAFETY: 0 < size <= 64
+        unsafe { Self::new_unchecked(saturated_size) }
+    }
 
     #[inline(always)]
     pub fn encode(self) -> u32 {
