@@ -9,8 +9,7 @@ import vogls as vg
 
 # Every signal toggles a distinct number of bits when `a` goes from 0 to all ones, so the total
 # distance tells which signals a query selected. Each `sub` sees `a` through a port, and drives
-# a net and a variable of its own. The nets invert their slice: a plain slice of `a` would share
-# its runtime signal, and count all of `a`.
+# a net and a variable of its own.
 DESIGN_V = """\
 `timescale 1ns/1ps
 module sub #(parameter W = 1) (input [7:0] i);
@@ -104,3 +103,137 @@ def test_malformed_query_is_an_error(design_v: str, query: str) -> None:
     dgn = vg.DesignBuilder(design_v).elaborate()
     with pytest.raises(ValueError):
         dgn.trace_hamming_distance(query=query)
+
+
+def _flip_distances(source: str, query: str | None, values: list[int], mode: str) -> list[int]:
+    """The distance per timestep of `query` as `w` is set to each of `values` in turn."""
+    builder = vg.DesignBuilder()
+    builder.add_source_str(source)
+    dgn = builder.elaborate(mode=mode)
+    w = dgn.signals.resolve("w", options="w")
+    t = dgn.trace_hamming_distance(query=query)
+    state, dgn = dgn.lower().to_bytecode()
+
+    dgn.run_for(state, 1)
+    dgn.start_trace(state, t)
+    for value in values:
+        dgn.signals.set(state, w, value)
+        dgn.run_for(state, 10)
+    return np.asarray(dgn.extract_trace(state, t).dist).tolist()
+
+
+@pytest.mark.parametrize("mode", ["two_value", "four_value"])
+@pytest.mark.parametrize(
+    ("width", "msb", "lsb"),
+    [
+        (8, 5, 3),
+        (128, 63, 60),
+        (128, 64, 64),
+        # These cross a word boundary, at bit 64 or 128.
+        (128, 70, 60),
+        (128, 99, 20),
+        (140, 139, 100),
+    ],
+)
+def test_slice_counts_only_its_bits(mode: str, width: int, msb: int, lsb: int) -> None:
+    # `s` aliases a slice of `w`, so it shares the storage of `w` but counts only its own bits.
+    source = f"""\
+module top;
+    reg [{width - 1}:0] w = 0;
+    wire [{msb - lsb}:0] s = w[{msb}:{lsb}];
+endmodule
+"""
+    ones = (1 << width) - 1
+    size = msb - lsb + 1
+    assert _flip_distances(source, "top.s", [ones, 0, ones], mode) == [0, size, size, size]
+
+
+@pytest.mark.parametrize("mode", ["two_value", "four_value"])
+def test_constant_net(mode: str) -> None:
+    # A net folded into a constant has no storage at runtime and never changes.
+    source = """\
+module top;
+    reg [3:0] w = 0;
+    wire [3:0] c = 4'd3;
+endmodule
+"""
+    assert _flip_distances(source, "top.c", [0xF, 0], mode) == [0, 0, 0]
+    assert _flip_distances(source, None, [0xF, 0], mode) == [0, 4, 4]
+
+
+# One net with five names across three scopes: `stim`, `u_buf.in_i`, `u_buf.out_o`, `w` and
+# `u_sub.d`. `drive_opt` merges them into one runtime signal, which must not change the count.
+ALIASED_V = """\
+module pass (input [7:0] in_i, output [7:0] out_o);
+    assign out_o = in_i;
+endmodule
+
+module sub (input clk, input [7:0] d, output reg [7:0] q);
+    always @(posedge clk) q <= d;
+endmodule
+
+module tb;
+    reg        clk  = 1'b0;
+    reg  [7:0] stim = 8'h00;
+    wire [7:0] w, qq;
+
+    pass u_buf (.in_i(stim), .out_o(w));
+    sub  u_sub (.clk(clk), .d(w), .q(qq));
+
+    always #5 clk = ~clk;
+
+    integer n;
+    initial begin
+        for (n = 0; n < 10; n = n + 1) begin
+            @(negedge clk);
+            stim = stim + 8'h2b;
+        end
+        @(negedge clk);
+        $finish;
+    end
+endmodule
+"""
+
+
+def _aliased_distance(query: str, drive_opt: bool) -> int:
+    builder = vg.DesignBuilder()
+    builder.add_source_str(ALIASED_V)
+    dgn = builder.elaborate(top_level_module="tb")
+    t = dgn.trace_hamming_distance(query=query)
+    state, dgn = dgn.lower(drive_opt=drive_opt).to_bytecode()
+    dgn.start_trace(state, t)
+    dgn.run_until(state, 1_000)
+    return int(np.asarray(dgn.extract_trace(state, t).dist).sum())
+
+
+@pytest.mark.parametrize("drive_opt", [True, False])
+def test_aliased_net_counts_once_per_name(drive_opt: bool) -> None:
+    # 10 increments of `stim` by 8'h2b flip 51 bits, 11 cycles of `clk` flip 22, and `n` counting
+    # to 10 flips 18.
+    stim, clk, n = 51, 22, 18
+    d = {
+        q: _aliased_distance(q, drive_opt)
+        for q in ("tb", "tb.u_buf", "tb.u_sub", "tb.stim", "tb.w", "tb.qq", "tb.clk", "tb.n")
+    }
+    assert d["tb.stim"] == d["tb.w"] == d["tb.qq"] == stim
+    assert (d["tb.clk"], d["tb.n"]) == (clk, n)
+    # `in_i` and `out_o`; `clk`, `d` and `q`.
+    assert d["tb.u_buf"] == 2 * stim
+    assert d["tb.u_sub"] == clk + 2 * stim
+    # A scope is its own signals plus its child scopes.
+    own = d["tb.stim"] + d["tb.w"] + d["tb.qq"] + d["tb.clk"] + d["tb.n"]
+    assert d["tb"] == own + d["tb.u_buf"] + d["tb.u_sub"]
+
+
+@pytest.mark.parametrize(("width", "msb", "lsb"), [(8, 5, 3), (128, 70, 60), (140, 139, 100)])
+def test_slice_counts_only_its_bits_with_x(width: int, msb: int, lsb: int) -> None:
+    # Going to and from x changes the special plane, which a 0/1 value never touches.
+    source = f"""\
+module top;
+    reg [{width - 1}:0] w = 0;
+    wire [{msb - lsb}:0] s = w[{msb}:{lsb}];
+endmodule
+"""
+    x = f"{width}'bx"
+    size = msb - lsb + 1
+    assert _flip_distances(source, "top.s", [x, 0, x], "four_value") == [0, size, size, size]
