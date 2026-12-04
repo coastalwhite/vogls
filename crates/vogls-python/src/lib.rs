@@ -618,7 +618,6 @@ mod vogls {
 
     #[pymethods]
     impl DesignSignals {
-        /// The width of `signal` in bits.
         fn width(&self, signal: &Signal) -> u32 {
             self.design
                 .get()
@@ -627,11 +626,6 @@ mod vogls {
                 .get()
         }
 
-        /// Write `value` into `signal`, where it stays until a driver of the signal updates it.
-        ///
-        /// `value` is a `Bits`, an `int` or a Verilog literal such as `"1'b0"` or `"8'hzz"`. A
-        /// value narrower than the signal is zero-extended. A wider one is an error, unless the
-        /// bits that do not fit are all zero. A negative `int` is taken in two's complement.
         fn set(
             &self,
             mut state: PyRefMut<State>,
