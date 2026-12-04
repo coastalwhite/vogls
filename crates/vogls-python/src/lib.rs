@@ -351,14 +351,16 @@ mod vogls {
             Ok(slf)
         }
 
-        /// Add a trace of the Hamming distance over all signals in the design.
-        ///
-        /// The trace records nothing until `Design.start_trace` starts it, and recording costs
-        /// nothing while it is stopped.
-        pub fn trace_hamming_distance(&mut self) -> PyResult<HammingDistanceTrace> {
+        #[pyo3(signature = (*, query = None))]
+        pub fn trace_hamming_distance(
+            &mut self,
+            query: Option<String>,
+        ) -> PyResult<HammingDistanceTrace> {
             self.design()?;
-            self.plugins
-                .push(Box::new(vogls_trace::HammingDistancePlugin::stopped()));
+            self.plugins.push(Box::new(
+                vogls_trace::HammingDistancePlugin::stopped(query)
+                    .map_err(|_| PyValueError::new_err(format!("invalid query")))?,
+            ));
             Ok(HammingDistanceTrace {
                 plugin: self.plugins.len() - 1,
             })

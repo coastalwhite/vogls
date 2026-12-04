@@ -1,48 +1,66 @@
 use std::sync::Arc;
 
-use vogls::{ElaboratedDesign, FinalizeContext, LogicMode, RtSignalKey, SignalHandle};
+use vogls::{ElaboratedDesign, FinalizeContext, LogicMode, RtSignalKey, SignalHandle, VSymbol};
 use vogls_bits::SixBitSize;
 use vogls_codegen::{Heap, HeapRef};
+use vogls_verilog::elaborate::SignalKind;
 
+use crate::query::Query;
 use crate::shadow_heap::ShadowHeap;
 
-/// Computes the Hamming distance over all the signals in the design, per timestep.
-///
-/// The distance of a timestep is the number of signal bits whose value differs between the end
-/// of the previous timestep and the end of this one. The first timestep is the baseline and has
-/// a distance of 0.
-///
-/// Signals are registered as probes, which only read the design, so tracing them does not get in
-/// the way of optimizing their drivers.
+/// Computes the Hamming distance over the signals in the design, per timestep.
 #[derive(Clone)]
 pub struct HammingDistancePlugin {
     handles: Vec<SignalHandle>,
+    
+    /// Include variable signals during tracing.
+    include_vars: bool,
+    /// Include net signals during tracing.
+    include_nets: bool,
+
+    /// A query for which part of design should be included.
+    query: Option<Query>,
+
     /// Whether the trace records from the start of the simulation, or waits for
     /// [`RtHammingDistance::start`].
     running: bool,
 }
 
-impl Default for HammingDistancePlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl HammingDistancePlugin {
-    /// A trace that records from the start of the simulation.
-    pub fn new() -> Self {
-        Self {
+    fn new_inner(query: Option<impl AsRef<str>>, running: bool) -> Result<Self, ()> {
+        let (query, include_vars, include_nets) = match query {
+            None => (None, true, true),
+            Some(query) => {
+                let query = query.as_ref();
+                let (query, include_vars, include_nets) =
+                    if let Some(query) = query.strip_prefix("var:") {
+                        (query, true, false)
+                    } else if let Some(query) = query.strip_prefix("net:") {
+                        (query, false, true)
+                    } else {
+                        (query, true, true)
+                    };
+                let query = Query::new(query)?;
+                (Some(query), include_vars, include_nets)
+            }
+        };
+        Ok(Self {
             handles: Vec::new(),
-            running: true,
-        }
+            include_vars,
+            include_nets,
+            query,
+            running,
+        })
+    }
+
+    /// A trace that records from the start of the simulation.
+    pub fn new(query: Option<impl AsRef<str>>) -> Result<Self, ()> {
+        Self::new_inner(query, true)
     }
 
     /// A trace that records nothing until [`RtHammingDistance::start`].
-    pub fn stopped() -> Self {
-        Self {
-            handles: Vec::new(),
-            running: false,
-        }
+    pub fn stopped(query: Option<impl AsRef<str>>) -> Result<Self, ()> {
+        Self::new_inner(query, false)
     }
 }
 
@@ -52,7 +70,39 @@ impl vogls::VoglsPlugin for HammingDistancePlugin {
     }
 
     fn register_handles(&mut self, design: &mut ElaboratedDesign<'_>) {
-        let symbols = design.table().symbol_id_iter().collect::<Vec<_>>();
+        let symbols = match &self.query {
+            None => design.table().symbol_id_iter().collect::<Vec<_>>(),
+            Some(query) => {
+                let mut symbols = Vec::new();
+                let mut stack = Vec::new();
+                let table = design.table();
+                let ident_table = design.ident_table();
+                query.foreach_symbol(table, ident_table, |sid| {
+                    stack.push(sid);
+                    while let Some(sid) = stack.pop() {
+                        if let VSymbol::Signal(s) = &table[sid].content {
+                            match s.kind {
+                                SignalKind::Net(_) => {
+                                    if self.include_nets {
+                                        symbols.push(sid);
+                                    }
+                                }
+                                SignalKind::Variable => {
+                                    if self.include_vars {
+                                        symbols.push(sid);
+                                    }
+                                }
+                            }
+
+                            continue;
+                        }
+
+                        stack.extend(table[sid].children().iter().copied());
+                    }
+                });
+                symbols
+            }
+        };
         self.handles.extend(
             symbols
                 .into_iter()
@@ -230,4 +280,3 @@ impl vogls::runtime::plugins::RuntimePlugin for RtHammingDistance {
         self.record(state.time, &state.heap, txs);
     }
 }
-

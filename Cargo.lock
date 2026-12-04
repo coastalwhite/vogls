@@ -1321,6 +1321,7 @@ dependencies = [
  "vogls-ir",
  "vogls-runtime",
  "vogls-utils",
+ "vogls-verilog",
 ]
 
 [[package]]
