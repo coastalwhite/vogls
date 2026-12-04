@@ -9,8 +9,8 @@ use vogls_runtime::RtSignalKey;
 use vogls_utils::{NonMaxUsize, VgHashMap};
 
 mod hamming_distance;
-mod shadow_heap;
 mod query;
+mod shadow_heap;
 
 pub use hamming_distance::{HammingDistancePlugin, RtHammingDistance};
 

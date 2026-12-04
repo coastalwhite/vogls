@@ -149,7 +149,12 @@ impl vogls::VoglsPlugin for HammingDistancePlugin {
         // Group the sites by runtime signal, and merge the sites of aliases that cover the same
         // bits into one site that counts once per alias.
         keyed_sites.sort_unstable_by_key(|(key, site)| {
-            (*key, site.val, site.spc.map(NonMaxU64::get), site.bit_length)
+            (
+                *key,
+                site.val,
+                site.spc.map(NonMaxU64::get),
+                site.bit_length,
+            )
         });
         let mut sites = Vec::<Site>::with_capacity(keyed_sites.len());
         let mut site_start = vec![0u64; ctx.signal_to_heap.len() + 1];

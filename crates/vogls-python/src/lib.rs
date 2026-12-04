@@ -359,7 +359,7 @@ mod vogls {
             self.design()?;
             self.plugins.push(Box::new(
                 vogls_trace::HammingDistancePlugin::stopped(query)
-                    .map_err(|_| PyValueError::new_err(format!("invalid query")))?,
+                    .map_err(|_| PyValueError::new_err("invalid query".to_string()))?,
             ));
             Ok(HammingDistanceTrace {
                 plugin: self.plugins.len() - 1,

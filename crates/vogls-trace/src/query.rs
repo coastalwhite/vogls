@@ -128,7 +128,7 @@ fn take_path_component<'a>(s: &'a str, data: &mut String) -> Result<(&'a str, Pa
     if fst_byte == b'"' {
         let mut escaped = false;
         let mut prev = 1;
-        for (i, &b) in s[1..].as_bytes().iter().enumerate() {
+        for (i, &b) in s.as_bytes()[1..].iter().enumerate() {
             if !escaped && b == b'"' {
                 let rem = &s[2 + i..];
                 data.push_str(&s[prev..1 + i]);
