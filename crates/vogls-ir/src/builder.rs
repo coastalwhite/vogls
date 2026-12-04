@@ -7,9 +7,9 @@ use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification,
     BinaryOp, Bits, GlobalContext, INTEGER_VSIZE, Instruction, IntrinsicOp, LogicMode, Process,
     ProcessKey, ProcessKind, RandomKind, ResizeOp, ResizeOpSimplification, SCALAR_VSIZE,
-    SelectMerge, ShiftImmOp, SignalBounds, SignalKey, SignalSlice, TIME_VSIZE, TemporalRegionKey,
-    Time, UnaryOp, UnaryOpSimplification, VSIZE_32, VSIZE_64, VariableKey, VectorSize,
-    WatchCondition,
+    SelectImmArm, SelectMerge, ShiftImmOp, SignalBounds, SignalKey, SignalSlice, TIME_VSIZE,
+    TemporalRegionKey, Time, UnaryOp, UnaryOpSimplification, VSIZE_32, VSIZE_64, VariableKey,
+    VectorSize, WatchCondition,
 };
 
 #[must_use]
@@ -1263,6 +1263,35 @@ impl BasicBlockBuilder {
             falsy,
             SelectMerge::FalseOnSpecial,
         ));
+        dst
+    }
+
+    /// Select between `src` and the immediate `imm`, where `arm` is the arm taken by `imm`.
+    pub fn select_imm(
+        &mut self,
+        gl: &mut GlobalContext,
+        select: VariableKey,
+        src: VariableKey,
+        imm: Bits,
+        arm: SelectImmArm,
+        kind: SelectMerge,
+    ) -> VariableKey {
+        let size = gl.vars.size(src);
+        assert_eq!(size, imm.size());
+        assert_eq!(SCALAR_VSIZE, gl.vars.size(select));
+        let imm_mode = if imm.contains_special() {
+            LogicMode::FourValue
+        } else {
+            LogicMode::TwoValue
+        };
+        let mut mode = src.mode().max(imm_mode);
+        if kind == SelectMerge::Merge {
+            mode = mode.max(select.mode());
+        }
+        let src = self.convert_mode(gl, src, mode);
+        let dst = gl.vars.insert(mode, size);
+        self.instrs
+            .push(Instruction::SelectImm(dst, select, src, imm, arm, kind));
         dst
     }
 

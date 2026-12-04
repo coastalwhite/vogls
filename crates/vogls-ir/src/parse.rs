@@ -10,8 +10,9 @@ use crate::token_range::TokenRange;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
     Instruction, IntrinsicOp, LogicMode, ProcessKey, ProcessKind, ResizeOp, SCALAR_VSIZE,
-    SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalFlags, SignalKey, SignalSlice, TIME_VSIZE,
-    TemporalRegionKey, Time, UnaryOp, VariableKey, WatchCondition, WatchEdge,
+    SelectImmArm, SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalFlags, SignalKey,
+    SignalSlice, TIME_VSIZE, TemporalRegionKey, Time, UnaryOp, VariableKey, WatchCondition,
+    WatchEdge,
 };
 
 #[derive(Debug)]
@@ -440,6 +441,14 @@ fn parse_process<'a>(
                         num_unresolved_vars -= 1;
                     }
                 }
+                I::SelectImm(_, cond, src, imm, _, kind) => {
+                    if let Some(mode) = select_imm_mode(symbols, *cond, *src, *kind) {
+                        symbols
+                            .var_sizes
+                            .insert(key, VarSize::Resolved(mode, imm.size()));
+                        num_unresolved_vars -= 1;
+                    }
+                }
                 I::BinaryImm(_, op, lhs, rhs) => {
                     if let VarSize::Resolved(lhs_mode, lhs_size) =
                         symbols.var_sizes[&lhs.identifier()]
@@ -832,6 +841,51 @@ fn parse_instr<'a>(
             }
 
             Instruction::Select(dst, cond, truthy, falsy, SelectMerge::FalseOnSpecial)
+        }
+
+        "selecti" | "selecti.merge" => {
+            let kind = match iname {
+                "selecti.merge" => SelectMerge::Merge,
+                _ => SelectMerge::FalseOnSpecial,
+            };
+
+            c.trim_cursor();
+            let cond = parse_var(c, symbols, gl)?;
+            c.trim_cursor();
+            c.expect_char(',')?;
+
+            // Exactly one of the arms is an immediate.
+            c.trim_cursor();
+            let (src, imm, arm) = if c.is_next_equal_to('%') {
+                let src = parse_var(c, symbols, gl)?;
+                c.trim_cursor();
+                c.expect_char(',')?;
+                c.trim_cursor();
+                (src, parse_imm(c)?, SelectImmArm::Falsy)
+            } else {
+                let imm = parse_imm(c)?;
+                c.trim_cursor();
+                c.expect_char(',')?;
+                c.trim_cursor();
+                (parse_var(c, symbols, gl)?, imm, SelectImmArm::Truthy)
+            };
+
+            if let Some(VarSize::Resolved(_, src_size)) = symbols.var_sizes.get(&src.identifier())
+                && *src_size != imm.size()
+            {
+                return Err(Box::new(ParseError {
+                    at: c.offset,
+                    error: format!("invalid size combination: {src_size}, {}", imm.size()),
+                }));
+            }
+
+            if let Some(mode) = select_imm_mode(symbols, cond, src, kind) {
+                symbols
+                    .var_sizes
+                    .insert(dst.identifier(), VarSize::Resolved(mode, imm.size()));
+            }
+
+            Instruction::SelectImm(dst, cond, src, imm, arm, kind)
         }
 
         "lupdt" => {
@@ -1454,6 +1508,25 @@ fn parse_binary_imm<'a>(
     c.trim_cursor();
     let imm = parse_imm(c)?;
     Ok(Instruction::BinaryImm(dst, op, src, imm))
+}
+
+/// The mode of a [`Instruction::SelectImm`] destination, if the operand modes are known.
+fn select_imm_mode(
+    symbols: &Symbols<'_>,
+    cond: VariableKey,
+    src: VariableKey,
+    kind: SelectMerge,
+) -> Option<LogicMode> {
+    let Some(VarSize::Resolved(src_mode, _)) = symbols.var_sizes.get(&src.identifier()) else {
+        return None;
+    };
+    match kind {
+        SelectMerge::FalseOnSpecial => Some(*src_mode),
+        SelectMerge::Merge => match symbols.var_sizes.get(&cond.identifier()) {
+            Some(VarSize::Resolved(cond_mode, _)) => Some((*src_mode).max(*cond_mode)),
+            _ => None,
+        },
+    }
 }
 
 fn parse_shift_imm<'a>(

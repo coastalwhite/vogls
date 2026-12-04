@@ -1,0 +1,20 @@
+proc other {
+*TR0:
+  %t0 = tv.const 1'h1
+  %t1 = tv.const 1'h0
+  %t2 = vogls.black_box %t0
+  %t3 = tv.const 8'h5A
+  %t4 = tv.const 8'h3C
+  %t5 = vogls.black_box %t4
+  %t6 = vogls.black_box %t0
+  %t7 = selecti %t2, %t5, 8'h5A
+  %t8 = selecti %t2, 8'h5A, %t5
+  %t9 = truncate[8] %t5
+  %t10 = tv.const 8'hFF
+  %t11 = tv.const 8'h3C
+  %t12 = and %t6, %t2
+  %t13 = andnot %t6, %t2
+  %t14 = ornot %t6, %t2
+  %t15 = or %t6, %t2
+  halt
+}

@@ -1,0 +1,15 @@
+signal[tv] c: 1
+signal[tv] a: 8
+
+proc other {
+*TR0:
+  %t0 = prb $c
+  %t1 = not %t0
+  %t2 = prb $a
+  %t3 = tvtofv %t2
+  %t4 = selecti %t0, %t2, 8'hFF
+  %t5 = selecti %t0, 8'hFF, %t2
+  %t6 = selecti %t0, %t2, 8'h0F
+  %t7 = tvtofv %t6
+  halt
+}

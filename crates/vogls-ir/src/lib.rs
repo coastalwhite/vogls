@@ -1012,6 +1012,18 @@ pub enum Instruction {
         SelectMerge,
     ),
 
+    /// Select between a variable and an immediate depending on a condition.
+    ///
+    /// (dst, condition, src, imm, arm, kind)
+    SelectImm(
+        VariableKey,
+        VariableKey,
+        VariableKey,
+        Bits,
+        SelectImmArm,
+        SelectMerge,
+    ),
+
     Intrinsic(VariableKey, Box<IntrinsicOp>, Box<[VariableKey]>),
     /// Store the 64-bit simulation time when a signal was last updated.
     LastUpdateTime(VariableKey, SignalKey),
@@ -1049,6 +1061,43 @@ pub enum SelectMerge {
     FalseOnSpecial,
 }
 
+impl SelectMerge {
+    pub fn evaluate(self, cond: &Bits, truthy: &Bits, falsy: &Bits) -> Bits {
+        if cond.is_one() {
+            truthy.clone()
+        } else if cond.is_equal_to_zero() || matches!(self, Self::FalseOnSpecial) {
+            falsy.clone()
+        } else {
+            Bits::merge(truthy, falsy)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SelectImmArm {
+    Truthy,
+    Falsy,
+}
+
+impl SelectImmArm {
+    /// The arm when the condition is inverted.
+    #[must_use]
+    pub fn flip(self) -> Self {
+        match self {
+            Self::Truthy => Self::Falsy,
+            Self::Falsy => Self::Truthy,
+        }
+    }
+
+    /// Order the `src` and `imm` operands as `(truthy, falsy)`.
+    pub fn arms<T>(self, src: T, imm: T) -> (T, T) {
+        match self {
+            Self::Truthy => (imm, src),
+            Self::Falsy => (src, imm),
+        }
+    }
+}
+
 impl Instruction {
     pub fn copy(vars: &VariableMap, dst: VariableKey, src: VariableKey) -> Self {
         assert_eq!(vars.size(dst), vars.size(src));
@@ -1073,6 +1122,7 @@ impl Instruction {
             | Self::SliceImm(dst, _, _)
             | Self::ShiftImm(dst, _, _, _)
             | Self::Select(dst, _, _, _, _)
+            | Self::SelectImm(dst, ..)
             | Self::Phi(dst, _)
             | Self::LastUpdateTime(dst, _)
             | Self::Probe(dst, _, _)
@@ -1094,6 +1144,7 @@ impl Instruction {
             | Self::SliceImm(dst, _, _)
             | Self::ShiftImm(dst, _, _, _)
             | Self::Select(dst, _, _, _, _)
+            | Self::SelectImm(dst, ..)
             | Self::Phi(dst, _)
             | Self::LastUpdateTime(dst, _)
             | Self::Probe(dst, _, _)
@@ -1115,6 +1166,7 @@ impl Instruction {
             | Self::SliceImm(_, _, _)
             | Self::ShiftImm(_, _, _, _)
             | Self::Select(..)
+            | Self::SelectImm(..)
             | Self::Phi(..)
             | Self::LastUpdateTime(..)
             | Self::Probe(..)
@@ -1171,6 +1223,11 @@ impl Instruction {
                 *truthy = f(*truthy);
                 *falsy = f(*falsy);
             }
+            Self::SelectImm(dst, cond, src, _, _, _) => {
+                *dst = f(*dst);
+                *cond = f(*cond);
+                *src = f(*src);
+            }
             Self::Constant(dst, _) | Self::Probe(dst, _, _) | Self::LastUpdateTime(dst, _) => {
                 *dst = f(*dst);
             }
@@ -1224,6 +1281,11 @@ impl Instruction {
                 f(*truthy);
                 f(*falsy);
             }
+            Self::SelectImm(dst, cond, src, _, _, _) => {
+                f(*dst);
+                f(*cond);
+                f(*src);
+            }
             Self::Constant(dst, _) | Self::LastUpdateTime(dst, _) | Self::Probe(dst, _, _) => {
                 f(*dst);
             }
@@ -1266,6 +1328,10 @@ impl Instruction {
                 f(*truthy);
                 f(*falsy);
             }
+            Self::SelectImm(_, cond, src, _, _, _) => {
+                f(*cond);
+                f(*src);
+            }
             Self::Constant(_, _) | Self::LastUpdateTime(_, _) | Self::Probe(_, _, _) => {}
         }
     }
@@ -1286,6 +1352,7 @@ impl Instruction {
             | Instruction::SliceImm(..)
             | Instruction::ShiftImm(..)
             | Instruction::Select(..)
+            | Instruction::SelectImm(..)
             | Instruction::Intrinsic(..)
             | Instruction::Phi(..) => {}
         }
@@ -1302,6 +1369,7 @@ impl Instruction {
             | Instruction::SliceImm(..)
             | Instruction::ShiftImm(..)
             | Instruction::Select(..)
+            | Instruction::SelectImm(..)
             | Instruction::Intrinsic(..)
             | Instruction::Probe(..)
             | Instruction::ProbeSlice(..)
@@ -1316,7 +1384,9 @@ impl Instruction {
 
     pub fn for_each_bits(&self, mut f: impl FnMut(&Bits)) {
         match self {
-            Instruction::Constant(_, bits) | Instruction::BinaryImm(_, _, _, bits) => f(bits),
+            Instruction::Constant(_, bits)
+            | Instruction::BinaryImm(_, _, _, bits)
+            | Instruction::SelectImm(_, _, _, bits, _, _) => f(bits),
             Instruction::Unary(..)
             | Instruction::Resize(..)
             | Instruction::Binary(..)
@@ -1345,6 +1415,7 @@ impl Instruction {
             | Self::SliceImm(..)
             | Self::ShiftImm(..)
             | Self::Select(..)
+            | Self::SelectImm(..)
             | Self::Intrinsic(..)
             | Self::LastUpdateTime(..)
             | Self::Probe(..)

@@ -6,8 +6,8 @@ use vogls_utils::{VgHashMap, VgHashSet};
 use crate::token_range::TokenRange;
 use crate::{
     BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, LogicMode, Process,
-    ProcessKind, ResizeOp, SelectMerge, TIME_VSIZE, TemporalRegionKey, VSIZE_32, VariableKey,
-    WatchCondition,
+    ProcessKind, ResizeOp, SCALAR_VSIZE, SelectMerge, TIME_VSIZE, TemporalRegionKey, VSIZE_32,
+    VariableKey, WatchCondition,
 };
 
 struct Fail {
@@ -264,6 +264,25 @@ fn check_instruction(
                     assert_eq!(dst.mode(), truthy.mode().max(cond.mode()));
                     if cond.mode().is_four_value() {
                         assert_eq!(truthy.mode(), LogicMode::FourValue);
+                    }
+                }
+            }
+        }
+        I::SelectImm(dst, cond, src, imm, _, kind) => {
+            assert_eq!(gl.vars.size(*cond), SCALAR_VSIZE);
+            assert_eq!(gl.vars.size(*dst), gl.vars.size(*src));
+            assert_eq!(gl.vars.size(*dst), imm.size());
+            if imm.contains_special() {
+                assert_eq!(src.mode(), LogicMode::FourValue);
+            }
+            match kind {
+                SelectMerge::FalseOnSpecial => {
+                    assert_eq!(dst.mode(), src.mode());
+                }
+                SelectMerge::Merge => {
+                    assert_eq!(dst.mode(), src.mode().max(cond.mode()));
+                    if cond.mode().is_four_value() {
+                        assert_eq!(src.mode(), LogicMode::FourValue);
                     }
                 }
             }

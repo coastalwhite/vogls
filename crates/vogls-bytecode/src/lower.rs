@@ -1,13 +1,13 @@
-use vogls_bits::SixBitSize;
 use vogls_bits::arithmetic::FvLogicValue;
+use vogls_bits::{Bits, BitsDataRef, SixBitSize};
 use vogls_codegen::lsra::{Slot, StackOffsets, StackTracker};
 use vogls_codegen::{HeapAlignment, HeapBuilder, HeapRef, insert_bb_phis};
 use vogls_ir::watchers::WatchMap;
 use vogls_ir::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, ContextFormat, DisplayContext,
     GlobalContext, Instruction, IntrinsicOp, LabelDisplay, LogicMode, ProcessKey, ResizeOp,
-    SCALAR_VSIZE, SelectMerge, ShiftImmOp, SignalBounds, SignalFlags, SignalKey, SignalSlice,
-    UnaryOp, VSIZE_64, VariableKey, VariableMap, WatchEdge,
+    SCALAR_VSIZE, SelectImmArm, SelectMerge, ShiftImmOp, SignalBounds, SignalFlags, SignalKey,
+    SignalSlice, UnaryOp, VSIZE_64, VariableKey, VariableMap, WatchEdge,
 };
 use vogls_runtime::RtSignalKey;
 use vogls_utils::{VgHashMap, VgHashSet};
@@ -690,7 +690,7 @@ fn lower_instruction(
             use ResizeOp as O;
             match (
                 op,
-                dst.mode(),
+                src.mode(),
                 SixBitSize::from_vector_size(dst_size),
                 SixBitSize::from_vector_size(src_size),
             ) {
@@ -1945,165 +1945,45 @@ fn lower_instruction(
             }
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T2);
         }
-        I::Select(dst, cond, truthy, falsy, kind) => {
-            let size = gl.vars.size(*dst);
-            let dslot = assignment[dst];
-            let rd = to_reg(bce, *dst, &gl.vars, dslot, stack_offsets, T0, true);
-            let rcond = to_reg(
+        I::Select(dst, cond, truthy, falsy, kind) => lower_select(
+            gl,
+            bce,
+            assignment,
+            heap_builder,
+            stack_offsets,
+            *dst,
+            *cond,
+            SelectOperand::Var(*truthy),
+            SelectOperand::Var(*falsy),
+            *kind,
+        ),
+        I::SelectImm(dst, cond, src, imm, arm, kind) => {
+            if !lower_select_imm_inline(
+                gl,
                 bce,
-                *cond,
-                &gl.vars,
-                assignment[cond],
+                assignment,
                 stack_offsets,
-                T2,
-                false,
-            );
-
-            if SixBitSize::from_vector_size(size).is_some() {
-                // Temporary Register Allocation:
-                // T0:    RD / FALSY  (VAL / SPC)
-                // T1:    RD / FALSY  (VAL)
-                // T2:    COND        (VAL / SPC)
-                // T3:    COND        (VAL)
-                // T4:    TRUTHY      (VAL / SPC)
-                // T5:    TRUTHY      (VAL)
-                //
-                // A select reads all of its operands before it writes `rd`, so `rd` may alias any
-                // of them, and falsy can share the temporaries of `rd`.
-                let rtruthy = to_reg(
+                *dst,
+                *cond,
+                *src,
+                imm,
+                *arm,
+                *kind,
+            ) {
+                let (truthy, falsy) = arm.arms(SelectOperand::Var(*src), SelectOperand::Imm(imm));
+                lower_select(
+                    gl,
                     bce,
-                    *truthy,
-                    &gl.vars,
-                    assignment[truthy],
+                    assignment,
+                    heap_builder,
                     stack_offsets,
-                    T4,
-                    false,
+                    *dst,
+                    *cond,
+                    truthy,
+                    falsy,
+                    *kind,
                 );
-                let rfalsy = to_reg(
-                    bce,
-                    *falsy,
-                    &gl.vars,
-                    assignment[falsy],
-                    stack_offsets,
-                    T0,
-                    false,
-                );
-
-                match (cond.mode(), kind, dst.mode()) {
-                    (LogicMode::TwoValue, _, LogicMode::TwoValue) => {
-                        bce.tv_select(rd, rcond, rtruthy, rfalsy);
-                    }
-                    (LogicMode::TwoValue, _, LogicMode::FourValue) => {
-                        bce.fv_select(rd, rcond, rtruthy, rfalsy);
-                    }
-                    (LogicMode::FourValue, SelectMerge::Merge, LogicMode::FourValue) => {
-                        bce.fv_select_merge(rd, rcond, rtruthy, rfalsy);
-                    }
-                    (LogicMode::FourValue, SelectMerge::Merge, LogicMode::TwoValue) => {
-                        unreachable!("A select that merges on x or z has a four-valued result")
-                    }
-                    (LogicMode::FourValue, SelectMerge::FalseOnSpecial, mode) => {
-                        let (rcondspc, rcondval) = rcond.to_spc_and_val();
-                        bce.and(T2, rcondspc, rcondval);
-                        match mode {
-                            LogicMode::TwoValue => bce.tv_select(rd, T2, rtruthy, rfalsy),
-                            LogicMode::FourValue => bce.fv_select(rd, T2, rtruthy, rfalsy),
-                        }
-                    }
-                }
-            } else {
-                // Temporary Register Allocation:
-                // T0:    RD     (ADDR)
-                // T2:    COND   (VAL / SPC)
-                // T3:    COND   (VAL)
-                // T4:    TRUTHY / FALSY (ADDR)
-                let mut rcond = rcond;
-                let mut jump_offset = None;
-                match (cond.mode(), kind) {
-                    (LogicMode::TwoValue, _) => {}
-                    (LogicMode::FourValue, SelectMerge::Merge) => {
-                        bce.contains_special(T4, rcond, SixBitSize::N1);
-
-                        let branch_offset = bce.data.len();
-                        bce.panic();
-
-                        let rfalsy = to_reg(
-                            bce,
-                            *falsy,
-                            &gl.vars,
-                            assignment[falsy],
-                            stack_offsets,
-                            T2,
-                            false,
-                        );
-                        let rtruthy = to_reg(
-                            bce,
-                            *truthy,
-                            &gl.vars,
-                            assignment[truthy],
-                            stack_offsets,
-                            T4,
-                            false,
-                        );
-                        bce.heap_merge(rd, rtruthy, rfalsy, size);
-
-                        jump_offset = Some(bce.data.len());
-                        bce.panic();
-
-                        let offset = bce.data.len() - branch_offset - 1;
-                        let offset = SignedImmediate::new_from_u64(offset as u64).unwrap();
-                        bce.data[branch_offset] = BranchFalse {
-                            rcond: T4,
-                            imm: offset,
-                        }
-                        .encode();
-
-                        bce.fv_ceqi(T2, rcond, SignedImmediate::MINUS_ONE, SixBitSize::N1);
-                        rcond = T2;
-                    }
-                    (LogicMode::FourValue, SelectMerge::FalseOnSpecial) => {
-                        let (rcondspc, rcondval) = rcond.to_spc_and_val();
-                        bce.and(T2, rcondspc, rcondval);
-                        rcond = T2;
-                    }
-                }
-
-                let rfalsy = to_reg(
-                    bce,
-                    *falsy,
-                    &gl.vars,
-                    assignment[falsy],
-                    stack_offsets,
-                    T4,
-                    false,
-                );
-                match dst.mode() {
-                    LogicMode::TwoValue => bce.heap_tv_cnmov(rd, rcond, rfalsy, size),
-                    LogicMode::FourValue => bce.heap_fv_cnmov(rd, rcond, rfalsy, size),
-                }
-
-                let rtruthy = to_reg(
-                    bce,
-                    *truthy,
-                    &gl.vars,
-                    assignment[truthy],
-                    stack_offsets,
-                    T4,
-                    false,
-                );
-                match dst.mode() {
-                    LogicMode::TwoValue => bce.heap_tv_cmov(rd, rcond, rtruthy, size),
-                    LogicMode::FourValue => bce.heap_fv_cmov(rd, rcond, rtruthy, size),
-                }
-
-                if let Some(jump_offset) = jump_offset {
-                    let offset = bce.data.len() - jump_offset - 1;
-                    let offset = SignedImmediate::new_from_u64(offset as u64).unwrap();
-                    bce.data[jump_offset] = Jump(offset).encode();
-                }
             }
-
-            store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T2);
         }
         I::Intrinsic(dst, op, items) if matches!(op.as_ref(), IntrinsicOp::BlackBox) => {
             let size = gl.vars.size(*dst);
@@ -3129,6 +3009,305 @@ fn lower_instruction(
             // These are handles at the basic block level.
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum SelectOperand<'a> {
+    Var(VariableKey),
+    Imm(&'a Bits),
+}
+
+#[derive(Clone, Copy)]
+enum PlacedSelectOperand<'a> {
+    Var(VariableKey),
+    RegImm(&'a Bits),
+    HeapImm(u64),
+}
+
+impl<'a> PlacedSelectOperand<'a> {
+    fn place(op: SelectOperand<'a>, mode: LogicMode, heap_builder: &mut HeapBuilder) -> Self {
+        match op {
+            SelectOperand::Var(var) => Self::Var(var),
+            SelectOperand::Imm(bits) if bits.size() <= VSIZE_64 => Self::RegImm(bits),
+            SelectOperand::Imm(bits) => {
+                let imm = heap_builder.claim_constant(mode, bits.clone());
+                Self::HeapImm(imm.offset.bit_offset as u64)
+            }
+        }
+    }
+
+    fn to_reg(
+        self,
+        bce: &mut BytecodeEncoder,
+        gl: &GlobalContext,
+        assignment: &VgHashMap<VariableKey, Slot>,
+        stack_offsets: &StackOffsets,
+        mode: LogicMode,
+        backup: Reg,
+    ) -> Reg {
+        match self {
+            Self::Var(var) => to_reg(
+                bce,
+                var,
+                &gl.vars,
+                assignment[&var],
+                stack_offsets,
+                backup,
+                false,
+            ),
+            Self::RegImm(bits) => {
+                bce.load_bits_into_register(backup, mode, bits);
+                backup
+            }
+            Self::HeapImm(addr) => {
+                bce.load_u64(backup, addr);
+                backup
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_select(
+    gl: &GlobalContext,
+    bce: &mut BytecodeEncoder,
+    assignment: &VgHashMap<VariableKey, Slot>,
+    heap_builder: &mut HeapBuilder,
+    stack_offsets: &StackOffsets,
+    dst: VariableKey,
+    cond: VariableKey,
+    truthy: SelectOperand,
+    falsy: SelectOperand,
+    kind: SelectMerge,
+) {
+    let size = gl.vars.size(dst);
+    let mode = dst.mode();
+    let truthy = PlacedSelectOperand::place(truthy, mode, heap_builder);
+    let falsy = PlacedSelectOperand::place(falsy, mode, heap_builder);
+
+    let dslot = assignment[&dst];
+    let rd = to_reg(bce, dst, &gl.vars, dslot, stack_offsets, T0, true);
+    let rcond = to_reg(
+        bce,
+        cond,
+        &gl.vars,
+        assignment[&cond],
+        stack_offsets,
+        T2,
+        false,
+    );
+
+    if SixBitSize::from_vector_size(size).is_some() {
+        // Temporary Register Allocation:
+        // T0:    RD / FALSY  (VAL / SPC)
+        // T1:    RD / FALSY  (VAL)
+        // T2:    COND        (VAL / SPC)
+        // T3:    COND        (VAL)
+        // T4:    TRUTHY      (VAL / SPC)
+        // T5:    TRUTHY      (VAL)
+        //
+        // A select reads all of its operands before it writes `rd`, so `rd` may alias any
+        // of them, and falsy can share the temporaries of `rd`.
+        let rtruthy = truthy.to_reg(bce, gl, assignment, stack_offsets, mode, T4);
+        let rfalsy = falsy.to_reg(bce, gl, assignment, stack_offsets, mode, T0);
+
+        match (cond.mode(), kind, mode) {
+            (LogicMode::TwoValue, _, LogicMode::TwoValue) => {
+                bce.tv_select(rd, rcond, rtruthy, rfalsy);
+            }
+            (LogicMode::TwoValue, _, LogicMode::FourValue) => {
+                bce.fv_select(rd, rcond, rtruthy, rfalsy);
+            }
+            (LogicMode::FourValue, SelectMerge::Merge, LogicMode::FourValue) => {
+                bce.fv_select_merge(rd, rcond, rtruthy, rfalsy);
+            }
+            (LogicMode::FourValue, SelectMerge::Merge, LogicMode::TwoValue) => {
+                unreachable!("A select that merges on x or z has a four-valued result")
+            }
+            (LogicMode::FourValue, SelectMerge::FalseOnSpecial, mode) => {
+                let (rcondspc, rcondval) = rcond.to_spc_and_val();
+                bce.and(T2, rcondspc, rcondval);
+                match mode {
+                    LogicMode::TwoValue => bce.tv_select(rd, T2, rtruthy, rfalsy),
+                    LogicMode::FourValue => bce.fv_select(rd, T2, rtruthy, rfalsy),
+                }
+            }
+        }
+    } else {
+        // Temporary Register Allocation:
+        // T0:    RD     (ADDR)
+        // T2:    COND   (VAL / SPC)
+        // T3:    COND   (VAL)
+        // T4:    TRUTHY / FALSY (ADDR)
+        let mut rcond = rcond;
+        let mut jump_offset = None;
+        match (cond.mode(), kind) {
+            (LogicMode::TwoValue, _) => {}
+            (LogicMode::FourValue, SelectMerge::Merge) => {
+                bce.contains_special(T4, rcond, SixBitSize::N1);
+
+                let branch_offset = bce.data.len();
+                bce.panic();
+
+                let rfalsy = falsy.to_reg(bce, gl, assignment, stack_offsets, mode, T2);
+                let rtruthy = truthy.to_reg(bce, gl, assignment, stack_offsets, mode, T4);
+                bce.heap_merge(rd, rtruthy, rfalsy, size);
+
+                jump_offset = Some(bce.data.len());
+                bce.panic();
+
+                let offset = bce.data.len() - branch_offset - 1;
+                let offset = SignedImmediate::new_from_u64(offset as u64).unwrap();
+                bce.data[branch_offset] = BranchFalse {
+                    rcond: T4,
+                    imm: offset,
+                }
+                .encode();
+
+                bce.fv_ceqi(T2, rcond, SignedImmediate::MINUS_ONE, SixBitSize::N1);
+                rcond = T2;
+            }
+            (LogicMode::FourValue, SelectMerge::FalseOnSpecial) => {
+                let (rcondspc, rcondval) = rcond.to_spc_and_val();
+                bce.and(T2, rcondspc, rcondval);
+                rcond = T2;
+            }
+        }
+
+        let rfalsy = falsy.to_reg(bce, gl, assignment, stack_offsets, mode, T4);
+        match mode {
+            LogicMode::TwoValue => bce.heap_tv_cnmov(rd, rcond, rfalsy, size),
+            LogicMode::FourValue => bce.heap_fv_cnmov(rd, rcond, rfalsy, size),
+        }
+
+        let rtruthy = truthy.to_reg(bce, gl, assignment, stack_offsets, mode, T4);
+        match mode {
+            LogicMode::TwoValue => bce.heap_tv_cmov(rd, rcond, rtruthy, size),
+            LogicMode::FourValue => bce.heap_fv_cmov(rd, rcond, rtruthy, size),
+        }
+
+        if let Some(jump_offset) = jump_offset {
+            let offset = bce.data.len() - jump_offset - 1;
+            let offset = SignedImmediate::new_from_u64(offset as u64).unwrap();
+            bce.data[jump_offset] = Jump(offset).encode();
+        }
+    }
+
+    store_back(bce, &gl.vars, stack_offsets, dst, dslot, rd, T2);
+}
+
+fn masked_signed_immediate<const N: usize>(
+    value: u64,
+    size: SixBitSize,
+) -> Option<SignedImmediate<N>> {
+    let shift = 64 - size as u32;
+    let sign_extended = ((value << shift) as i64) >> shift;
+    SignedImmediate::new(sign_extended)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_select_imm_inline(
+    gl: &GlobalContext,
+    bce: &mut BytecodeEncoder,
+    assignment: &VgHashMap<VariableKey, Slot>,
+    stack_offsets: &StackOffsets,
+    dst: VariableKey,
+    cond: VariableKey,
+    src: VariableKey,
+    imm: &Bits,
+    arm: SelectImmArm,
+    kind: SelectMerge,
+) -> bool {
+    let Some(size) = SixBitSize::from_vector_size(gl.vars.size(dst)) else {
+        return false;
+    };
+    if cond.mode().is_four_value() && kind == SelectMerge::Merge {
+        return false;
+    }
+
+    let (imm_spc, imm_val) = match imm.as_data_ref() {
+        BitsDataRef::InlineTv(val) => (size.mask(u64::MAX), val),
+        BitsDataRef::InlineFv(spc, val) => (spc, val),
+        BitsDataRef::SeparateFv(items) => (items[0], items[1]),
+        BitsDataRef::SeparateTv(items) => (size.mask(u64::MAX), items[0]),
+    };
+
+    enum InlineImm {
+        Tv(SignedImmediate<6>),
+        Fv(SignedImmediate<3>, SignedImmediate<3>),
+    }
+    let imm = match dst.mode() {
+        LogicMode::TwoValue => {
+            let Some(imm6) = masked_signed_immediate::<6>(imm_val, size) else {
+                return false;
+            };
+            InlineImm::Tv(imm6)
+        }
+        LogicMode::FourValue => {
+            let (Some(spc_imm3), Some(val_imm3)) = (
+                masked_signed_immediate::<3>(imm_spc, size),
+                masked_signed_immediate::<3>(imm_val, size),
+            ) else {
+                return false;
+            };
+            InlineImm::Fv(spc_imm3, val_imm3)
+        }
+    };
+
+    // Temporary Register Allocation:
+    // T0:    RD   (VAL / SPC)
+    // T1:    RD   (VAL)
+    // T2:    COND (VAL / SPC)
+    // T3:    COND (VAL)
+    // T4:    SRC  (VAL / SPC)
+    // T5:    SRC  (VAL)
+    let dslot = assignment[&dst];
+    let rd = to_reg(bce, dst, &gl.vars, dslot, stack_offsets, T0, true);
+    let mut rcond = to_reg(
+        bce,
+        cond,
+        &gl.vars,
+        assignment[&cond],
+        stack_offsets,
+        T2,
+        false,
+    );
+    let rsrc = to_reg(
+        bce,
+        src,
+        &gl.vars,
+        assignment[&src],
+        stack_offsets,
+        T4,
+        false,
+    );
+
+    if cond.mode().is_four_value() {
+        // A `x` or `z` condition is falsy.
+        let (rcondspc, rcondval) = rcond.to_spc_and_val();
+        bce.and(T2, rcondspc, rcondval);
+        rcond = T2;
+    }
+
+    // The `selecti.true` variants select `src` when the condition is true, so they take the
+    // immediate in the falsy arm.
+    match (imm, arm) {
+        (InlineImm::Tv(imm6), SelectImmArm::Falsy) => {
+            bce.tv_selecti_true(rd, rcond, rsrc, imm6, size)
+        }
+        (InlineImm::Tv(imm6), SelectImmArm::Truthy) => {
+            bce.tv_selecti_false(rd, rcond, rsrc, imm6, size)
+        }
+        (InlineImm::Fv(spc, val), SelectImmArm::Falsy) => {
+            bce.fv_selecti_true(rd, rcond, rsrc, spc, val, size)
+        }
+        (InlineImm::Fv(spc, val), SelectImmArm::Truthy) => {
+            bce.fv_selecti_false(rd, rcond, rsrc, spc, val, size)
+        }
+    }
+
+    store_back(bce, &gl.vars, stack_offsets, dst, dslot, rd, T2);
+    true
 }
 
 fn to_reg(

@@ -80,6 +80,16 @@ pub fn common_subexpr_elim(
                             *kind,
                         ),
                     ),
+                    I::SelectImm(dst, cond, src, imm, arm, kind) => (
+                        *dst,
+                        CSExpr::SelectImm(
+                            try_lookup!(cond),
+                            try_lookup!(src),
+                            imm.clone(),
+                            *arm,
+                            *kind,
+                        ),
+                    ),
                     I::Intrinsic(..) => continue,
                     I::LastUpdateTime(dst, signal) => {
                         generation = signal_generation

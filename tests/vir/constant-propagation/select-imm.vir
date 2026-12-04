@@ -1,0 +1,26 @@
+// vogls: disable-optimization=*
+// vogls: enable-optimization=constant-propagation
+proc other {
+*TR0:
+    %one = tv.const 1'h1
+    %zero = tv.const 1'h0
+    %c = vogls.black_box %one
+    %k = tv.const 8'h5a
+    %a = tv.const 8'h3c
+    %s = vogls.black_box %a
+    %b = vogls.black_box %one
+
+    %t0 = select %c, %s, %k
+    %t1 = select %c, %k, %s
+
+    %t2 = selecti %one, %s, 8'hff
+    %t3 = selecti %zero, %s, 8'hff
+    %t4 = selecti %c, %a, 8'h3c
+
+    %t5 = selecti %c, %b, 1'h0
+    %t6 = selecti %c, 1'h0, %b
+    %t7 = selecti %c, %b, 1'h1
+    %t8 = selecti %c, 1'h1, %b
+
+    halt
+}
