@@ -87,10 +87,10 @@ impl Core for PicoRv32 {
         )?;
 
         let design = PicoRv32Design {
-            trap: tb.resolve(trap),
-            reg_pc: tb.resolve(reg_pc),
-            cpu_state: tb.resolve(cpu_state),
-            cpuregs: cpuregs.map(|handle| tb.resolve(handle)),
+            trap: tb.resolve(trap)?,
+            reg_pc: tb.resolve(reg_pc)?,
+            cpu_state: tb.resolve(cpu_state)?,
+            cpuregs: cpuregs.map(|handle| tb.resolve(handle)).transpose()?,
             tb,
         };
         Ok((design, sim))

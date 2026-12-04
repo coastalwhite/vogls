@@ -343,8 +343,9 @@ impl Testbench {
             .to_bytecode()
             .map_err(|_| TraceError::Build("failed to convert to bytecode"))?;
 
-        let instruction_memory = design.resolve_handle(instruction_memory);
-        let data_memory = design.resolve_handle(data_memory);
+        let instruction_memory = resolve(&design, instruction_memory)?;
+        let data_memory = resolve(&design, data_memory)?;
+        let reset_n = resolve(&design, reset_n)?;
 
         // The testbench declares its memories itself, so check them against
         // the sizes the rest of the explorer lays the program out for. The
@@ -366,14 +367,28 @@ impl Testbench {
             map: description.memory_map(),
             instruction_memory,
             data_memory,
-            reset_n: design.resolve_handle(reset_n),
+            reset_n,
             design,
         };
         Ok((testbench, Sim { state, world }, handles))
     }
 
-    pub fn resolve(&self, handle: SignalHandle) -> RtSignal {
-        self.design.resolve_handle(handle)
+    /// The runtime signal of `handle`, which fails if the signal was folded
+    /// into a constant.
+    pub fn resolve(&self, handle: SignalHandle) -> Result<RtSignal, TraceError> {
+        resolve(&self.design, handle)
+    }
+
+    /// [`Testbench::resolve`] for each of `handles`.
+    pub fn resolve_all<const N: usize>(
+        &self,
+        handles: [SignalHandle; N],
+    ) -> Result<[RtSignal; N], TraceError> {
+        let mut signals = [None; N];
+        for (signal, handle) in signals.iter_mut().zip(handles) {
+            *signal = Some(self.resolve(handle)?);
+        }
+        Ok(signals.map(Option::unwrap))
     }
 
     fn run_until(&self, sim: &mut Sim, time: u64) -> Result<(), TraceError> {
@@ -460,6 +475,14 @@ impl Testbench {
             None
         }
     }
+}
+
+/// The runtime signal of `handle` in `design`, which fails if the signal was
+/// folded into a constant.
+fn resolve(design: &Design, handle: SignalHandle) -> Result<RtSignal, TraceError> {
+    design
+        .resolve_handle(handle)
+        .map_err(|_| TraceError::Build("a signal the explorer reads was folded into a constant"))
 }
 
 /// The signal `ident` declared in `scope`.
