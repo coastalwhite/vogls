@@ -11,7 +11,7 @@ use crate::ast::constant_expr::ConstantExpr;
 use crate::ast::expr::{BinaryOperator, BitSlice, Expr, Replication, UnaryOperator};
 use crate::ast::{AstId, HIdent};
 use crate::elaborate::{ArrayDim, VSymbol, VSymbolTable, VectorTransform};
-use crate::lower::addressing::{AddressingContext, RangeExpr, lower_addressing};
+use crate::lower::addressing::{AddressingContext, RangeExpr, index_to_i32, lower_addressing};
 use crate::lower::{VType, hident_span, try_resolve_hident};
 use crate::number::Sign;
 use crate::parser::AstArenas;
@@ -816,14 +816,7 @@ pub fn lower_expr<'a>(
                     }
                     fn eval_var(&mut self, operand: Self::Expr) -> Result<Self::Var, Self::Error> {
                         let (var, ty) = self.result_stack[operand].unwrap();
-                        let var = truncate_or_extend(
-                            self.mctx.gl(),
-                            self.builder,
-                            var,
-                            ty,
-                            INTEGER_VSIZE,
-                        );
-                        Ok(var)
+                        Ok(index_to_i32(self.mctx.gl(), self.builder, var, ty))
                     }
 
                     fn or_overflow(&mut self, lhs: Self::Bool, rhs: Self::Bool) -> Self::Bool {
