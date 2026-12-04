@@ -85,9 +85,11 @@ impl Core for Hazard3 {
             },
         )?;
 
+        let pcs = tb.resolve_all(stages.map(|(pc, _)| pc))?;
+        let actives = tb.resolve_all(stages.map(|(_, active)| active))?;
         let design = Hazard3Design {
-            trap: tb.resolve(trap),
-            stages: stages.map(|(pc, active)| (tb.resolve(pc), tb.resolve(active))),
+            trap: tb.resolve(trap)?,
+            stages: std::array::from_fn(|i| (pcs[i], actives[i])),
             tb,
         };
         Ok((design, sim))

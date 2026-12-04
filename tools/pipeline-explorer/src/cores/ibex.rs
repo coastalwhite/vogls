@@ -106,15 +106,17 @@ impl Core for Ibex {
         )?;
 
         let design = IbexDesign {
-            trap: tb.resolve(trap),
+            trap: tb.resolve(trap)?,
             stages: stages
                 .into_iter()
-                .map(|(pc, valid)| Stage {
-                    pc: tb.resolve(pc),
-                    valid: tb.resolve(valid),
+                .map(|(pc, valid)| {
+                    Ok(Stage {
+                        pc: tb.resolve(pc)?,
+                        valid: tb.resolve(valid)?,
+                    })
                 })
-                .collect(),
-            rf_reg: rf_reg.map(|handle| tb.resolve(handle)),
+                .collect::<Result<_, TraceError>>()?,
+            rf_reg: rf_reg.map(|handle| tb.resolve(handle)).transpose()?,
             tb,
         };
         Ok((design, sim))

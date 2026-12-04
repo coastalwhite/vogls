@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write as _;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ pub use vogls_verilog::tokenizer::Macro;
 use vogls_world::World;
 
 use crate::elaborated_design::SignalHandle;
-use crate::symbol::{SignalRefs, SignalSymbol, SignalValue, Symbol};
+use crate::symbol::{SignalSymbol, SignalValue, Symbol};
 
 #[expect(clippy::large_enum_variant)]
 pub enum DesignBackend {
@@ -139,21 +140,23 @@ impl Design {
         self.time_resolution
     }
 
-    pub fn resolve_handle_sym(&self, signal: SignalHandle) -> (&SignalSymbol, &SignalRefs) {
+    pub fn resolve_handle_sym(&self, signal: SignalHandle) -> &SignalSymbol {
         let Symbol::Signal(symbol) = &self.elab_table[signal.symbol].content else {
             unreachable!();
         };
-        let SignalValue::Signal(refs) = &symbol.value else {
-            unreachable!();
-        };
-        (symbol, refs)
+        symbol
     }
 
-    pub fn resolve_handle(&self, signal: SignalHandle) -> RtSignal {
-        let (_, signal) = self.resolve_handle_sym(signal);
-        let (key, slice) = signal.probe_signal();
-        let key = self.rt_signal_map[&key];
-        RtSignal { key, slice }
+    pub fn resolve_handle(&self, signal: SignalHandle) -> Result<RtSignal, Bits> {
+        let signal = self.resolve_handle_sym(signal);
+        match &signal.value {
+            SignalValue::Signal(signal) => {
+                let (key, slice) = signal.probe_signal();
+                let key = self.rt_signal_map[&key];
+                Ok(RtSignal { key, slice })
+            }
+            SignalValue::Constant(bits) => Err(bits.clone()),
+        }
     }
 
     /// Writes `bits` to the signal of `handle` from outside of the design.
@@ -162,29 +165,41 @@ impl Design {
     /// written through the value it drives into the `tran`, as in Icarus Verilog: the other side
     /// observes the write, and a bit that the net does not drive itself keeps it as one more driver
     /// of the `tran`.
-    pub fn write_handle(&self, state: &mut DesignState, handle: SignalHandle, bits: &Bits) {
-        let (_, refs) = self.resolve_handle_sym(handle);
+    pub fn write_handle(
+        &self,
+        state: &mut DesignState,
+        handle: SignalHandle,
+        bits: &Bits,
+    ) -> Result<(), ()> {
+        let signal = self.resolve_handle_sym(handle);
+        let SignalValue::Signal(refs) = &signal.value else {
+            return Err(());
+        };
         let (key, slice) = refs.blocking_drive_signal();
         let key = self.rt_signal_map[&key];
-        self.set_signal(state, RtSignal { key, slice }, bits);
+        let mut bits = Cow::Borrowed(bits);
+        if bits.contains_special() && self.signal_mode[key.as_usize()].is_two_value() {
+            bits = Cow::Owned(bits.special_to_zero());
+        }
+        self.set_signal(state, RtSignal { key, slice }, bits.as_ref());
+        Ok(())
     }
 
     pub fn read_handle(&self, state: &DesignState, handle: SignalHandle) -> Bits {
-        let RtSignal { key, slice } = self.resolve_handle(handle);
-        let bits = self.get_signal(state, RtSignal { key, slice: None });
-        match slice {
-            None => bits,
-            Some(slice) => bits.slicez(slice.lsb(), slice.width()),
+        match self.resolve_handle(handle) {
+            Ok(RtSignal { key, slice }) => {
+                let bits = self.get_signal(state, RtSignal { key, slice: None });
+                match slice {
+                    None => bits,
+                    Some(slice) => bits.slicez(slice.lsb(), slice.width()),
+                }
+            }
+            Err(data) => data.clone(),
         }
     }
 
-    pub fn handle_mode(&self, handle: SignalHandle) -> LogicMode {
-        self.signal_mode[self.resolve_handle(handle).key.as_usize()]
-    }
-
     pub fn resolve_handle_width(&self, signal: SignalHandle) -> VectorSize {
-        let (net, _) = self.resolve_handle_sym(signal);
-        net.ty.bit_length()
+        self.resolve_handle_sym(signal).ty.bit_length()
     }
 
     fn get_heap_ref(&self, signal: RtSignalKey) -> HeapRef {

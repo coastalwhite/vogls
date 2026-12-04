@@ -67,11 +67,11 @@ impl Core for Neorv32 {
         let (trap, if_q, if_pc_q, pc_q, stages) = handles;
 
         let design = Neorv32Design {
-            trap: tb.resolve(trap),
-            if_q: tb.resolve(if_q),
-            if_pc_q: tb.resolve(if_pc_q),
-            pc_q: tb.resolve(pc_q),
-            stages: stages.map(|h| tb.resolve(h)),
+            trap: tb.resolve(trap)?,
+            if_q: tb.resolve(if_q)?,
+            if_pc_q: tb.resolve(if_pc_q)?,
+            pc_q: tb.resolve(pc_q)?,
+            stages: tb.resolve_all(stages)?,
             tb,
         };
         Ok((design, sim))

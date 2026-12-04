@@ -74,12 +74,10 @@ endmodule
         .to_bytecode()
         .map_err(|_| anyhow!("to_bytecode error"))?;
 
-    let rt = design.resolve_handle(result_handle);
-
     design.run(&mut state, &mut StdWorld::new(), 1)?;
 
     assert_eq!(
-        design.get_signal(&state, rt),
+        design.read_handle(&state, result_handle),
         Bits::from_u64(VectorSize::new(8).unwrap(), 0x05)
     );
     Ok(())
@@ -123,9 +121,7 @@ fn lower_with_handles<const N: usize>(
 
 /// The value of `handle` as text, which compares values regardless of their representation.
 fn value_of(design: &Design, state: &DesignState, handle: SignalHandle) -> String {
-    design
-        .get_signal(state, design.resolve_handle(handle))
-        .to_string()
+    design.read_handle(state, handle).to_string()
 }
 
 fn bits(width: u32, value: u64) -> Bits {
@@ -263,11 +259,11 @@ endmodule
         };
 
         design.run(&mut state, &mut StdWorld::new(), 10)?;
-        design.write_handle(&mut state, a2, &bits(1, 1));
-        design.write_handle(&mut state, b2, &bits(1, 0));
-        design.write_handle(&mut state, c2, &bits(1, 0));
-        design.write_handle(&mut state, bus, &bits(1, 1));
-        design.write_handle(&mut state, v, &bits(2, 0b10));
+        design.write_handle(&mut state, a2, &bits(1, 1)).unwrap();
+        design.write_handle(&mut state, b2, &bits(1, 0)).unwrap();
+        design.write_handle(&mut state, c2, &bits(1, 0)).unwrap();
+        design.write_handle(&mut state, bus, &bits(1, 1)).unwrap();
+        design.write_handle(&mut state, v, &bits(2, 0b10)).unwrap();
         design.run(&mut state, &mut StdWorld::new(), 1)?;
         //                    a1   a2   b1   b2   c1   c2   bus  q    v     s
         let written = row(["1", "1", "x", "x", "0", "0", "1", "1", "10", "1"]);
@@ -277,12 +273,12 @@ endmodule
             "{mode:?}: after the writes"
         );
 
-        design.write_handle(&mut state, y, &bits(1, 0));
+        design.write_handle(&mut state, y, &bits(1, 0)).unwrap();
         design.run(&mut state, &mut StdWorld::new(), 1)?;
         let y0 = row(["1", "1", "0", "0", "0", "0", "1", "1", "10", "1"]);
         assert_eq!(observe(&design, &state), y0, "{mode:?}: after y = 0");
 
-        design.write_handle(&mut state, y, &bits(1, 1));
+        design.write_handle(&mut state, y, &bits(1, 1)).unwrap();
         design.run(&mut state, &mut StdWorld::new(), 1)?;
         let y1 = row(["1", "1", "x", "x", "1", "1", "1", "1", "11", "1"]);
         assert_eq!(observe(&design, &state), y1, "{mode:?}: after y = 1");

@@ -661,15 +661,9 @@ mod vogls {
             if bits.size() != width {
                 bits = bits.truncate_or_zero_extend(width);
             }
-            if bits.contains_special()
-                && design.handle_mode(signal.handle) == ::vogls::LogicMode::TwoValue
-            {
-                return Err(PyValueError::new_err(format!(
-                    "cannot write x or z bits into the two-valued {}",
-                    signal.__repr__()
-                )));
-            }
-            design.write_handle(&mut state.inner, signal.handle, &bits);
+            design
+                .write_handle(&mut state.inner, signal.handle, &bits)
+                .expect("signal was registered with write access");
             Ok(())
         }
 
