@@ -145,6 +145,7 @@
 
                 just
                 uv
+                maturin
                 rustToolchain
               ];
 

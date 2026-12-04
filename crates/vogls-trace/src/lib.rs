@@ -10,6 +10,7 @@ use vogls_utils::{NonMaxUsize, VgHashMap};
 
 mod hamming_distance;
 mod shadow_heap;
+mod query;
 
 pub use hamming_distance::{HammingDistancePlugin, RtHammingDistance};
 

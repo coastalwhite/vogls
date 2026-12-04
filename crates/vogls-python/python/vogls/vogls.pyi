@@ -79,8 +79,17 @@ class ElaboratedDesign:
     def trace_vcd(self, path: _Path) -> Self:
         """Dump a VCD trace of the whole design to `path`."""
 
-    def trace_hamming_distance(self) -> HammingDistanceTrace:
-        """Add a stopped trace of the Hamming distance over all signals in the design."""
+    def trace_hamming_distance(self, *, query: str | None = None) -> HammingDistanceTrace:
+        """
+        Add a stopped trace of the Hamming distance over the signals selected by `query`, or
+        over all signals in the design when `query` is `None`.
+
+        The `query` is a dotted path from a top-level module, such as `tb.dut`
+        or `tb.*.state`. Each path component can be a wildcard `*`, an
+        identifier or a quoted raw identifier. A query can be prefixed by
+        `var:` to only include variables (e.g. `reg` and `integer`) or `net:`
+        to only include nets (e.g. `wire` and ports).
+        """
 
     def lower(self, *, opt_rounds: int = 2, drive_opt: bool = True) -> LoweredDesign:
         """
