@@ -9,8 +9,8 @@ use std::num::NonZeroU32;
 
 use vogls_frontend::symbol_table::SymbolId;
 use vogls_ir::{
-    BasicBlockBuilder, Bits, GlobalContext, INTEGER_VSIZE, SCALAR_VSIZE, SignalBounds, SignalSlice,
-    VariableKey, VectorSize,
+    BasicBlockBuilder, Bits, GlobalContext, INTEGER_VSIZE, SCALAR_VSIZE, SelectImmArm, SelectMerge,
+    SignalBounds, SignalSlice, VariableKey, VectorSize,
 };
 
 use crate::ast::AstId;
@@ -20,6 +20,7 @@ use crate::elaborate::{ArrayDim, VSymbolTable, VectorTransform};
 use crate::parser::AstArenas;
 
 use super::expression::{lower_expr, truncate_or_extend};
+use super::vtype::VType;
 use super::{Diagnostics, LowerContext, MutLowerContext, eval_constant_expr};
 
 pub enum RangeExpr<C: AddressingContext> {
@@ -176,6 +177,11 @@ pub fn lower_addressing<C: AddressingContext>(
     // left-to-right. This does not match sane programming languages, but then again, is Verilog
     // really a sane language?
     for (&dim, idx) in array_dims.iter().zip(indices.by_ref()) {
+        check_addressable(
+            ctx,
+            u64::from(dim.num_elements.get()),
+            dim.offset.unsigned_abs(),
+        )?;
         let idx = ctx.eval_var(idx)?;
         let idx = ctx.var_sub_i64(idx, dim.offset)?;
         let does_idx_overflow = ctx.var_geq_nonzerou32(idx.clone(), dim.num_elements)?;
@@ -191,9 +197,10 @@ pub fn lower_addressing<C: AddressingContext>(
             .checked_mul(dim.num_elements)
             .ok_or_else(|| ctx.stride_overflow())?;
     }
-    elem_width
+    let total_bits = elem_width
         .checked_mul(stride)
         .ok_or_else(|| ctx.stride_overflow())?;
+    let total_bits = u64::from(total_bits.get());
 
     let (array, bounds) = match element {
         None => (None, AddressBounds::Net),
@@ -211,6 +218,12 @@ pub fn lower_addressing<C: AddressingContext>(
 
     // Bit-select path.
     if let Some(bit_select) = indices.next() {
+        let reversal = if transform.bit_reversed {
+            u64::from(elem_width.get())
+        } else {
+            0
+        };
+        check_addressable(ctx, total_bits, transform.lsb.unsigned_abs() + reversal + 1)?;
         let mut elem_offset = C::eval_var(ctx, bit_select)?;
         if transform.lsb != 0 {
             elem_offset = C::var_sub_i64(ctx, elem_offset, transform.lsb)?;
@@ -252,6 +265,11 @@ pub fn lower_addressing<C: AddressingContext>(
             let range_width = range_width + 1;
             let range_width = u32::try_from(range_width).unwrap();
             let range_width = VectorSize::new(range_width).unwrap();
+            check_addressable(
+                ctx,
+                total_bits,
+                lsb.unsigned_abs() + u64::from(range_width.get()),
+            )?;
             let lsb = C::var_from_i64(ctx, lsb)?;
             (lsb, range_width)
         }
@@ -273,6 +291,12 @@ pub fn lower_addressing<C: AddressingContext>(
             (range_lsb, range_width)
         }
     };
+    // A `-:` part-select subtracts its width from the base.
+    check_addressable(
+        ctx,
+        total_bits,
+        transform.lsb.unsigned_abs() + 2 * u64::from(range_width.get()),
+    )?;
     if transform.lsb != 0 {
         range_lsb = C::var_sub_i64(ctx, range_lsb, transform.lsb)?;
     }
@@ -284,6 +308,74 @@ pub fn lower_addressing<C: AddressingContext>(
         bounds,
         is_unsigned: true,
     })
+}
+
+/// The number of bit positions that 32-bit address arithmetic can reach without ambiguity.
+const ADDRESSABLE_BITS: u64 = 1 << 31;
+
+/// Convert an index of any width and signedness to a 32-bit index that selects the same bits.
+pub fn index_to_i32(
+    gl: &mut GlobalContext,
+    builder: &mut BasicBlockBuilder,
+    var: VariableKey,
+    ty: VType,
+) -> VariableKey {
+    let width = ty.bit_length().get();
+    let fits = if ty.is_signed() {
+        width <= 32
+    } else {
+        width <= 31
+    };
+    
+    // Fast path: index is statically known to fit the index. Integers are signed 32-bit numbers
+    // so that should be fine.
+    if ty.is_real() || fits {
+        return truncate_or_extend(gl, builder, var, ty, INTEGER_VSIZE);
+    }
+
+    let i32_max = Bits::new_u32(i32::MAX as u32);
+    let i32_min = Bits::new_u32(i32::MIN as u32);
+
+    let low = builder.truncate(gl, var, INTEGER_VSIZE);
+    let high = builder.slice_constant(gl, var, 31, VectorSize::new(width - 31).unwrap());
+
+    let is_too_large = builder.reduce_or(gl, high);
+    let saturate_max = builder.select_imm(
+        gl,
+        is_too_large,
+        low,
+        i32_max,
+        SelectImmArm::Truthy,
+        SelectMerge::Merge,
+    );
+    if !ty.is_signed() {
+        return saturate_max;
+    }
+
+    let is_not_too_small = builder.reduce_and(gl, high);
+    let saturate_min = builder.select_imm(
+        gl,
+        is_not_too_small,
+        low,
+        i32_min,
+        SelectImmArm::Falsy,
+        SelectMerge::Merge,
+    );
+    let sign = builder.slice_constant(gl, var, width - 1, SCALAR_VSIZE);
+    builder.select_merge(gl, sign, saturate_min, saturate_max)
+}
+
+fn check_addressable<C: AddressingContext>(
+    ctx: &mut C,
+    total_bits: u64,
+    adjustment: u64,
+) -> Result<(), C::Error> {
+    if total_bits.saturating_add(adjustment) > ADDRESSABLE_BITS {
+        return Err(
+            ctx.not_yet_implemented("select into a signal that is too large for 32-bit addressing")
+        );
+    }
+    Ok(())
 }
 
 /// Multiply `lhs` by `rhs`, without emitting a multiplication for a `rhs` of one.
@@ -464,8 +556,7 @@ impl<'a, 'b> AddressingContext for LValueAddressingContext<'a, 'b> {
 
     fn eval_var(&mut self, operand: Self::Expr) -> Result<Self::Var, Self::Error> {
         let (var, ty) = lower_expr(self.ctx, self.mctx, self.scope, self.builder, operand, None)?;
-        let var = truncate_or_extend(self.mctx.gl(), self.builder, var, ty, INTEGER_VSIZE);
-        Ok(var)
+        Ok(index_to_i32(self.mctx.gl(), self.builder, var, ty))
     }
 
     fn or_overflow(&mut self, lhs: Self::Bool, rhs: Self::Bool) -> Self::Bool {
