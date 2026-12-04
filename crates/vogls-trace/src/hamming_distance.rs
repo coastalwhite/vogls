@@ -12,7 +12,7 @@ use crate::shadow_heap::ShadowHeap;
 #[derive(Clone)]
 pub struct HammingDistancePlugin {
     handles: Vec<SignalHandle>,
-    
+
     /// Include variable signals during tracing.
     include_vars: bool,
     /// Include net signals during tracing.
@@ -247,7 +247,11 @@ impl RtHammingDistance {
             }
 
             let start = at.offset.bit_offset / 64;
-            let end = (at.offset.bit_offset + bit_size as usize).div_ceil(64);
+            let mut nwords = at.size.get().div_ceil(64) as usize;
+            if at.size >= min_u64_size && mode.is_four_value() {
+                nwords *= 2;
+            }
+            let end = start + nwords;
             for word in start..end {
                 shadow.dirty[word / 64] |= 1 << (word % 64);
             }
