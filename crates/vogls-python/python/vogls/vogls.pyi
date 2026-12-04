@@ -126,7 +126,10 @@ class DesignSignals:
         """The width of `signal` in bits."""
 
     def set(self, state: State, signal: SignalHandle, value: Bits | int | str) -> None:
-        """Write a `Bits`, an `int` or a Verilog literal such as `"8'hzz"` into `signal`."""
+        """Write a `Bits`, an `int` or a Verilog literal such as `"8'hzz"` into `signal`.
+
+        A two-valued signal takes x and z bits as 0.
+        """
 
     def get(self, state: State, signal: SignalHandle) -> Bits:
         """The current value of `signal`."""

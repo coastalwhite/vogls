@@ -176,8 +176,9 @@ def test_values(sim) -> None:
     for value in (256, -129, "9'h1ff", "8'd256"):
         with pytest.raises(ValueError):
             dgn.signals.set(state, s["cnt"], value)
-    with pytest.raises(ValueError, match="x or z"):
-        dgn.signals.set(state, s["cnt"], "8'hxx")
+    # A two-valued signal takes x and z bits as 0.
+    dgn.signals.set(state, s["cnt"], "8'b1x0z_1111")
+    assert int(dgn.signals.get(state, s["cnt"])) == 0b1000_1111
     with pytest.raises(ValueError, match="without write access"):
         dgn.signals.set(state, s["Low"], 1)
 
