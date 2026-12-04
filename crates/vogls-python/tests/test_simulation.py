@@ -321,3 +321,24 @@ def test_hamming_distance_construction() -> None:
         _hd([0, 1], [1])
     with pytest.raises(ValueError, match="uint64"):
         vg.HammingDistance(time=vg.Array([0.0]), dist=vg.Array([1.0]))
+
+
+@pytest.mark.parametrize("mode", ["two_value", "four_value"])
+@pytest.mark.parametrize("width", [8, 33, 64, 80, 96, 100, 128, 140])
+def test_hamming_distance_of_top_bit(tmp_path: Path, mode: str, width: int) -> None:
+    # A wide four-valued signal keeps each plane in its own words, so the last word of the value
+    # plane lies past twice the width in bits for some widths.
+    path = tmp_path / "wide.v"
+    path.write_text(f"module top; reg [{width - 1}:0] w = 0; endmodule\n")
+    dgn = vg.DesignBuilder(str(path)).elaborate(mode=mode)
+    w = dgn.signals.resolve("w", options="w")
+    t = dgn.trace_hamming_distance()
+    state, dgn = dgn.lower().to_bytecode()
+
+    dgn.run_for(state, 1)
+    dgn.start_trace(state, t)
+    for k in range(10):
+        dgn.signals.set(state, w, (k % 2 == 0) << (width - 1))
+        dgn.run_for(state, 10)
+    dist = np.asarray(dgn.extract_trace(state, t).dist)
+    assert dist.tolist() == [0] + [1] * 10
