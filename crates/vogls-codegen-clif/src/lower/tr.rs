@@ -5604,14 +5604,12 @@ fn clif_wide_tv_slice_reduce_or(
         return acc;
     };
 
-    let start_ptr = b
-        .ins()
-        .iadd_imm_u(src_ptr, (offset.div_ceil(64) * 8) as i64);
+    let start_ptr = b.ins().iadd_imm_u(src_ptr, ((woff + 1) * 8) as i64);
     let end_ptr = b
         .ins()
         .iadd_imm_u(start_ptr, ((rem_size.get() / 64) * 8) as i64);
 
-    if rem_size.get() > 64 {
+    if rem_size.get() >= 64 {
         let loop_bb = b.create_block();
         let post_bb = b.create_block();
 

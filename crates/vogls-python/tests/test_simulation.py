@@ -342,3 +342,42 @@ def test_hamming_distance_of_top_bit(tmp_path: Path, mode: str, width: int) -> N
         dgn.run_for(state, 10)
     dist = np.asarray(dgn.extract_trace(state, t).dist)
     assert dist.tolist() == [0] + [1] * 10
+
+
+WIDE_NET_SLICES_V = """\
+module top;
+    reg  [127:0] x = 0;
+    wire [255:0] n;
+    assign n[255:128] = x;
+    assign n[127:0] = 128'h0;
+
+    wire [127:0] hi = n[255:128];
+    wire [95:0] mid = n[223:128];
+    wire [127:0] off = n[159:32];
+endmodule
+"""
+
+
+@pytest.mark.parametrize("backend", ["to_bytecode", "to_cranelift"])
+@pytest.mark.parametrize("drive_opt", [True, False])
+def test_wide_net_slice_readers_wake(backend: str, drive_opt: bool) -> None:
+    # A reader of a slice of a wide net must wake on a change in any word of that slice, also when
+    # the slice starts at a word boundary or exactly one full word follows its first word.
+    builder = vg.DesignBuilder()
+    builder.add_source_str(WIDE_NET_SLICES_V)
+    dgn = builder.elaborate()
+    x = dgn.signals.resolve("x", options="w")
+    hi, mid, off = (dgn.signals.resolve(name) for name in ("hi", "mid", "off"))
+    state, dgn = getattr(dgn.lower(drive_opt=drive_opt), backend)()
+
+    dgn.run_for(state, 1)
+    # Only the second word of `hi` and the last word of `mid`.
+    dgn.signals.set(state, x, 0xDEADBEEF << 64)
+    dgn.run_for(state, 1)
+    assert int(dgn.signals.get(state, hi)) == 0xDEADBEEF << 64
+    assert int(dgn.signals.get(state, mid)) == 0xDEADBEEF << 64
+    # Only the first word of `hi` and the last word of `off`.
+    dgn.signals.set(state, x, (0xDEADBEEF << 64) | 0xCAFEF00D)
+    dgn.run_for(state, 1)
+    assert int(dgn.signals.get(state, hi)) == (0xDEADBEEF << 64) | 0xCAFEF00D
+    assert int(dgn.signals.get(state, off)) == 0xCAFEF00D << 96
