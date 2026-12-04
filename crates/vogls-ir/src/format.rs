@@ -5,9 +5,9 @@ use std::fmt::{Display, Write};
 use crate::time::TimeFormat;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
-    Instruction, IntrinsicOp, LogicMode, Process, RandomKind, ResizeOp, SCALAR_VSIZE, SelectMerge,
-    ShiftImmOp, Signal, SignalBounds, SignalKey, Time, UnaryOp, VariableKey, WatchCondition,
-    WatchEdge,
+    Instruction, IntrinsicOp, LogicMode, Process, RandomKind, ResizeOp, SCALAR_VSIZE, SelectImmArm,
+    SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalKey, Time, UnaryOp, VariableKey,
+    WatchCondition, WatchEdge,
 };
 
 const INDENT: &str = "  ";
@@ -519,6 +519,22 @@ impl ContextFormat for Instruction {
                     truthy.display(ctx),
                     falsy.display(ctx),
                 )?;
+            }
+            Self::SelectImm(dst, cond, src, imm, arm, kind) => {
+                let mnemonic = match kind {
+                    SelectMerge::FalseOnSpecial => "selecti",
+                    SelectMerge::Merge => "selecti.merge",
+                };
+                write!(
+                    f,
+                    "{} = {mnemonic} {}, ",
+                    dst.display(ctx),
+                    cond.display(ctx)
+                )?;
+                match arm {
+                    SelectImmArm::Truthy => write!(f, "{imm}, {}", src.display(ctx))?,
+                    SelectImmArm::Falsy => write!(f, "{}, {imm}", src.display(ctx))?,
+                }
             }
             Self::Intrinsic(dst, op, args) => {
                 dst.ctx_fmt(f, ctx)?;

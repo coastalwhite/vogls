@@ -1,0 +1,48 @@
+// vogls: verify-stdout
+//
+// `selecti` with the immediate in either arm, with and without merging, in registers and on the
+// heap. The result must not depend on the backend or on optimizations.
+proc initial {
+*TR0:
+  %one = tv.const 1'b1
+  %zero = tv.const 1'b0
+  %x = fv.const 1'bx
+  %t = vogls.black_box %one
+  %f = vogls.black_box %zero
+  %fx = vogls.black_box %x
+
+  %a = tv.const 8'h3c
+  %s = vogls.black_box %a
+  %r0 = selecti %t, %s, 8'hff
+  %r1 = selecti %f, %s, 8'hff
+  %r2 = selecti %t, 8'h05, %s
+  %r3 = selecti %f, 8'h05, %s
+  %_0 = vogls.display "{} {} {} {}\n", %r0, %r1, %r2, %r3
+
+  %wa = tv.const 32'h0000_1234
+  %w = vogls.black_box %wa
+  %r4 = selecti %t, %w, 32'h7fff_ffff
+  %r5 = selecti %f, %w, 32'h7fff_ffff
+  %_1 = vogls.display "{} {}\n", %r4, %r5
+
+  %fa = fv.const 8'h3c
+  %fs = vogls.black_box %fa
+  %r6 = selecti.merge %fx, %fs, 8'h0f
+  %r7 = selecti %fx, %fs, 8'h0f
+  %r8 = selecti.merge %t, 8'bxxxx_zzzz, %fs
+  %r9 = selecti.merge %f, 8'bxxxx_zzzz, %fs
+  %_2 = vogls.display "{} {} {} {}\n", %r6, %r7, %r8, %r9
+
+  %ha = tv.const 100'h1_0000_0000_0000_0000_0000_0001
+  %h = vogls.black_box %ha
+  %r10 = selecti %t, %h, 100'h2
+  %r11 = selecti %f, %h, 100'h2
+  %r12 = selecti %t, 100'hf_0000_0000_0000_0000_0000_0000, %h
+  %_3 = vogls.display "{} {} {}\n", %r10, %r11, %r12
+
+  %hfa = fv.const 100'h1_0000_0000_0000_0000_0000_0001
+  %hf = vogls.black_box %hfa
+  %r13 = selecti.merge %fx, %hf, 100'h1_0000_0000_0000_0000_0000_0003
+  %_4 = vogls.display "{}\n", %r13
+  halt
+}

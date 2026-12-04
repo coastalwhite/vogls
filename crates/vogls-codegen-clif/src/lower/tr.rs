@@ -2989,8 +2989,68 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             ),
                         }
                     }
-                    Instruction::Select(dst, cond, truthy, falsy, kind) => {
+                    Instruction::Select(dst, cond, ..) | Instruction::SelectImm(dst, cond, ..) => {
                         let size = gl.vars.size(*dst);
+                        let (truthy, falsy, kind) = match instr {
+                            Instruction::Select(_, _, truthy, falsy, kind) => (
+                                SelectOperand::Var(*truthy),
+                                SelectOperand::Var(*falsy),
+                                kind,
+                            ),
+                            Instruction::SelectImm(_, _, src, imm, arm, kind) => {
+                                let (truthy, falsy) =
+                                    arm.arms(SelectOperand::Var(*src), SelectOperand::Imm(imm));
+                                (truthy, falsy, kind)
+                            }
+                            _ => unreachable!(),
+                        };
+
+                        // Wide immediates are read from the constant section of the heap.
+                        let imm_byte_offset = match (truthy, falsy) {
+                            (SelectOperand::Imm(bits), _) | (_, SelectOperand::Imm(bits))
+                                if SixBitSize::from_vector_size(size).is_none() =>
+                            {
+                                let imm = self
+                                    .compiler
+                                    .heap_builder
+                                    .claim_constant(dst.mode(), bits.clone());
+                                Some(imm.offset.bit_offset as i64 / 8)
+                            }
+                            _ => None,
+                        };
+
+                        macro_rules! op_val {
+                            ($op:expr) => {
+                                match $op {
+                                    SelectOperand::Var(v) => get(b, v),
+                                    SelectOperand::Imm(bits) => {
+                                        b.ins().iconst(I64, register_planes(bits).1 as i64)
+                                    }
+                                }
+                            };
+                        }
+                        macro_rules! op_spc {
+                            ($op:expr) => {
+                                match $op {
+                                    SelectOperand::Var(v) => spc_get(b, v),
+                                    SelectOperand::Imm(bits) => {
+                                        b.ins().iconst(I64, register_planes(bits).0 as i64)
+                                    }
+                                }
+                            };
+                        }
+                        macro_rules! op_ptr {
+                            ($op:expr) => {
+                                match $op {
+                                    SelectOperand::Var(v) => {
+                                        wide_map[&v].addr(b, ptr, params.cldctx, 0)
+                                    }
+                                    SelectOperand::Imm(_) => {
+                                        b.ins().iadd_imm_u(heap, imm_byte_offset.unwrap())
+                                    }
+                                }
+                            };
+                        }
 
                         // Condition is truthy i.f.f. it is `1`.
                         let mut jump_target = None;
@@ -3011,10 +3071,8 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
 
                                     match SixBitSize::from_vector_size(size) {
                                         None => {
-                                            let truthy_ptr =
-                                                wide_map[truthy].addr(b, ptr, params.cldctx, 0);
-                                            let falsy_ptr =
-                                                wide_map[falsy].addr(b, ptr, params.cldctx, 0);
+                                            let truthy_ptr = op_ptr!(truthy);
+                                            let falsy_ptr = op_ptr!(falsy);
                                             let dst_ptr =
                                                 wide_map[dst].addr(b, ptr, params.cldctx, 0);
                                             clif_binary_bitwise(
@@ -3031,10 +3089,10 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                             );
                                         }
                                         Some(_) => {
-                                            let truthy_val = get(b, *truthy);
-                                            let truthy_spc = spc_get(b, *truthy);
-                                            let falsy_val = get(b, *falsy);
-                                            let falsy_spc = spc_get(b, *falsy);
+                                            let truthy_val = op_val!(truthy);
+                                            let truthy_spc = op_spc!(truthy);
+                                            let falsy_val = op_val!(falsy);
+                                            let falsy_spc = op_spc!(falsy);
 
                                             let (merge_val, merge_spc) = clif_select_merge(
                                                 b, truthy_val, truthy_spc, falsy_val, falsy_spc,
@@ -3058,20 +3116,20 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
 
                         match SixBitSize::from_vector_size(size) {
                             Some(_) => {
-                                let truthy_val = get(b, *truthy);
-                                let falsy_val = get(b, *falsy);
+                                let truthy_val = op_val!(truthy);
+                                let falsy_val = op_val!(falsy);
                                 let val = b.ins().select(cond_val, truthy_val, falsy_val);
                                 b.def_var(vmap[dst], val);
                                 if dst.mode().is_four_value() {
-                                    let truthy_spc = spc_get(b, *truthy);
-                                    let falsy_spc = spc_get(b, *falsy);
+                                    let truthy_spc = op_spc!(truthy);
+                                    let falsy_spc = op_spc!(falsy);
                                     let spc = b.ins().select(cond_val, truthy_spc, falsy_spc);
                                     b.def_var(spc_map[dst], spc);
                                 }
                             }
                             None => {
-                                let truthy_ptr = wide_map[truthy].addr(b, ptr, params.cldctx, 0);
-                                let falsy_ptr = wide_map[falsy].addr(b, ptr, params.cldctx, 0);
+                                let truthy_ptr = op_ptr!(truthy);
+                                let falsy_ptr = op_ptr!(falsy);
                                 let src_ptr = b.ins().select(cond_val, truthy_ptr, falsy_ptr);
                                 let dst_ptr = wide_map[dst].addr(b, ptr, params.cldctx, 0);
                                 let words = var_words(size, dst.mode()) as u32;
@@ -7347,5 +7405,24 @@ impl<
         acc: Value,
     ) {
         (self.finish)(b, size, lhs_base, rhs_base, acc);
+    }
+}
+
+/// An operand of a select: either a variable or an immediate.
+#[derive(Clone, Copy)]
+enum SelectOperand<'a> {
+    Var(VariableKey),
+    Imm(&'a vogls_bits::Bits),
+}
+
+/// The `(spc, val)` planes of an immediate that fits in a register.
+fn register_planes(bits: &vogls_bits::Bits) -> (u64, u64) {
+    use vogls_bits::BitsDataRef as R;
+    let mask = mask_of(bits.size().get()) as u64;
+    match bits.as_data_ref() {
+        R::InlineTv(val) => (mask, val),
+        R::InlineFv(spc, val) => (spc, val),
+        R::SeparateFv(items) => (items[0], items[1]),
+        R::SeparateTv(items) => (mask, items[0]),
     }
 }

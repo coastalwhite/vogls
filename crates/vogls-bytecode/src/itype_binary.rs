@@ -5,7 +5,7 @@ use vogls_bits::arithmetic::{fv_bitwise_and_elem, fv_bitwise_or_elem, fv_bitwise
 use vogls_bits::shift::{
     fv_logical_shift_left, fv_logical_shift_right, fv_shift_arith_right, tv_shift_arith_right,
 };
-use vogls_ir::LogicMode;
+use vogls_ir::{LogicMode, SCALAR_VSIZE};
 use vogls_runtime::RuntimeState;
 
 use super::reg::{Reg, RegInfo, Regs};
@@ -17,8 +17,23 @@ use super::{
 pub struct IType {
     pub rd: Reg,
     pub rs: Reg,
-    pub imm10: SignedImmediate<10>,
     pub size: SixBitSize,
+    pub imm10: SignedImmediate<10>,
+}
+pub struct ITypeTvSelect {
+    pub rd: Reg,
+    pub rcond: Reg,
+    pub rs: Reg,
+    pub size: SixBitSize,
+    pub imm6: SignedImmediate<6>,
+}
+pub struct ITypeFvSelect {
+    pub rd: Reg,
+    pub rcond: Reg,
+    pub rs: Reg,
+    pub size: SixBitSize,
+    pub spc_imm3: SignedImmediate<3>,
+    pub val_imm3: SignedImmediate<3>,
 }
 
 pub struct TvAndi(pub IType);
@@ -56,6 +71,11 @@ pub struct FvSlli(pub IType);
 pub struct FvSlri(pub IType);
 pub struct FvSari(pub IType);
 
+pub struct TvSelectITrue(pub ITypeTvSelect);
+pub struct TvSelectIFalse(pub ITypeTvSelect);
+pub struct FvSelectITrue(pub ITypeFvSelect);
+pub struct FvSelectIFalse(pub ITypeFvSelect);
+
 impl IType {
     #[inline(always)]
     fn extract(c: Bytecode) -> Self {
@@ -85,6 +105,89 @@ impl IType {
             size,
         } = self;
         write!(f, "{rd}, {rs}, {imm10}, |{size}|")
+    }
+}
+
+impl ITypeTvSelect {
+    #[inline(always)]
+    fn extract(c: Bytecode) -> Self {
+        let v = c.0;
+        Self {
+            rd: Reg::new_masked(v >> 8),
+            rcond: Reg::new_masked(v >> 12),
+            rs: Reg::new_masked(v >> 16),
+            size: SixBitSize::new_masked(v >> 20),
+            imm6: SignedImmediate::new_shifted(v, 26),
+        }
+    }
+    #[inline(always)]
+    fn encode(&self, opcode: BytecodeOpcode) -> Bytecode {
+        Bytecode(
+            opcode as u32
+                | ((self.rd as u32) << 8)
+                | ((self.rcond as u32) << 12)
+                | ((self.rs as u32) << 16)
+                | (self.size.encode() << 20)
+                | (self.imm6.encode() << 26),
+        )
+    }
+
+    fn source_operands(&self, operands: &mut Vec<RegInfo>) {
+        operands.extend([
+            RegInfo::register("rs", self.rs, LogicMode::TwoValue, Some(self.size.into())),
+            RegInfo::register("rcond", self.rcond, LogicMode::TwoValue, Some(SCALAR_VSIZE)),
+        ]);
+    }
+
+    fn dest_operands(&self, operands: &mut Vec<RegInfo>) {
+        operands.push(RegInfo::register(
+            "rd",
+            self.rd,
+            LogicMode::TwoValue,
+            Some(self.size.into()),
+        ));
+    }
+}
+impl ITypeFvSelect {
+    #[inline(always)]
+    fn extract(c: Bytecode) -> Self {
+        let v = c.0;
+        Self {
+            rd: Reg::new_masked(v >> 8),
+            rcond: Reg::new_masked(v >> 12),
+            rs: Reg::new_masked(v >> 16),
+            size: SixBitSize::new_masked(v >> 20),
+            spc_imm3: SignedImmediate::new_shifted(v << 3, 29),
+            val_imm3: SignedImmediate::new_shifted(v, 29),
+        }
+    }
+    #[inline(always)]
+    fn encode(&self, opcode: BytecodeOpcode) -> Bytecode {
+        Bytecode(
+            opcode as u32
+                | ((self.rd as u32) << 8)
+                | ((self.rcond as u32) << 12)
+                | ((self.rs as u32) << 16)
+                | (self.size.encode() << 20)
+                | (self.spc_imm3.encode() << 26)
+                | (self.val_imm3.encode() << 29),
+        )
+    }
+
+    fn source_operands(&self, operands: &mut Vec<RegInfo>) {
+        operands.extend([
+            RegInfo::register("rs", self.rs, LogicMode::FourValue, Some(self.size.into())),
+            RegInfo::register("rcond", self.rcond, LogicMode::TwoValue, Some(SCALAR_VSIZE)),
+        ]);
+    }
+
+    fn dest_operands(&self, operands: &mut Vec<RegInfo>) {
+        operands.push(RegInfo::register(
+            "rd",
+            self.rd,
+            LogicMode::FourValue,
+            Some(self.size.into()),
+        ));
     }
 }
 
@@ -996,6 +1099,247 @@ impl BytecodeInstruction for FvSari {
     }
 }
 
+impl BytecodeInstruction for TvSelectITrue {
+    fn extract(v: Bytecode) -> Self {
+        debug_assert_eq!(v.opcode(), BytecodeOpcode::TvSelectITrue as u8);
+        Self(ITypeTvSelect::extract(v))
+    }
+
+    fn encode(&self) -> Bytecode {
+        self.0.encode(BytecodeOpcode::TvSelectITrue)
+    }
+
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ITypeTvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            imm6,
+        } = self.0;
+        write_padded_mnemonic(f, "tv.selecti.true")?;
+        write!(f, "{rd}, {rcond}, {rs}, {imm6}, |{size}|")
+    }
+
+    fn source_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.source_operands(operands);
+    }
+
+    fn dest_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.dest_operands(operands);
+    }
+
+    fn execute(
+        self,
+        _code: &[Bytecode],
+        regs: &mut Regs,
+        _pc: &mut u64,
+        _state: &mut RuntimeState,
+        _schedule: &mut Schedule,
+        _listeners: &mut BytecodeListeners,
+        _cldctx: &mut ColdContext,
+    ) {
+        let ITypeTvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            imm6,
+        } = self.0;
+        let cond = regs[rcond];
+        let src = regs[rs];
+        let imm = size.mask(i64::from(imm6.0) as u64);
+        let result = if cond == 0 { imm } else { src };
+        regs[rd] = result;
+    }
+}
+impl BytecodeInstruction for TvSelectIFalse {
+    fn extract(v: Bytecode) -> Self {
+        debug_assert_eq!(v.opcode(), BytecodeOpcode::TvSelectIFalse as u8);
+        Self(ITypeTvSelect::extract(v))
+    }
+
+    fn encode(&self) -> Bytecode {
+        self.0.encode(BytecodeOpcode::TvSelectIFalse)
+    }
+
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ITypeTvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            imm6,
+        } = self.0;
+        write_padded_mnemonic(f, "tv.selecti.false")?;
+        write!(f, "{rd}, {rcond}, {imm6}, {rs}, |{size}|")
+    }
+
+    fn source_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.source_operands(operands);
+    }
+
+    fn dest_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.dest_operands(operands);
+    }
+
+    fn execute(
+        self,
+        _code: &[Bytecode],
+        regs: &mut Regs,
+        _pc: &mut u64,
+        _state: &mut RuntimeState,
+        _schedule: &mut Schedule,
+        _listeners: &mut BytecodeListeners,
+        _cldctx: &mut ColdContext,
+    ) {
+        let ITypeTvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            imm6,
+        } = self.0;
+        let cond = regs[rcond];
+        let src = regs[rs];
+        let imm = size.mask(i64::from(imm6.0) as u64);
+        let result = if cond == 0 { src } else { imm };
+        regs[rd] = result;
+    }
+}
+impl BytecodeInstruction for FvSelectITrue {
+    fn extract(v: Bytecode) -> Self {
+        debug_assert_eq!(v.opcode(), BytecodeOpcode::FvSelectITrue as u8);
+        Self(ITypeFvSelect::extract(v))
+    }
+
+    fn encode(&self) -> Bytecode {
+        self.0.encode(BytecodeOpcode::FvSelectITrue)
+    }
+
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ITypeFvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            spc_imm3,
+            val_imm3,
+        } = self.0;
+        write_padded_mnemonic(f, "fv.selecti.true")?;
+        write!(f, "{rd}, {rcond}, {rs}, ({spc_imm3}, {val_imm3}), |{size}|")
+    }
+
+    fn source_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.source_operands(operands);
+    }
+
+    fn dest_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.dest_operands(operands);
+    }
+
+    fn execute(
+        self,
+        _code: &[Bytecode],
+        regs: &mut Regs,
+        _pc: &mut u64,
+        _state: &mut RuntimeState,
+        _schedule: &mut Schedule,
+        _listeners: &mut BytecodeListeners,
+        _cldctx: &mut ColdContext,
+    ) {
+        let ITypeFvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            spc_imm3,
+            val_imm3,
+        } = self.0;
+
+        let spc_imm = size.mask(i64::from(spc_imm3.0) as u64);
+        let val_imm = size.mask(i64::from(val_imm3.0) as u64);
+
+        let cond = regs[rcond];
+
+        let (rsspc, rsval) = rs.to_spc_and_val();
+        let spc_src = regs[rsspc];
+        let val_src = regs[rsval];
+
+        let spc = if cond == 0 { spc_imm } else { spc_src };
+        let val = if cond == 0 { val_imm } else { val_src };
+        let (rdspc, rdval) = rd.to_spc_and_val();
+        regs[rdspc] = spc;
+        regs[rdval] = val;
+    }
+}
+impl BytecodeInstruction for FvSelectIFalse {
+    fn extract(v: Bytecode) -> Self {
+        debug_assert_eq!(v.opcode(), BytecodeOpcode::FvSelectIFalse as u8);
+        Self(ITypeFvSelect::extract(v))
+    }
+
+    fn encode(&self) -> Bytecode {
+        self.0.encode(BytecodeOpcode::FvSelectIFalse)
+    }
+
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ITypeFvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            spc_imm3,
+            val_imm3,
+        } = self.0;
+        write_padded_mnemonic(f, "fv.selecti.false")?;
+        write!(f, "{rd}, {rcond}, ({spc_imm3}, {val_imm3}), {rs}, |{size}|")
+    }
+
+    fn source_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.source_operands(operands);
+    }
+
+    fn dest_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
+        self.0.dest_operands(operands);
+    }
+
+    fn execute(
+        self,
+        _code: &[Bytecode],
+        regs: &mut Regs,
+        _pc: &mut u64,
+        _state: &mut RuntimeState,
+        _schedule: &mut Schedule,
+        _listeners: &mut BytecodeListeners,
+        _cldctx: &mut ColdContext,
+    ) {
+        let ITypeFvSelect {
+            rd,
+            rcond,
+            rs,
+            size,
+            spc_imm3,
+            val_imm3,
+        } = self.0;
+
+        let spc_imm = size.mask(i64::from(spc_imm3.0) as u64);
+        let val_imm = size.mask(i64::from(val_imm3.0) as u64);
+
+        let cond = regs[rcond];
+
+        let (rsspc, rsval) = rs.to_spc_and_val();
+        let spc_src = regs[rsspc];
+        let val_src = regs[rsval];
+
+        let spc = if cond == 0 { spc_src } else { spc_imm };
+        let val = if cond == 0 { val_src } else { val_imm };
+        let (rdspc, rdval) = rd.to_spc_and_val();
+        regs[rdspc] = spc;
+        regs[rdval] = val;
+    }
+}
+
 macro_rules! impl_bytecode_methods {
     ($(($name:ident, $op:ident))*) => {
         impl BytecodeEncoder {
@@ -1062,5 +1406,86 @@ impl BytecodeEncoder {
     }
     pub fn contains_no_special(&mut self, rd: Reg, rs: Reg, size: SixBitSize) {
         self.ceqi(rd, rs, SignedImmediate::MINUS_ONE, size)
+    }
+
+    pub fn tv_selecti_true(
+        &mut self,
+        rd: Reg,
+        rcond: Reg,
+        rs: Reg,
+        imm6: SignedImmediate<6>,
+        size: SixBitSize,
+    ) {
+        self.data.push(
+            TvSelectITrue(ITypeTvSelect {
+                rd,
+                rcond,
+                rs,
+                size,
+                imm6,
+            })
+            .encode(),
+        );
+    }
+    pub fn tv_selecti_false(
+        &mut self,
+        rd: Reg,
+        rcond: Reg,
+        rs: Reg,
+        imm6: SignedImmediate<6>,
+        size: SixBitSize,
+    ) {
+        self.data.push(
+            TvSelectIFalse(ITypeTvSelect {
+                rd,
+                rcond,
+                rs,
+                size,
+                imm6,
+            })
+            .encode(),
+        );
+    }
+    pub fn fv_selecti_true(
+        &mut self,
+        rd: Reg,
+        rcond: Reg,
+        rs: Reg,
+        spc_imm3: SignedImmediate<3>,
+        val_imm3: SignedImmediate<3>,
+        size: SixBitSize,
+    ) {
+        self.data.push(
+            FvSelectITrue(ITypeFvSelect {
+                rd,
+                rcond,
+                rs,
+                size,
+                spc_imm3,
+                val_imm3,
+            })
+            .encode(),
+        );
+    }
+    pub fn fv_selecti_false(
+        &mut self,
+        rd: Reg,
+        rcond: Reg,
+        rs: Reg,
+        spc_imm3: SignedImmediate<3>,
+        val_imm3: SignedImmediate<3>,
+        size: SixBitSize,
+    ) {
+        self.data.push(
+            FvSelectIFalse(ITypeFvSelect {
+                rd,
+                rcond,
+                rs,
+                size,
+                spc_imm3,
+                val_imm3,
+            })
+            .encode(),
+        );
     }
 }

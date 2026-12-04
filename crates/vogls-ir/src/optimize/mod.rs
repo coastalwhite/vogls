@@ -15,8 +15,8 @@ pub mod remove_empty_temporal_regions;
 
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
-    Instruction, LogicMode, ProcessKey, ResizeOp, SelectMerge, ShiftImmOp, SignalBounds, SignalKey,
-    TemporalRegionKey, UnaryOp, VariableKey,
+    Instruction, LogicMode, ProcessKey, ResizeOp, SelectImmArm, SelectMerge, ShiftImmOp,
+    SignalBounds, SignalKey, TemporalRegionKey, UnaryOp, VariableKey,
 };
 
 #[derive(Default, Clone, Copy)]
@@ -106,6 +106,7 @@ enum CSExpr {
     BinaryImm(BinaryImmOp, ExprKey, Bits),
     ShiftImm(ShiftImmOp, ExprKey, u32),
     Select(ExprKey, ExprKey, ExprKey, SelectMerge),
+    SelectImm(ExprKey, ExprKey, Bits, SelectImmArm, SelectMerge),
     SliceImm(VectorSize, ExprKey, u32),
     Probe(SignalKey, VectorSize, u32),
     ProbeSlice(SignalKey, VectorSize, ExprKey, SignalBounds),

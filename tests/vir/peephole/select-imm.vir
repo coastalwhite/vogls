@@ -1,0 +1,18 @@
+// vogls: disable-optimization=*
+// vogls: enable-optimization=peephole
+signal[tv] c: 1
+signal[tv] a: 8
+
+proc other {
+*TR0:
+    %c = prb $c
+    %nc = not %c
+    %s = prb $a
+    %fs = tvtofv %s
+
+    %t0 = selecti.merge %c, %s, 8'hff
+    %t1 = selecti %nc, %s, 8'hff
+    %t2 = selecti %c, %fs, 8'h0f
+
+    halt
+}

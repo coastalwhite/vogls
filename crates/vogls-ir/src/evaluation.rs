@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use vogls_bits::Bits;
 
 use crate::{
-    BasicBlock, BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, SelectMerge,
-    SignalBounds, SignalKey, SignalSlice, VariableKey,
+    BasicBlock, BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, SignalBounds,
+    SignalKey, SignalSlice, VariableKey,
 };
 
 pub fn evaluate(
@@ -76,13 +76,13 @@ fn evaluate_impl(
                 let cond = &variables[cond];
                 let truthy = &variables[truthy];
                 let falsy = &variables[falsy];
-                let bits = if cond.is_one() {
-                    truthy.clone()
-                } else if cond.is_equal_to_zero() || matches!(kind, SelectMerge::FalseOnSpecial) {
-                    falsy.clone()
-                } else {
-                    Bits::merge(truthy, falsy)
-                };
+                let bits = kind.evaluate(cond, truthy, falsy);
+                _ = variables.insert(*dst, bits);
+            }
+            I::SelectImm(dst, cond, src, imm, arm, kind) => {
+                let cond = &variables[cond];
+                let (truthy, falsy) = arm.arms(&variables[src], imm);
+                let bits = kind.evaluate(cond, truthy, falsy);
                 _ = variables.insert(*dst, bits);
             }
             I::Intrinsic(_, _, _) => todo!(),

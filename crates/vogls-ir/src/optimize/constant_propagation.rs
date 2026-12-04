@@ -7,9 +7,9 @@ use crate::optimize::remove_bbs;
 use crate::orders::post_order_keys;
 use crate::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification, BinaryOp,
-    GlobalContext, Instruction, LogicMode, ProcessKey, ResizeOp, SCALAR_VSIZE, SelectMerge,
-    ShiftImmOp, ShiftImmOpSimplification, Signal, SignalBounds, SignalKey, SignalSlice, Time,
-    UnaryOp, VariableKey, VariableMap,
+    GlobalContext, Instruction, LogicMode, ProcessKey, ResizeOp, SCALAR_VSIZE, SelectImmArm,
+    SelectMerge, ShiftImmOp, ShiftImmOpSimplification, Signal, SignalBounds, SignalKey,
+    SignalSlice, Time, UnaryOp, VariableKey, VariableMap,
 };
 
 pub fn constant_propagation(
@@ -613,6 +613,73 @@ fn constant_propagate_instruction(
                         }
                     }
                     _ => {}
+                }
+            }
+
+            // select %c, %t, <constant>  ->  selecti %c, %t, <imm>
+            // select %c, <constant>, %f  ->  selecti %c, <imm>, %f
+            let (src, imm, arm) = match (truthy_bits_entry, falsy_bits_entry) {
+                (_, Some(Some(f))) => (truthy, f.clone(), SelectImmArm::Falsy),
+                (Some(Some(t)), _) => (falsy, t.clone(), SelectImmArm::Truthy),
+                _ => return PropagateResult { replace: false },
+            };
+            additional.push(I::SelectImm(dst, *cond, src, imm, arm, *kind));
+            PropagateResult { replace: true }
+        }
+        I::SelectImm(dst, cond, src, imm, arm, kind) => {
+            let (dst, cond, src, arm, kind) = (*dst, *cond, *src, *arm, *kind);
+            let cond_bits = scratch_map.get(&cond).cloned().flatten();
+            let src_bits = scratch_map.get(&src).cloned().flatten();
+
+            if let Some(cond_bits) = cond_bits {
+                let take_truthy = cond_bits.is_one();
+                let take_falsy = !take_truthy
+                    && (cond_bits.is_equal_to_zero() || kind == SelectMerge::FalseOnSpecial);
+
+                if take_truthy || take_falsy {
+                    if (arm == SelectImmArm::Truthy) == take_truthy {
+                        assign_constant!(dst, imm.clone());
+                    }
+                    match src_bits {
+                        Some(bits) => assign_constant!(dst, bits),
+                        None => {
+                            additional.push(I::copy(vars, dst, src));
+                            return PropagateResult { replace: true };
+                        }
+                    }
+                }
+
+                // The condition is `x` or `z` and the arms are merged.
+                if let Some(src_bits) = src_bits {
+                    let (truthy, falsy) = arm.arms(&src_bits, imm);
+                    assign_constant!(dst, kind.evaluate(&cond_bits, truthy, falsy));
+                }
+                return PropagateResult { replace: false };
+            }
+
+            // @TODO: This limitation can be lifted by emitting some conversion instructions.
+            if cond.mode().is_two_value() && kind == SelectMerge::FalseOnSpecial {
+                if src_bits.as_ref() == Some(imm) {
+                    assign_constant!(dst, imm.clone());
+                }
+
+                if vars.size(dst) == SCALAR_VSIZE && src.mode().is_two_value() {
+                    use FvLogicValue as L;
+                    let op = match (arm, imm.select_value(0)) {
+                        // selecti %c, 0, %f  ->  andnot %f, %c
+                        (SelectImmArm::Truthy, L::L0) => Some(BinaryOp::AndNot),
+                        // selecti %c, 1, %f  ->  or %f, %c
+                        (SelectImmArm::Truthy, L::L1) => Some(BinaryOp::Or),
+                        // selecti %c, %t, 0  ->  and %t, %c
+                        (SelectImmArm::Falsy, L::L0) => Some(BinaryOp::And),
+                        // selecti %c, %t, 1  ->  ornot %t, %c
+                        (SelectImmArm::Falsy, L::L1) => Some(BinaryOp::OrNot),
+                        _ => None,
+                    };
+                    if let Some(op) = op {
+                        additional.push(I::Binary(dst, op, src, cond));
+                        return PropagateResult { replace: true };
+                    }
                 }
             }
 

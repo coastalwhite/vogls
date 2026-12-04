@@ -111,6 +111,16 @@ pub fn peephole(
                             *kind,
                         ),
                     ),
+                    I::SelectImm(dst, cond, src, imm, arm, kind) => (
+                        *dst,
+                        CSExpr::SelectImm(
+                            try_lookup!(cond),
+                            try_lookup!(src),
+                            imm.clone(),
+                            *arm,
+                            *kind,
+                        ),
+                    ),
                     I::Intrinsic(..) => continue,
                     I::LastUpdateTime(dst, signal) => (*dst, CSExpr::LastUpdateTime(*signal)),
                     I::Probe(dst, signal, offset) => {
@@ -554,6 +564,48 @@ fn peephole_instruction(
                 }
             }
         },
+        I::SelectImm(dst, cond, src, imm, arm, kind) => {
+            let (dst, cond, src, imm, arm, kind) = (*dst, *cond, *src, imm.clone(), *arm, *kind);
+
+            if kind == SelectMerge::Merge && cond.mode().is_two_value() {
+                instrs[i] = I::SelectImm(dst, cond, src, imm, arm, SelectMerge::FalseOnSpecial);
+                return PeepholeResult::Changed;
+            }
+
+            if let Some(cond_ek) = var_lookup.get(&cond) {
+                // An inverted `x` or `z` is still `x`, which only selects the same arm when the
+                // arms are merged.
+                if let CSExpr::Unary(UnaryOp::Not, src_ek) = &exprs[*cond_ek].1
+                    && (kind == SelectMerge::Merge || cond.mode().is_two_value())
+                {
+                    instrs[i] = I::SelectImm(dst, exprs[*src_ek].0, src, imm, arm.flip(), kind);
+                    return PeepholeResult::Changed;
+                }
+
+                if kind == SelectMerge::FalseOnSpecial
+                    && let Some(TwoValueOp::Source(cond_tv)) =
+                        try_get_two_value(&exprs[*cond_ek].1, exprs)
+                {
+                    instrs[i] = I::SelectImm(dst, cond_tv, src, imm, arm, kind);
+                    return PeepholeResult::Changed;
+                }
+            }
+
+            if kind == SelectMerge::FalseOnSpecial
+                && dst.mode().is_four_value()
+                && !imm.contains_special()
+                && let Some(src_ek) = var_lookup.get(&src)
+                && let Some(src_tv) = try_get_two_value(&exprs[*src_ek].1, exprs)
+            {
+                let dst_tv = vars.insert(LogicMode::TwoValue, vars.size(dst));
+                let mut i = i;
+                let src_tv = src_tv.to_var(vars, instrs, &mut i);
+                instrs[i] =
+                    I::SelectImm(dst_tv, cond, src_tv, imm.clone_lowering_mode(), arm, kind);
+                instrs.insert(i + 1, I::Unary(dst, UnaryOp::TvToFv, dst_tv));
+                return PeepholeResult::Changed;
+            }
+        }
         I::Intrinsic(..) => {}
         I::LastUpdateTime(..) => {}
         I::Probe(..) => {}
