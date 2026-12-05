@@ -74,6 +74,11 @@ pub(super) fn apply_fuse_maps(
                                     *dst, *to, *offset, *bounds,
                                 )),
                                 Some(slice) => {
+                                    // @NOTE: This is a wrapping 32-bit add of a non-negative
+                                    // constant. If it overflows, the offset wraps to a large
+                                    // negative one. As the probe is at most `i32::MAX` bits wide,
+                                    // it then ends before `slice.lsb()`, so it misses the fused
+                                    // bounds and reads `x`, just as the unwrapped offset would.
                                     let offset = builder.plus_constant(
                                         gl,
                                         *offset,
@@ -120,6 +125,8 @@ pub(super) fn apply_fuse_maps(
                 }
                 I::DriveSlice(dst, signal, src, partial, bounds) => {
                     if let Some((to, slice)) = drive_map(signal) {
+                        // @NOTE: A wrapping 32-bit add, which is exact for the drive for the
+                        // same reason as for `ProbeSlice` above.
                         let offset =
                             builder.plus_constant(gl, *partial, Bits::new_u32(slice.lsb()));
                         let bounds = fused_bounds(&mut builder, gl, *bounds, *slice);

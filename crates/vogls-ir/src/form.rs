@@ -245,6 +245,7 @@ fn check_instruction(
         }
         I::Slice(dst, _, offset) => {
             assert_eq!(dst.mode(), LogicMode::FourValue);
+            // A signed 32-bit offset.
             assert_eq!(gl.vars.size(*offset), VSIZE_32);
         }
         I::SliceImm(dst, src, _) => {
@@ -297,6 +298,7 @@ fn check_instruction(
         }
         I::ProbeSlice(dst, _, offset, _) => {
             assert_eq!(dst.mode(), LogicMode::FourValue);
+            // A signed 32-bit offset.
             assert_eq!(gl.vars.size(*offset), VSIZE_32);
         }
         I::Drive(dst, signal, src, _) => {
@@ -305,6 +307,7 @@ fn check_instruction(
         }
         I::DriveSlice(dst, signal, src, offset, _) => {
             FailReason::assert_mode(gl.signals[*signal].mode, src.mode())?;
+            // A signed 32-bit offset.
             FailReason::assert_size(VSIZE_32, gl.vars.size(*offset))?;
             FailReason::assert_size(gl.vars.size(*dst), gl.vars.size(*src))?;
         }

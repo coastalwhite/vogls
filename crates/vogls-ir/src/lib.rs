@@ -12,9 +12,9 @@ mod variable;
 pub mod vcd;
 pub mod watchers;
 
-use std::{cmp, fmt};
 use std::num::NonZeroU32;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
+use std::{cmp, fmt};
 pub use vogls_bits as bits;
 pub use vogls_bits::{Bits, Mode, VectorSize};
 
