@@ -92,18 +92,19 @@ pub fn execute<const SRC_FV: bool, const FILL_WITH_X: bool, const USE_BOUNDS: bo
     regs: &mut Regs,
     state: &mut RuntimeState,
 ) {
-    let offset = regs[roff] as u32;
+    // The offset is a signed 32-bit integer, so the slice may start before the source.
+    let offset = i64::from(regs[roff] as u32 as i32);
 
-    let slice_end = offset.saturating_add(dst_size as u32);
+    let slice_end = offset + i64::from(dst_size as u32);
     let (start, end) = if USE_BOUNDS {
         (
-            u32::max(offset, lower_bound),
+            offset.max(i64::from(lower_bound)),
             slice_end
-                .min(upper_bound.saturating_add(1))
-                .min(src_size.get()),
+                .min(i64::from(upper_bound) + 1)
+                .min(i64::from(src_size.get())),
         )
     } else {
-        (offset, slice_end.min(src_size.get()))
+        (offset.max(0), slice_end.min(i64::from(src_size.get())))
     };
 
     if start >= end {
@@ -117,10 +118,12 @@ pub fn execute<const SRC_FV: bool, const FILL_WITH_X: bool, const USE_BOUNDS: bo
         return;
     }
 
-    let shift = start - offset;
-    let valid_mask_size = end - start;
+    // Both are within `0..dst_size`, and `start` and `end` are within the source.
+    let shift = (start - offset) as u32;
+    let valid_mask_size = (end - start) as u32;
     let valid_mask = 1u64.unbounded_shl(valid_mask_size).wrapping_sub(1) << shift;
-    let end = end - 1;
+    let start = start as u32;
+    let end = end as u32 - 1;
 
     let heap = state.heap.0.as_ref();
     let src = regs[rs];

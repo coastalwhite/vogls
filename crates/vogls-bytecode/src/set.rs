@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 
 use vogls_bits::SixBitSize;
 use vogls_bits::set_subslice::set_with_mask;
+use vogls_bits::slice::copy_shifted_bits;
 use vogls_codegen::{HeapAlignment, HeapOffset};
 use vogls_ir::{LogicMode, SCALAR_VSIZE, VSIZE_32, VSIZE_64, VectorSize};
 use vogls_runtime::RuntimeState;
@@ -416,6 +417,14 @@ fn fv_set_aligned(
     (prev_spc ^ spc, prev_val ^ val)
 }
 
+/// The heap bit offset of a relative write at the signed 32-bit `bit_offset` from `base`.
+///
+/// The write may start before `base`, and `base` may be close to zero, so this is signed.
+#[inline(always)]
+fn relative_offset(base: u64, bit_offset: u32) -> i64 {
+    base as i64 + i64::from(bit_offset as i32)
+}
+
 /// Perform the part of a write of `size` bits at `offset` which falls within `lower..=upper`.
 ///
 /// Bits addressed outside the range are not written and do not contribute to the returned update
@@ -425,17 +434,17 @@ fn fv_set_aligned(
 #[inline(never)]
 fn set_unaligned_oob(
     heap: &mut [u64],
-    offset: u64,
+    offset: i64,
     value: u64,
     size: SixBitSize,
     lower: u64,
     upper: u64,
 ) -> u64 {
     let write_min = offset;
-    let write_max = offset.saturating_add(size as u64 - 1);
+    let write_max = offset + (size as i64 - 1);
 
-    let trim_min = cmp::max(lower, write_min);
-    let trim_max = cmp::min(upper, write_max);
+    let trim_min = cmp::max(lower as i64, write_min);
+    let trim_max = cmp::min(upper as i64, write_max);
 
     // The write may fall entirely outside of the range, in which case nothing is written.
     let Some(trim_size) = trim_max
@@ -447,10 +456,10 @@ fn set_unaligned_oob(
     };
     debug_assert!(trim_size as u64 <= size as u64);
 
-    let min_shift = trim_min - offset;
+    let min_shift = (trim_min - offset) as u32;
     let trim_value = trim_size.mask(value >> min_shift);
 
-    set_unaligned_inbounds(heap, trim_min, trim_value, trim_size) << min_shift
+    set_unaligned_inbounds(heap, trim_min as u64, trim_value, trim_size) << min_shift
 }
 
 /// Set `size` bits at an unaligned `offset` in the heap.
@@ -1241,7 +1250,7 @@ impl BytecodeInstruction for TvSetRelative {
             std::hint::cold_path();
             set_unaligned_oob(
                 heap,
-                offset,
+                relative_offset(base, bit_offset),
                 value,
                 size,
                 base + lower_bound as u64,
@@ -1344,13 +1353,20 @@ impl BytecodeInstruction for FvSetRelative {
                 (
                     set_unaligned_oob(
                         heap,
-                        offset,
+                        relative_offset(base, bit_offset),
                         spc,
                         size,
                         base + lower_bound as u64,
                         base + upper_bound as u64,
                     ),
-                    set_unaligned_oob(heap, val_offset, val, size, val_lower, val_upper),
+                    set_unaligned_oob(
+                        heap,
+                        relative_offset(base_val, bit_offset),
+                        val,
+                        size,
+                        val_lower,
+                        val_upper,
+                    ),
                 )
             };
         let update_mask = spc_update | val_update;
@@ -1446,7 +1462,7 @@ impl BytecodeInstruction for TvSetRelativeVarBounds {
             std::hint::cold_path();
             set_unaligned_oob(
                 heap,
-                offset,
+                relative_offset(base, bit_offset),
                 value,
                 size,
                 base + lower_bound as u64,
@@ -1566,13 +1582,20 @@ impl BytecodeInstruction for FvSetRelativeVarBounds {
                 (
                     set_unaligned_oob(
                         heap,
-                        offset,
+                        relative_offset(base, bit_offset),
                         spc,
                         size,
                         base + lower_bound as u64,
                         base + upper_bound as u64,
                     ),
-                    set_unaligned_oob(heap, val_offset, val, size, val_lower, val_upper),
+                    set_unaligned_oob(
+                        heap,
+                        relative_offset(base_val, bit_offset),
+                        val,
+                        size,
+                        val_lower,
+                        val_upper,
+                    ),
                 )
             };
         let update_mask = spc_update | val_update;
@@ -1592,7 +1615,7 @@ impl BytecodeInstruction for FvSetRelativeVarBounds {
 fn set_heap_wide<const FOUR_VALUE: bool>(
     rd: Reg,
     rs: Reg,
-    offset: u32,
+    offset: i32,
     size: VectorSize,
     base: u64,
     base_size: VectorSize,
@@ -1630,28 +1653,64 @@ fn set_heap_wide<const FOUR_VALUE: bool>(
         base_num_words * num_planes,
     );
 
-    set_with_mask(
-        update_mask,
-        dst,
-        &scratch_src[..src_num_words],
-        offset as u64,
-        size,
-        clip_start as u64,
-        clip_size,
-    );
-    if FOUR_VALUE {
-        let val_offset = HeapAlignment::spc_offset_to_val_offset(base_spread, offset as u64);
-        let val_clip_start =
-            HeapAlignment::spc_offset_to_val_offset(base_spread, clip_start as u64);
+    let set_planes = |update_mask: &mut [u64], dst: &mut [u64], src: &[u64], offset: u64, size| {
+        let src_num_words = src.len() / num_planes;
         set_with_mask(
             update_mask,
             dst,
-            &scratch_src[src_num_words..],
-            val_offset,
+            &src[..src_num_words],
+            offset,
             size,
-            val_clip_start,
+            u64::from(clip_start),
             clip_size,
         );
+        if FOUR_VALUE {
+            let val_offset = HeapAlignment::spc_offset_to_val_offset(base_spread, offset);
+            let val_clip_start =
+                HeapAlignment::spc_offset_to_val_offset(base_spread, u64::from(clip_start));
+            set_with_mask(
+                update_mask,
+                dst,
+                &src[src_num_words..],
+                val_offset,
+                size,
+                val_clip_start,
+                clip_size,
+            );
+        }
+    };
+
+    if let Ok(offset) = u32::try_from(offset) {
+        set_planes(update_mask, dst, scratch_src, u64::from(offset), size);
+    } else {
+        // @NOTE: The write starts before the signal, which is rare. Only the source bits from
+        // `skip` onwards can land in the signal, so write those at the start of the signal and
+        // move their update mask back into place.
+        std::hint::cold_path();
+        let skip = offset.unsigned_abs();
+        if let Some(rem_size) = size.get().checked_sub(skip).and_then(VectorSize::new) {
+            let rem_num_words = rem_size.get().div_ceil(64) as usize;
+            let mut rem_src = vec![0u64; rem_num_words * num_planes];
+            for plane in 0..num_planes {
+                copy_shifted_bits(
+                    &mut rem_src[plane * rem_num_words..][..rem_num_words],
+                    0,
+                    &scratch_src[plane * src_num_words..][..src_num_words],
+                    u64::from(skip),
+                    u64::from(size.get()),
+                );
+            }
+
+            let mut rem_update_mask = vec![0u64; rem_num_words];
+            set_planes(&mut rem_update_mask, dst, &rem_src, 0, rem_size);
+            copy_shifted_bits(
+                update_mask,
+                u64::from(skip),
+                &rem_update_mask,
+                0,
+                u64::from(rem_size.get()),
+            );
+        }
     }
 
     state
@@ -1738,7 +1797,11 @@ macro_rules! impl_set_heap {
                 } else {
                     src_size
                 };
-                let offset = if $partial { additional_slots[3].0 } else { 0 };
+                let offset = if $partial {
+                    additional_slots[3].0 as i32
+                } else {
+                    0
+                };
 
                 set_heap_wide::<$four_value>(
                     rd,
@@ -1834,7 +1897,7 @@ macro_rules! impl_set_heap_relative {
                 let bound_width = additional_slots[2].0;
                 let src_size = additional_slots[3].unwrap_size();
                 let base_size = additional_slots[4].unwrap_size();
-                let offset = offset.get(regs[roff]) as u32;
+                let offset = offset.get(regs[roff]) as u32 as i32;
 
                 let lower_bound = regs[rlb] as u32;
                 let upper_bound = lower_bound.saturating_add(bound_width - 1);

@@ -1677,7 +1677,7 @@ fn lower_instruction(
             // T4:    IMM (ADDR / VAL / SPC)
             // T5:    IMM (VAL)
 
-            // @Incorrect: This ignores that out-of-bounds slices should give X.
+            // The offset is a signed 32-bit integer. Bits outside of the source are `x`.
             let dst_size = gl.vars.size(*dst);
             let src_size = gl.vars.size(*src);
 
@@ -2148,7 +2148,6 @@ fn lower_instruction(
 
             let dst_size = gl.vars.size(*dst);
             let signal_size = gl.signals[*signal].size;
-            assert!(dst_size <= signal_size);
 
             let mut branch_offset: Option<Reg> = None;
             let mut rbounds_offset = match bounds {

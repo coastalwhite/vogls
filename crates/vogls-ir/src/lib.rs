@@ -12,7 +12,7 @@ mod variable;
 pub mod vcd;
 pub mod watchers;
 
-use std::fmt;
+use std::{cmp, fmt};
 use std::num::NonZeroU32;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
 pub use vogls_bits as bits;
@@ -985,7 +985,7 @@ pub enum Instruction {
     /// Any out-of-bounds bits are filled with `x` (as opposed to [`Instruction::SliceImm`] which
     /// fills with `0`). If the `offset` contains `x` or `z`, the output is full `x`.
     ///
-    /// The `offset` variable is always 32-bits.
+    /// The `offset` variable is a signed 32-bit integer, so the slice may start before `src`.
     ///
     /// (dst, src, offset)
     Slice(VariableKey, VariableKey, VariableKey),
@@ -1028,6 +1028,13 @@ pub enum Instruction {
     /// Store the 64-bit simulation time when a signal was last updated.
     LastUpdateTime(VariableKey, SignalKey),
     Probe(VariableKey, SignalKey, u32),
+    /// Probe the size of `dst` bits of a signal starting at the `offset`.
+    ///
+    /// The `offset` variable is a signed 32-bit integer, so the probe may start before the
+    /// signal. Bits outside of the signal or outside of the `bounds` read as `x`. If the `offset`
+    /// contains `x` or `z`, the output is full `x`.
+    ///
+    /// (dst, signal, offset, bounds)
     ProbeSlice(VariableKey, SignalKey, VariableKey, SignalBounds),
 
     /// Update the value of a signal, poking it if the value is different than before.
@@ -1035,6 +1042,13 @@ pub enum Instruction {
     /// A drive can be a "partial" drive, meaning that the source value is offset by a certain
     /// amount of bits, and no bits beyond a certain point will be affected.
     Drive(VariableKey, SignalKey, VariableKey, u32),
+    /// Drive `src` into a signal starting at the `offset`.
+    ///
+    /// The `offset` variable is a signed 32-bit integer, so the drive may start before the
+    /// signal. Bits outside of the signal or outside of the `bounds` are not driven. If the
+    /// `offset` contains `x` or `z`, nothing is driven.
+    ///
+    /// (dst, signal, src, offset, bounds)
     DriveSlice(
         VariableKey,
         SignalKey,
@@ -2658,6 +2672,27 @@ impl SignalSlice {
         self.lsb() <= other.msb() && other.lsb() <= self.msb()
     }
 
+    /// Clip the `width` bits starting at the signed `offset` to this slice.
+    ///
+    /// Returns the bits that fall within this slice and the offset of the first of those bits
+    /// relative to `offset`, or `None` if none of the bits fall within this slice.
+    pub fn clip_signed(self, offset: i32, width: VectorSize) -> Option<(SignalSlice, u32)> {
+        let offset = i64::from(offset);
+        let lsb = i64::from(self.lsb());
+        let start = cmp::max(offset, lsb);
+        let end = cmp::min(
+            offset + i64::from(width.get()),
+            lsb + i64::from(self.width().get()),
+        );
+        if start >= end {
+            return None;
+        }
+
+        let width = VectorSize::new((end - start) as u32)?;
+        let clipped = SignalSlice::from_width(start as u32, width)?;
+        Some((clipped, (start - offset) as u32))
+    }
+
     pub fn overlapping_slice(self, other: Self) -> Option<SignalSlice> {
         Self::new(self.msb().min(other.msb()), self.lsb().max(other.lsb()))
     }
@@ -2668,5 +2703,15 @@ impl SignalSlice {
 
     pub fn to_range_inclusive(&self) -> std::ops::RangeInclusive<u32> {
         self.lsb()..=self.msb()
+    }
+}
+
+/// Slice `width` bits of `src` starting at the signed `offset`. Bits outside of `src` are `x`.
+pub fn slicex_signed(src: &Bits, offset: i32, width: VectorSize) -> Bits {
+    match SignalSlice::with_end(src.size()).clip_signed(offset, width) {
+        None => Bits::new_unknown(width),
+        Some((in_bounds, 0)) if in_bounds.width() == width => src.slicex(in_bounds.lsb(), width),
+        Some((in_bounds, rel_offset)) => Bits::new_unknown(width)
+            .set_slice(rel_offset, &src.slicex(in_bounds.lsb(), in_bounds.width())),
     }
 }

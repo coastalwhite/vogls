@@ -1268,21 +1268,24 @@ fn dyn_slice_read(
         let hi_c = b.ins().select(cond, hi_sh, zero);
         b.ins().bor(lo_sh, hi_c)
     };
+    // The bits of the window that are inside of the source, which are the low
+    // `min(d_size, s_size - off)` bits: `off <= diff ? mask : mask >> (off - diff)`. The window may
+    // be wider than the source, so `diff` is signed. Bits outside of the source are `x`.
+    let diff = i64::from(s_size) - i64::from(d_size);
+    let le = b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, off, diff);
+    let mc = b.ins().iconst(I64, d_mask);
+    let over = b.ins().iadd_imm_s(off, -diff);
+    let sh = b.ins().ushr(mc, over);
+    let in_range = b.ins().select(le, mc, sh);
+
     let val_raw = funnel(b, val_ptr);
-    let val_m = b.ins().band_imm_u(val_raw, d_mask);
-    let diff = s_size - d_size;
+    let val_m = b.ins().band(val_raw, in_range);
     let spc_raw = if let Some(sp) = spc_ptr {
         let f = funnel(b, sp);
-        b.ins().band_imm_u(f, d_mask)
+        b.ins().band(f, in_range)
     } else {
-        // Two-value source: known in-range mask = off<=diff ? mask : mask>>(off-diff).
-        let le = b
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, off, diff as i64);
-        let mc = b.ins().iconst(I64, d_mask);
-        let over = b.ins().iadd_imm_u(off, -(diff as i64));
-        let sh = b.ins().ushr(mc, over);
-        b.ins().select(le, mc, sh)
+        // A two-value source is known wherever it is in range.
+        in_range
     };
     let zero = b.ins().iconst(I64, 0);
     let oob = b

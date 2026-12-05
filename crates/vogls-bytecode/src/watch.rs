@@ -386,19 +386,22 @@ impl BytecodeInstruction for HeapShiftReduceOrRel {
         debug_assert!(lower_bound <= upper_bound);
         let size = size.get(&mut 2, additional_slots);
 
-        // Exclusive range.
-        let src_start = (regs[roff] & 0xFFFF_FFFF) as u32;
-        let src_end = src_start.wrapping_add(size.get());
+        // Exclusive range. The write starts at a signed 32-bit offset.
+        let src_start = i64::from(regs[roff] as u32 as i32);
+        let src_end = src_start + i64::from(size.get());
 
-        let clamped_start = cmp::max(lower_bound, src_start);
-        let clamped_end = cmp::min(upper_bound.wrapping_add(1), src_end);
+        let clamped_start = cmp::max(i64::from(lower_bound), src_start);
+        let clamped_end = cmp::min(i64::from(upper_bound) + 1, src_end);
 
-        let Some(bit_length) = VectorSize::new(clamped_end.saturating_sub(clamped_start)) else {
+        let Some(bit_length) = u32::try_from(clamped_end - clamped_start)
+            .ok()
+            .and_then(VectorSize::new)
+        else {
             regs[rd] = 0;
             return;
         };
 
-        let offset = clamped_start - src_start;
+        let offset = (clamped_start - src_start) as u32;
         let bit_offset = regs[rs] + offset as u64;
         let heap = state.heap.0.as_mut();
         let reduce_or = heap_offset_reduce_or(heap, bit_offset, bit_length);
@@ -685,20 +688,22 @@ impl BytecodeInstruction for ShiftReduceOr {
             upper_bound6,
         } = self;
 
-        // Exclusive range.
-        let src_start = (regs[roff] & 0xFFFF_FFFF) as u32;
-        let src_end = src_start.wrapping_add(64);
+        // Exclusive range. The write starts at a signed 32-bit offset.
+        let src_start = i64::from(regs[roff] as u32 as i32);
+        let src_end = src_start + 64;
 
-        let clamped_start = cmp::max(lower_bound6 as u32, src_start);
-        let clamped_end = cmp::min(upper_bound6.wrapping_add(1) as u32, src_end);
+        let clamped_start = cmp::max(i64::from(lower_bound6), src_start);
+        let clamped_end = cmp::min(i64::from(upper_bound6) + 1, src_end);
 
-        let Some(bit_length) = SixBitSize::new(clamped_end.saturating_sub(clamped_start) as u8)
+        let Some(bit_length) = u8::try_from(clamped_end - clamped_start)
+            .ok()
+            .and_then(SixBitSize::new)
         else {
             regs[rd] = 0;
             return;
         };
 
-        let offset = clamped_start - src_start;
+        let offset = (clamped_start - src_start) as u32;
         let reduce_or = bit_length.mask(regs[rs] >> offset) != 0;
         regs[rd] = u64::from(reduce_or);
     }
@@ -785,20 +790,22 @@ impl BytecodeInstruction for ShiftReduceOrOutlined {
         let lower_bound = additional_slots[0].0;
         let upper_bound = additional_slots[1].0;
 
-        // Exclusive range.
-        let src_start = (regs[roff] & 0xFFFF_FFFF) as u32;
-        let src_end = src_start.wrapping_add(64);
+        // Exclusive range. The write starts at a signed 32-bit offset.
+        let src_start = i64::from(regs[roff] as u32 as i32);
+        let src_end = src_start + 64;
 
-        let clamped_start = cmp::max(lower_bound, src_start);
-        let clamped_end = cmp::min(upper_bound.wrapping_add(1), src_end);
+        let clamped_start = cmp::max(i64::from(lower_bound), src_start);
+        let clamped_end = cmp::min(i64::from(upper_bound) + 1, src_end);
 
-        let Some(bit_length) = SixBitSize::new(clamped_end.saturating_sub(clamped_start) as u8)
+        let Some(bit_length) = u8::try_from(clamped_end - clamped_start)
+            .ok()
+            .and_then(SixBitSize::new)
         else {
             regs[rd] = 0;
             return;
         };
 
-        let offset = clamped_start - src_start;
+        let offset = (clamped_start - src_start) as u32;
         let reduce_or = bit_length.mask(regs[rs] >> offset) != 0;
         regs[rd] = u64::from(reduce_or);
     }

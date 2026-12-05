@@ -39,8 +39,8 @@ module tb;
         $vogls_assert_eq($vogls_drive(r[$vogls_blackbox(100) +: 8], 8'hFF), 8'h00);
         $vogls_assert_eq(r, 32'h0000_0000);
 
-        $vogls_assert_eq($vogls_drive(r[$vogls_blackbox(-4) +: 8], 8'hFF), 8'h00);
-        $vogls_assert_eq(r, 32'h0000_0000);
+        $vogls_assert_eq($vogls_drive(r[$vogls_blackbox(-4) +: 8], 8'hFF), 8'hF0);
+        $vogls_assert_eq(r, 32'h0000_000F);
 
         w = 0;
         $vogls_assert_eq($vogls_drive(w[$vogls_blackbox(8) +: 8], 8'hAB), 8'hAB);
@@ -108,14 +108,17 @@ module tb;
         $vogls_assert_eq($vogls_drive(w[$vogls_blackbox(256) +: 64], 64'hFFFFFFFFFFFFFFFF), 64'h0);
         $vogls_assert_eq(w, 192'h0);
 
-        $vogls_assert_eq($vogls_drive(w[$vogls_blackbox(-4) +: 8], 8'hFF), 8'h00);
-        $vogls_assert_eq(w, 192'h0);
+        // A write that starts before the signal writes the bits that are inside of it.
+        $vogls_assert_eq($vogls_drive(w[$vogls_blackbox(-4) +: 8], 8'hFF), 8'hF0);
+        $vogls_assert_eq(w, 192'hF);
 
+        w = 0;
         $vogls_assert_eq(
             $vogls_drive(w[$vogls_blackbox(-32) +: 128], {64'hAAAAAAAAAAAAAAAA, 64'h5555555555555555}),
-            128'h0);
-        $vogls_assert_eq(w, 192'h0);
+            128'haaaaaaaaaaaaaaaa_55555555_00000000);
+        $vogls_assert_eq(w, 192'h0000000000000000_00000000aaaaaaaa_aaaaaaaa55555555);
 
+        w = 0;
         $vogls_assert_eq(
             $vogls_drive(w[$vogls_blackbox(-200) +: 128], {64'hAAAAAAAAAAAAAAAA, 64'h5555555555555555}),
             128'h0);

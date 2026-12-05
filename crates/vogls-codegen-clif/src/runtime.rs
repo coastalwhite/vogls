@@ -474,8 +474,11 @@ extern "C" fn wide_slice(
     unsafe {
         let d = std::slice::from_raw_parts_mut(dst, dst_words);
         let s = std::slice::from_raw_parts(src, src_words);
-        if lower != 0 || upper != u32::MAX {
-            ll_slice_bounded(d, s, offset, ds, ss, src_is_fv, fill_x, lower, upper);
+        // The offset is a signed 32-bit integer. A slice that starts before the source is
+        // bounded by it.
+        let signed_offset = offset as i32;
+        if lower != 0 || upper != u32::MAX || signed_offset < 0 {
+            ll_slice_bounded(d, s, signed_offset, ds, ss, src_is_fv, fill_x, lower, upper);
         } else if src_is_fv {
             fv_ll_slice(d, s, offset, ds, ss, fill_x);
         } else {
