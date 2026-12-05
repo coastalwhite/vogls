@@ -456,6 +456,8 @@ fn constant_propagate_instruction(
                         assign_constant!(dst, value);
                     };
 
+                    // @NOTE: The offset is a signed 32-bit integer. A negative offset is a huge
+                    // `u32`, so it is never folded here.
                     let src_size = vars.size(src);
                     if offset <= src_size.get() - dst_size.get() {
                         fn maybe_cast_mode(

@@ -3092,7 +3092,6 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                             let truthy_val = op_val!(truthy);
                                             let truthy_spc = op_spc!(truthy);
                                             let falsy_val = op_val!(falsy);
-    /// The value of a 32-bit vector without `x` or `z` as a signed integer.
                                             let falsy_spc = op_spc!(falsy);
 
                                             let (merge_val, merge_spc) = clif_select_merge(
