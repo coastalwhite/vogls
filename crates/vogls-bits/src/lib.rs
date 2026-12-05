@@ -1559,6 +1559,9 @@ impl<'a> BitsRef<'a> {
             _ => None,
         }
     }
+    pub fn extract_exact_i32(&self) -> Option<i32> {
+        self.extract_exact_u32().map(|v| v as i32)
+    }
     pub fn extract_exact_u64(&self) -> Option<u64> {
         assert_eq!(self.size().get(), 64);
         match self.as_data_ref() {

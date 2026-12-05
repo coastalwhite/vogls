@@ -9,7 +9,7 @@ use crate::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification, BinaryOp,
     GlobalContext, Instruction, LogicMode, ProcessKey, ResizeOp, SCALAR_VSIZE, SelectImmArm,
     SelectMerge, ShiftImmOp, ShiftImmOpSimplification, Signal, SignalBounds, SignalKey,
-    SignalSlice, Time, UnaryOp, VariableKey, VariableMap,
+    SignalSlice, Time, UnaryOp, VariableKey, VariableMap, slicex_signed,
 };
 
 pub fn constant_propagation(
@@ -438,9 +438,9 @@ fn constant_propagate_instruction(
             match (src_bits, offset_bits) {
                 (Some(l), Some(r)) => {
                     let dst_size = vars.size(dst);
-                    let value = match r.extract_exact_u32() {
+                    let value = match r.extract_exact_i32() {
                         None => Bits::new_unknown(dst_size),
-                        Some(offset) => l.slicex(offset, dst_size),
+                        Some(offset) => slicex_signed(l, offset, dst_size),
                     };
                     assign_constant!(dst, value);
                 }
@@ -725,7 +725,7 @@ fn constant_propagate_instruction(
             let offset_bits = get!(offset);
             match offset_bits.as_ref() {
                 None => {}
-                Some(b) => match b.extract_exact_u32() {
+                Some(b) => match b.extract_exact_i32() {
                     None => assign_constant!(dst, Bits::new_unknown(vars.size(dst))),
                     Some(offset) => {
                         let SignalBounds::Constant(bounds) = bounds else {
@@ -736,13 +736,11 @@ fn constant_propagate_instruction(
                         let signal = &signals[signal_key];
 
                         // Identify what part of the probe is in-bounds.
-                        let written = SignalSlice::from_width(offset, dst_size)
-                            .and_then(|write| write.overlapping_slice(bounds))
-                            .and_then(|write| {
-                                write.overlapping_slice(SignalSlice::with_end(signal.size))
-                            });
+                        let written = bounds
+                            .overlapping_slice(SignalSlice::with_end(signal.size))
+                            .and_then(|bounds| bounds.clip_signed(offset, dst_size));
 
-                        let Some(written) = written else {
+                        let Some((written, _)) = written else {
                             // The probe is entirely out-of-bounds, so nothing is read.
                             let bits = match dst.mode() {
                                 LogicMode::TwoValue => Bits::new_zeroed(dst_size),
@@ -757,6 +755,7 @@ fn constant_propagate_instruction(
                             //
                             // @NOTE: A probe has the mode of its signal, while a slice is always
                             // four-valued.
+                            let offset = written.lsb();
                             if dst.mode() == signal.mode {
                                 additional.push(I::Probe(dst, signal_key, offset));
                             } else {
@@ -805,7 +804,7 @@ fn constant_propagate_instruction(
             let offset_bits = get!(offset);
             match offset_bits.as_ref() {
                 None => {}
-                Some(b) => match b.extract_exact_u32() {
+                Some(b) => match b.extract_exact_i32() {
                     None => {}
                     Some(offset) => {
                         let SignalBounds::Constant(bounds) = bounds else {
@@ -816,13 +815,11 @@ fn constant_propagate_instruction(
                         let src_size = vars.size(src);
 
                         // Identify what part of the drive is in-bounds.
-                        let written = SignalSlice::from_width(offset, src_size)
-                            .and_then(|write| write.overlapping_slice(bounds))
-                            .and_then(|write| {
-                                write.overlapping_slice(SignalSlice::with_end(signal_size))
-                            });
+                        let written = bounds
+                            .overlapping_slice(SignalSlice::with_end(signal_size))
+                            .and_then(|bounds| bounds.clip_signed(offset, src_size));
 
-                        let Some(written) = written else {
+                        let Some((written, _)) = written else {
                             // The write is entirely out-of-bounds, so nothing is driven.
                             additional.push(I::Constant(dst, Bits::new_zeroed(src_size)));
                             return PropagateResult { replace: true };
@@ -830,7 +827,7 @@ fn constant_propagate_instruction(
 
                         if written.width() == src_size {
                             // Entire drive is in-bounds.
-                            additional.push(I::Drive(dst, signal, src, offset));
+                            additional.push(I::Drive(dst, signal, src, written.lsb()));
                             return PropagateResult { replace: true };
                         }
 

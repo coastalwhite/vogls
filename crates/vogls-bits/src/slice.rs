@@ -296,7 +296,7 @@ pub fn set_bit_range(words: &mut [u64], start: u32, end: u32) {
     }
 }
 
-/// Slice `dst_size` bits starting at bit `offset` out of `src` into `dst`.
+/// Slice `dst_size` bits starting at the signed bit `offset` out of `src` into `dst`.
 ///
 /// Only the source bits inside the inclusive range `lower..=upper` and inside the source are
 /// read. All other bits of the slice are X when `fill_with_x`, and 0 otherwise. A four-value
@@ -305,7 +305,7 @@ pub fn set_bit_range(words: &mut [u64], start: u32, end: u32) {
 pub fn ll_slice_bounded(
     dst: &mut [u64],
     src: &[u64],
-    offset: u32,
+    offset: i32,
     dst_size: VectorSize,
     src_size: VectorSize,
     src_is_fv: bool,
@@ -317,14 +317,17 @@ pub fn ll_slice_bounded(
     let dst_plane_words = dst_size.get().div_ceil(64) as usize;
 
     // The bits of the source which can be read, as the range `start..end`. They land at bit
-    // `shift` of the slice.
-    let start = u32::max(offset, lower);
-    let end = offset
-        .saturating_add(dst_size.get())
-        .min(upper.saturating_add(1))
-        .min(src_size.get())
-        .max(start);
-    let shift = start - offset;
+    // `shift` of the slice. An empty range reads nothing.
+    let offset = i64::from(offset);
+    let start = offset.max(i64::from(lower));
+    let end = (offset + i64::from(dst_size.get()))
+        .min(i64::from(upper) + 1)
+        .min(i64::from(src_size.get()));
+    let (start, end, shift) = if start < end {
+        (start as u32, end as u32, (start - offset) as u32)
+    } else {
+        (0, 0, 0)
+    };
 
     dst.fill(0);
     let (dst_spc, dst_val) = if src_is_fv | fill_with_x {

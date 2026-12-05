@@ -3092,6 +3092,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                             let truthy_val = op_val!(truthy);
                                             let truthy_spc = op_spc!(truthy);
                                             let falsy_val = op_val!(falsy);
+    /// The value of a 32-bit vector without `x` or `z` as a signed integer.
                                             let falsy_spc = op_spc!(falsy);
 
                                             let (merge_val, merge_spc) = clif_select_merge(
@@ -3261,16 +3262,15 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         let dst_size = gl.vars.size(*dst);
                         let src_size = gl.vars.size(*src);
 
+                        // The offset is a signed 32-bit integer.
                         let offset_val = get(b, *offset);
+                        let offset_val = sext_offset(b, offset_val);
 
                         // Guard (predictable branch) and fill destination with `x` if
-                        // - `offset >= src_size` (which guards against shift overflow)
+                        // - no bit of the slice is in range (which guards against shift
+                        //   overflow)
                         // - `offset` contains `x` or `z`.
-                        let all_x = b.ins().icmp_imm_u(
-                            IntCC::UnsignedGreaterThanOrEqual,
-                            offset_val,
-                            src_size.get() as i64,
-                        );
+                        let all_x = slice_misses(b, offset_val, src_size.get(), dst_size.get());
                         let all_x = match offset.mode() {
                             LogicMode::TwoValue => all_x,
                             LogicMode::FourValue => {
@@ -3290,6 +3290,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         b.ins().brif(all_x, all_x_bb, &[], slice_guarded_bb, &[]);
 
                         b.switch_to_block(slice_guarded_bb);
+                        let (read_off, lshift) = split_signed_offset(b, offset_val);
                         match (
                             SixBitSize::from_vector_size(dst_size),
                             SixBitSize::from_vector_size(src_size),
@@ -3297,10 +3298,8 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             (Some(_), Some(_)) => {
                                 // Value plane.
                                 let src_val = get(b, *src);
-                                let mut dst_val = b.ins().ushr(src_val, offset_val);
-                                if dst_size < src_size {
-                                    dst_val = maskv(b, dst_val, dst_size.get());
-                                }
+                                let dst_val = b.ins().ushr(src_val, read_off);
+                                let dst_val = shift_into_place(b, dst_val, lshift, dst_size.get());
                                 b.def_var(vmap[dst], dst_val);
                                 // Special plane.
                                 let src_spc = match src.mode() {
@@ -3309,10 +3308,8 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                     }
                                     LogicMode::FourValue => spc_get(b, *src),
                                 };
-                                let mut dst_spc = b.ins().ushr(src_spc, offset_val);
-                                if dst_size < src_size {
-                                    dst_spc = maskv(b, dst_spc, dst_size.get());
-                                }
+                                let dst_spc = b.ins().ushr(src_spc, read_off);
+                                let dst_spc = shift_into_place(b, dst_spc, lshift, dst_size.get());
                                 b.def_var(spc_map[dst], dst_spc);
                             }
                             _ => {
@@ -3353,7 +3350,6 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                     let s_size = sz(*src);
                                     let src_nwords = nwords(s_size);
                                     let loc = wide_map[src];
-                                    let off = rv(b, *offset, 0);
                                     let off_known = if is_fv(*offset) {
                                         let os = rs(b, *offset, 0);
                                         b.ins().icmp_imm_u(IntCC::Equal, os, mask_of(sz(*offset)))
@@ -3369,8 +3365,10 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                         (vp, None)
                                     };
                                     let (val, spc) = dyn_slice_read(
-                                        b, val_ptr, spc_ptr, off, off_known, s_size, d_size, 0,
+                                        b, val_ptr, spc_ptr, read_off, off_known, s_size, d_size, 0,
                                     );
+                                    let val = shift_into_place(b, val, lshift, d_size);
+                                    let spc = shift_into_place(b, spc, lshift, d_size);
                                     wv(b, *dst, 0, val);
                                     ws(b, *dst, 0, spc);
                                 }
@@ -3755,7 +3753,9 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         let heap = params.heap_ptr;
                         let src_nwords = nwords(signal_size.get());
                         let base_word = href.offset.bit_offset / 64;
+                        // The offset is a signed 32-bit integer.
                         let off = get(b, *offset);
+                        let off = sext_offset(b, off);
 
                         let elem = match bounds {
                             SignalBounds::Constant(_) => None,
@@ -3780,11 +3780,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         // range, or (four-value offset) the offset has any x/z bit. Guard
                         // it with an explicit (predictable) branch so the in-range extract
                         // needs no per-read oob/known selects.
-                        let all_x = b.ins().icmp_imm_u(
-                            IntCC::UnsignedGreaterThanOrEqual,
-                            off,
-                            signal_size.get() as i64,
-                        );
+                        let all_x = slice_misses(b, off, signal_size.get(), dst_size.get());
                         let all_x = if offset.mode().is_four_value() {
                             let os = spc_get(b, *offset);
                             let special =
@@ -3799,10 +3795,8 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             Some((lower, end)) => {
                                 let slice_end = b.ins().iadd_imm_s(off, dst_size.get() as i64);
                                 let below =
-                                    b.ins()
-                                        .icmp(IntCC::UnsignedLessThanOrEqual, slice_end, lower);
-                                let above =
-                                    b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, off, end);
+                                    b.ins().icmp(IntCC::SignedLessThanOrEqual, slice_end, lower);
+                                let above = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, off, end);
                                 let empty =
                                     b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, lower, end);
                                 let missed = b.ins().bor(below, above);
@@ -3820,6 +3814,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         // Offset in range: read dst_size bits at `off`. The guard is
                         // shared, but a wide dst needs the multi-word extraction.
                         b.switch_to_block(probe_bb);
+                        let (read_off, lshift) = split_signed_offset(b, off);
                         if SixBitSize::from_vector_size(dst_size).is_none() {
                             let src_ptr = b.ins().iadd_imm_u(heap, (base_word * 8) as i64);
                             let off_known = if is_fv(*offset) {
@@ -3856,26 +3851,28 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             let bshift = (href.offset.bit_offset % 64) as i64;
                             let word = href.offset.bit_offset / 64;
                             let loaded = b.ins().load(I64, mem(), heap, (word * 8) as i32);
-                            let base_off = b.ins().iadd_imm_u(off, bshift);
+                            let base_off = b.ins().iadd_imm_u(read_off, bshift);
                             let s0 = b.ins().ushr(loaded, base_off);
                             let spc_raw = b.ins().band_imm_u(s0, d_mask);
-                            let val_off =
-                                b.ins().iadd_imm_u(off, bshift + signal_size.get() as i64);
+                            let val_off = b
+                                .ins()
+                                .iadd_imm_u(read_off, bshift + signal_size.get() as i64);
                             let v0 = b.ins().ushr(loaded, val_off);
                             let val_raw = b.ins().band_imm_u(v0, d_mask);
-                            // in-range mask: off<=diff ? mask : mask>>(off-diff).
-                            let diff = signal_size.get() - dst_size.get();
-                            let le = b.ins().icmp_imm_u(
-                                IntCC::UnsignedLessThanOrEqual,
-                                off,
-                                diff as i64,
-                            );
+                            // in-range mask: off<=diff ? mask : mask>>(off-diff). The read may
+                            // be wider than the signal, so `diff` is signed.
+                            let diff = i64::from(signal_size.get()) - i64::from(dst_size.get());
+                            let le =
+                                b.ins()
+                                    .icmp_imm_s(IntCC::SignedLessThanOrEqual, read_off, diff);
                             let mc = b.ins().iconst(I64, d_mask);
-                            let over = b.ins().iadd_imm_u(off, -(diff as i64));
+                            let over = b.ins().iadd_imm_s(read_off, -diff);
                             let sh = b.ins().ushr(mc, over);
                             let inr = b.ins().select(le, mc, sh);
                             let val = b.ins().band(val_raw, inr);
                             let spc = b.ins().band(spc_raw, inr);
+                            let val = shift_into_place(b, val, lshift, dst_size.get());
+                            let spc = shift_into_place(b, spc, lshift, dst_size.get());
                             b.def_var(vmap[dst], val);
                             b.def_var(spc_map[dst], spc);
                         } else {
@@ -3895,12 +3892,14 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 b,
                                 val_ptr,
                                 spc_ptr,
-                                off,
+                                read_off,
                                 known,
                                 signal_size.get(),
                                 dst_size.get(),
                                 (href.offset.bit_offset % 64) as u32,
                             );
+                            let val = shift_into_place(b, val, lshift, dst_size.get());
+                            let spc = shift_into_place(b, spc, lshift, dst_size.get());
                             b.def_var(vmap[dst], val);
                             b.def_var(spc_map[dst], spc);
                         }
@@ -3909,9 +3908,9 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         {
                             // The bits of the slice outside the bounds are `x`. The guard
                             // ensured the slice overlaps the bounds, so `1 <= width <= 64`.
-                            let start = b.ins().umax(lower, off);
+                            let start = b.ins().smax(lower, off);
                             let slice_end = b.ins().iadd_imm_s(off, dst_size.get() as i64);
-                            let stop = b.ins().umin(end, slice_end);
+                            let stop = b.ins().smin(end, slice_end);
                             let lo = b.ins().isub(start, off);
                             let width = b.ins().isub(stop, start);
                             let ones = b.ins().iconst(I64, -1);
@@ -4611,8 +4610,11 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         let post_oob_check = b.create_block();
                         let post_drive = b.create_block();
 
+                        // The offset is a signed 32-bit integer, so the drive may start before
+                        // the signal.
                         let offset_key = *offset;
                         let offset = get(b, offset_key);
+                        let offset = sext_offset(b, offset);
 
                         // The bits that may be written, as `lower..end`.
                         let elem = match bounds {
@@ -4719,15 +4721,16 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 b.ins()
                                     .icmp_imm_u(IntCC::Equal, offset, condition.offset as i64)
                             } else {
-                                let lb = b.ins().icmp_imm_u(
+                                // The drive writes `offset..offset + src_size`.
+                                let lb = b.ins().icmp_imm_s(
                                     IntCC::SignedLessThanOrEqual,
                                     offset,
                                     condition.offset as i64 - src_size.get() as i64,
                                 );
-                                let ub = b.ins().icmp_imm_u(
-                                    IntCC::SignedGreaterThanOrEqual,
+                                let ub = b.ins().icmp_imm_s(
+                                    IntCC::SignedGreaterThan,
                                     offset,
-                                    condition.offset as i64 + src_size.get() as i64,
+                                    condition.offset as i64,
                                 );
                                 let oob = b.ins().bor(lb, ub);
                                 b.ins().bnot(oob)
@@ -7425,4 +7428,39 @@ fn register_planes(bits: &vogls_bits::Bits) -> (u64, u64) {
         R::SeparateFv(items) => (items[0], items[1]),
         R::SeparateTv(items) => (mask, items[0]),
     }
+}
+
+/// Sign-extend the signed 32-bit offset held in the low bits of a 64-bit value.
+fn sext_offset(b: &mut FunctionBuilder, off: Value) -> Value {
+    let off = b.ins().ireduce(types::I32, off);
+    b.ins().sextend(I64, off)
+}
+
+/// Whether a slice of `width` bits at the signed offset `off` misses all `size` bits.
+fn slice_misses(b: &mut FunctionBuilder, off: Value, size: u32, width: u32) -> Value {
+    let after = b
+        .ins()
+        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, off, i64::from(size));
+    let end = b.ins().iadd_imm_s(off, i64::from(width));
+    let before = b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, end, 0);
+    b.ins().bor(after, before)
+}
+
+/// Split a signed offset into the non-negative offset to read at and the number of bits to shift
+/// the read value left by to put it in place. A negative offset reads at zero.
+fn split_signed_offset(b: &mut FunctionBuilder, off: Value) -> (Value, Value) {
+    let zero = b.ins().iconst(I64, 0);
+    let read_off = b.ins().smax(off, zero);
+    let neg = b.ins().ineg(off);
+    let lshift = b.ins().smax(neg, zero);
+    (read_off, lshift)
+}
+
+/// Shift a value read at a clamped offset into place and mask it to `width` bits.
+///
+/// The bits that are shifted in are zero in both planes, which is `x`. `lshift` must be less than
+/// `width`, as guaranteed by [`slice_misses`].
+fn shift_into_place(b: &mut FunctionBuilder, v: Value, lshift: Value, width: u32) -> Value {
+    let v = b.ins().ishl(v, lshift);
+    maskv(b, v, width)
 }

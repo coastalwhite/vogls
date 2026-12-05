@@ -1384,7 +1384,7 @@ impl BytecodeInstruction for HeapSlice {
         *pc += 1;
         let dst_size = dst_size.get(pc, code);
 
-        let offset = regs[roff] as u32;
+        let offset = regs[roff] as u32 as i32;
         execute_heap_slice(
             rd,
             rs,
@@ -1406,7 +1406,7 @@ impl BytecodeInstruction for HeapSlice {
 fn execute_heap_slice(
     rd: Reg,
     rs: Reg,
-    offset: u32,
+    offset: i32,
     fv: bool,
     fill_with_x: bool,
     dst_size: VectorSize,
@@ -1551,7 +1551,7 @@ impl BytecodeInstruction for HeapSliceBounds {
         *pc += 3;
         let dst_size = dst_size.get(pc, code);
 
-        let offset = regs[roff] as u32;
+        let offset = regs[roff] as u32 as i32;
         execute_heap_slice(
             rd,
             rs,
@@ -1673,7 +1673,7 @@ impl BytecodeInstruction for HeapSliceVarBounds {
         let lower_bound = regs[rlb] as u32;
         let upper_bound = lower_bound.saturating_add(bound_width - 1);
 
-        let offset = regs[roff] as u32;
+        let offset = regs[roff] as u32 as i32;
         execute_heap_slice(
             rd,
             rs,

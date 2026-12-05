@@ -326,7 +326,7 @@ pub fn index_to_i32(
     } else {
         width <= 31
     };
-    
+
     // Fast path: index is statically known to fit the index. Integers are signed 32-bit numbers
     // so that should be fine.
     if ty.is_real() || fits {

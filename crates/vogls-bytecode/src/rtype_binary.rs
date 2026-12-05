@@ -1670,8 +1670,24 @@ impl BytecodeInstruction for FvSlrx {
             }
         };
 
-        regs[rd_spc] = size.mask(regs[rs1_spc].unbounded_shr(shift));
-        regs[rd_val] = size.mask(regs[rs1_val].unbounded_shr(shift));
+        // The shift amount is a signed 32-bit integer. A negative amount shifts left. Either way,
+        // the bits that are shifted in have a cleared SPC and VAL bit, which is `x`.
+        let shift = shift as i32;
+        let (spc, val) = if shift >= 0 {
+            let shift = shift as u32;
+            (
+                regs[rs1_spc].unbounded_shr(shift),
+                regs[rs1_val].unbounded_shr(shift),
+            )
+        } else {
+            let shift = shift.unsigned_abs();
+            (
+                regs[rs1_spc].unbounded_shl(shift),
+                regs[rs1_val].unbounded_shl(shift),
+            )
+        };
+        regs[rd_spc] = size.mask(spc);
+        regs[rd_val] = size.mask(val);
     }
 }
 impl BytecodeInstruction for FvLeftShiftOr {

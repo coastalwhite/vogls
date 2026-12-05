@@ -348,14 +348,15 @@ impl BytecodeInstruction for PokeEdgeRelative {
         let target_size = target_size.get(&mut size_offset, &additional_slots[7..]);
         let source_size = source_size.get(&mut size_offset, &additional_slots[7..]);
 
-        let lower_bound = (regs[roff] & 0xFFFF_FFFF) as u32;
-        let upper_bound = lower_bound + source_size.get();
+        // The source is driven at a signed 32-bit offset, so it may start before the target.
+        let lower_bound = i64::from(regs[roff] as u32 as i32);
+        let upper_bound = lower_bound + i64::from(source_size.get());
 
-        if !(lower_bound..upper_bound).contains(&offset) {
+        if !(lower_bound..upper_bound).contains(&i64::from(offset)) {
             return;
         }
 
-        let rel_offset = offset - lower_bound;
+        let rel_offset = (i64::from(offset) - lower_bound) as u32;
         let heap = state.heap.0.as_mut();
         let base = decode_bytecode_u64(&additional_slots[..]);
 
