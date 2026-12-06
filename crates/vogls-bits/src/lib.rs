@@ -979,10 +979,12 @@ impl<'a> BitsRef<'a> {
     }
 
     pub fn eq_zero(&self) -> bool {
-        self.reduce_or() == FvLogicValue::L0
+        let mut x;
+        !self.contains_special() && as_u64_value_slice!(x, self).iter().all(|v| *v == 0)
     }
     pub fn not_eq_zero(&self) -> bool {
-        self.reduce_or() == FvLogicValue::L1
+        let mut x;
+        self.contains_special() || as_u64_value_slice!(x, self).iter().any(|v| *v != 0)
     }
     pub fn eq_one(&self) -> bool {
         !self.contains_special() && self.leading_zeroes() == self.size().get() - 1
@@ -1732,7 +1734,7 @@ impl<'a> BitsRef<'a> {
         }
 
         let size = lhs.size();
-        if rhs.is_equal_to_zero() {
+        if rhs.eq_zero() {
             if div_by_zero_is_x {
                 return (BitsRef::new_unknown(size), BitsRef::new_unknown(size));
             } else {
@@ -1865,11 +1867,6 @@ impl<'a> BitsRef<'a> {
         let poison = BitsRef::bitwise_and(&BitsRef::new_unknown(lhs.size()), &xor);
         let and = BitsRef::bitwise_and(lhs, rhs);
         BitsRef::bitwise_or(&and, &poison)
-    }
-
-    pub fn is_equal_to_zero(&self) -> bool {
-        let mut x;
-        !self.contains_special() && as_u64_value_slice!(x, self).iter().all(|v| *v == 0)
     }
 
     /// # Safety
@@ -2163,16 +2160,6 @@ impl<'a> BitsRef<'a> {
         } else {
             Self::from_boxed_slice(slf.mode, slf.size(), dst.into_boxed_slice())
         }
-    }
-
-    pub fn be_bytes_iter(&self) -> impl ExactSizeIterator<Item = Option<u8>> {
-        // @Performance
-        let size = self.size().get();
-        (0..size.div_ceil(8)).map(move |i| {
-            self.slicez(size - (i + 1) * 8, VectorSize::new(8).unwrap())
-                .as_u64()
-                .map(|v| v as u8)
-        })
     }
 
     pub fn be_byte_planes_iter(&self) -> impl ExactSizeIterator<Item = (u8, Option<u8>)> {

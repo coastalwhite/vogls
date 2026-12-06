@@ -24,13 +24,6 @@ pub const fn fv_negedge_u64(xspc: u64, xval: u64, yspc: u64, yval: u64) -> u64 {
     (xspc & xval & (!yspc | !yval)) | (!xspc & yspc & !yval)
 }
 
-pub const fn tv_posedge(before: bool, after: bool) -> bool {
-    after & !before
-}
-pub const fn tv_negedge(before: bool, after: bool) -> bool {
-    before & !after
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

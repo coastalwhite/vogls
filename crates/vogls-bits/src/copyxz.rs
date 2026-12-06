@@ -1,6 +1,3 @@
-use crate::arithmetic::{fv_pack_u64, fv_unpack_u64};
-use crate::load::load_partial_u64;
-use crate::store::store_partial_u64;
 use crate::{VectorSize, util};
 
 pub fn copy_x(src_spc: u64, src_val: u64, mask_spc: u64, mask_val: u64) -> (u64, u64) {
@@ -28,17 +25,6 @@ pub fn copy_z(src_spc: u64, src_val: u64, mask_spc: u64, mask_val: u64) -> (u64,
     let val = src_val | copy_mask;
 
     (spc, val)
-}
-
-pub fn fv_l_copy_x(dst: &mut [u64], src: &[u64], mask: &[u64]) {
-    let (src_spc, src_val) = src.split_at(src.len() / 2);
-    let (mask_spc, mask_val) = mask.split_at(mask.len() / 2);
-    fv_l_copy_x_sep(dst, src_spc, src_val, mask_spc, mask_val);
-}
-pub fn fv_l_copy_z(dst: &mut [u64], src: &[u64], mask: &[u64]) {
-    let (src_spc, src_val) = src.split_at(src.len() / 2);
-    let (mask_spc, mask_val) = mask.split_at(mask.len() / 2);
-    fv_l_copy_z_sep(dst, src_spc, src_val, mask_spc, mask_val);
 }
 
 pub fn fv_l_copy_x_sep(
@@ -109,29 +95,4 @@ pub fn fv_tv_l_copy_z(
         mask_spc[nwords - 1],
         mask_val[nwords - 1],
     );
-}
-
-pub fn fv_s_copy_x(dst: &mut [u8], src: &[u8], mask: &[u8], size: VectorSize) {
-    let dsize = VectorSize::new(2 * size.get()).unwrap();
-    let src = load_partial_u64(src, dsize);
-    let mask = load_partial_u64(mask, dsize);
-
-    let (src_spc, src_val) = fv_unpack_u64(src, size);
-    let (mask_spc, mask_val) = fv_unpack_u64(mask, size);
-
-    let (result_spc, result_val) = copy_x(src_spc, src_val, mask_spc, mask_val);
-    let result = fv_pack_u64(result_spc, result_val, size);
-    store_partial_u64(dst, result, dsize);
-}
-pub fn fv_s_copy_z(dst: &mut [u8], src: &[u8], mask: &[u8], size: VectorSize) {
-    let dsize = VectorSize::new(2 * size.get()).unwrap();
-    let src = load_partial_u64(src, dsize);
-    let mask = load_partial_u64(mask, dsize);
-
-    let (src_spc, src_val) = fv_unpack_u64(src, size);
-    let (mask_spc, mask_val) = fv_unpack_u64(mask, size);
-
-    let (result_spc, result_val) = copy_z(src_spc, src_val, mask_spc, mask_val);
-    let result = fv_pack_u64(result_spc, result_val, size);
-    store_partial_u64(dst, result, dsize);
 }
