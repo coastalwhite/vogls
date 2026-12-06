@@ -321,6 +321,7 @@ impl Tokenized {
                     },
                     b'-' => match bytes.get(i + 1) {
                         Some(b':') => (T::MinusColon, 2),
+                        Some(b'>') => (T::DashGreaterThan, 2),
                         _ => (T::Minus, 1),
                     },
                     b'/' => match bytes.get(i + 1) {
@@ -1351,6 +1352,7 @@ define_tokens! {
 
     StarGreaterThan = "*>",
     EqualsGreaterThan = "=>",
+    DashGreaterThan = "->",
 
     // Keywords
     KeywordAlways = "always",

@@ -145,7 +145,7 @@ fn extend_symbol_table_to_vcd_scope(
                     .push(vogls_ir::vcd::VcdScopeItem::Variable(variable_key));
                 signal_map.entry(signal).or_default().push(variable_key);
             }
-            S::Task(_) | S::Function(_) | S::Parameter(_) | S::GenVar => {}
+            S::Task(_) | S::Function(_) | S::Parameter(_) | S::GenVar | S::Event(_) => {}
         }
     }
 }
@@ -419,6 +419,13 @@ pub fn unwrap_get_param_mut(table: &mut VSymbolTable, sid: SymbolId) -> &mut VVa
     n
 }
 
+pub fn event_or_panic_mut(table: &mut VSymbolTable, sid: SymbolId) -> &mut EventSymbol {
+    let VSymbol::Event(n) = &mut table[sid].content else {
+        panic!()
+    };
+    n
+}
+
 fn hident_span(arenas: &AstArenas, ident: HIdent) -> TokenRange {
     let lst = arenas.get_item_span(ident.ident);
     match ident.components.first() {
@@ -465,7 +472,8 @@ use crate::ast::statement::{Statement, StatementContent, StatementOrNull};
 use crate::ast::udp::UdpDeclaration;
 use crate::ast::{AstId, AstIdRange, AstItem, HIdent, Identifier};
 use crate::elaborate::{
-    FunctionSymbol, ModuleSymbol, SignalSymbol, SymbolAstRefs, TaskSymbol, VSymbol, VSymbolTable,
+    EventSymbol, FunctionSymbol, ModuleSymbol, SignalSymbol, SymbolAstRefs, TaskSymbol, VSymbol,
+    VSymbolTable,
 };
 use crate::parser::AstArenas;
 use crate::tokenizer::Tokenized;
@@ -539,12 +547,6 @@ pub fn for_each_module_item<'a>(
         }
     }
     Ok(())
-}
-
-enum WatchCondition {
-    None,
-    Posedge,
-    Negedge,
 }
 
 fn assign_task_output<'a>(
@@ -897,7 +899,7 @@ pub fn instantiate_stmts_nba_signals<'a>(
                 }
             }
             StatementContent::DisableStatement => todo!(),
-            StatementContent::EventTrigger => todo!(),
+            StatementContent::EventTrigger(_) => {}
             StatementContent::CaseStatement(id) => {
                 for case_item in id.items {
                     instantiate_stmt_or_null_nba_signals(

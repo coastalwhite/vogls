@@ -7,16 +7,17 @@ use crate::ast::module::{
     AlwaysConstruct, BlockItemDeclaration, CaseGenerateConstruct, CaseGenerateItem,
     CaseGeneratePattern, CmosSwitchInstance, CmosSwitchInstantiation, CmosSwitchType,
     ContinousAssign, Dimension, EnableGateInstance, EnableGateInstantiation, EnableGateType,
-    FunctionDeclaration, FunctionRangeOrType, GateInstantiation, GenerateBlock, GenerateRegion,
-    GenvarAssignment, GenvarDeclaration, IfGenerateConstruct, InitialConstruct, InoutDeclaration,
-    InputDeclaration, IntegerDeclaration, ListOfPortConnections, LocalParameterDeclaration,
-    LoopGenerateConstruct, Module, ModuleInstance, ModuleInstantiation, ModuleItem,
-    ModuleOrGenerateItem, ModuleOrGenerateItemContent, ModuleOrGenerateItemDeclaration,
-    ModulePorts, MosSwitchInstance, MosSwitchInstantiation, MosSwitchType, NInputGateInstance,
-    NInputGateInstantiation, NInputGateType, NOutputGateInstance, NOutputGateInstantiation,
-    NOutputGateType, NameOfGateInstance, NamedParameterAssignment, NamedPortConnection,
-    NetAssignment, NetDeclAssignment, NetDeclaration, NetDeclarationNets, NetIdent, NetType,
-    NonPortModuleItem, OutputDeclaration, OutputNet, ParamAssignment, ParameterDeclaration,
+    EventDeclaration, EventIdent, FunctionDeclaration, FunctionRangeOrType, GateInstantiation,
+    GenerateBlock, GenerateRegion, GenvarAssignment, GenvarDeclaration, IfGenerateConstruct,
+    InitialConstruct, InoutDeclaration, InputDeclaration, IntegerDeclaration,
+    ListOfPortConnections, LocalParameterDeclaration, LoopGenerateConstruct, Module,
+    ModuleInstance, ModuleInstantiation, ModuleItem, ModuleOrGenerateItem,
+    ModuleOrGenerateItemContent, ModuleOrGenerateItemDeclaration, ModulePorts, MosSwitchInstance,
+    MosSwitchInstantiation, MosSwitchType, NInputGateInstance, NInputGateInstantiation,
+    NInputGateType, NOutputGateInstance, NOutputGateInstantiation, NOutputGateType,
+    NameOfGateInstance, NamedParameterAssignment, NamedPortConnection, NetAssignment,
+    NetDeclAssignment, NetDeclaration, NetDeclarationNets, NetIdent, NetType, NonPortModuleItem,
+    OutputDeclaration, OutputNet, ParamAssignment, ParameterDeclaration,
     ParameterDeclarationTyping, ParameterValueAssignment, PassEnSwitchInstance,
     PassEnSwitchInstantiation, PassEnSwitchType, PassSwitchInstance, PassSwitchInstantiation,
     PassSwitchType, Port, PortDeclaration, PortExpression, PortReference, PullGateInstance,
@@ -1201,7 +1202,8 @@ impl<'a> Consumable<'a> for ModuleOrGenerateItemContent<'a> {
             | T::KeywordTime
             | T::KeywordGenvar
             | T::KeywordTask
-            | T::KeywordFunction => {
+            | T::KeywordFunction
+            | T::KeywordEvent => {
                 let module_or_generate_item_declaration = parse::<ModuleOrGenerateItemDeclaration>(
                     tkw,
                     sc,
@@ -2693,9 +2695,14 @@ impl<'a> Consumable<'a> for ModuleOrGenerateItemDeclaration<'a> {
                     parse::<FunctionDeclaration>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
                 Ok(Self::Function(function_declaration))
             }
-            _ => {
+            T::KeywordEvent => {
+                let event_declaration =
+                    parse::<EventDeclaration>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+                Ok(Self::Event(event_declaration))
+            }
+            t => {
                 if let Some(d) = diagnostics {
-                    d.incomplete(tkw.offset, "module_or_generate_item_declaration");
+                    d.unexpected_token(tkw.offset, *t);
                 }
                 Err(())
             }
@@ -2852,6 +2859,57 @@ impl<'a> Consumable<'a> for NetIdent<'a> {
             })?;
 
         Ok(Self { ident, dimension })
+    }
+}
+
+impl<'a> Consumable<'a> for EventDeclaration<'a> {
+    fn consume(
+        tkw: &mut TokenWalker<'_>,
+        sc: &mut ParserScratches<'a>,
+        arenas: &mut AstArenas,
+        ast: &'a Arena,
+        mut diagnostics: Option<&mut Diagnostics>,
+    ) -> Result<Self, ()> {
+        use Token as T;
+
+        // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 490
+        // event_declaration ::= event list_of_event_identifiers ;
+
+        tkw.next_expect(T::KeywordEvent, diagnostics.as_deref_mut())?;
+        let idents = parse_one_or_more_while::<EventIdent>(
+            tkw,
+            sc,
+            arenas,
+            ast,
+            diagnostics.as_deref_mut(),
+            |tkw| tkw.next_if_equals(T::Comma),
+        )?;
+        tkw.next_expect(T::Semicolon, diagnostics)?;
+
+        Ok(Self { idents })
+    }
+}
+
+impl<'a> Consumable<'a> for EventIdent<'a> {
+    fn consume(
+        tkw: &mut TokenWalker<'_>,
+        sc: &mut ParserScratches<'a>,
+        arenas: &mut AstArenas,
+        ast: &'a Arena,
+        mut diagnostics: Option<&mut Diagnostics>,
+    ) -> Result<Self, ()> {
+        use Token as T;
+
+        // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 491
+        // list_of_event_identifiers ::= event_identifier { dimension } { , event_identifier { dimension } }
+
+        let ident = item_parse::<Identifier>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+        let dims =
+            parse_zero_or_more_while::<Dimension>(tkw, sc, arenas, ast, diagnostics, |tkw| {
+                tkw.is_next_equal_to(T::LeftBrace)
+            })?;
+
+        Ok(Self { ident, dims })
     }
 }
 

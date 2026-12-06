@@ -133,6 +133,18 @@ impl<'a, T> AstIdRange<'a, T> {
             loc: self.loc,
         }
     }
+
+    /// # Safety
+    ///
+    /// It should be safe to transmute all elements of `T` to `U`.
+    pub unsafe fn transmute<U>(self) -> AstIdRange<'a, U> {
+        let ptr = self.node.as_ptr().cast::<U>();
+        let node = unsafe { std::slice::from_raw_parts(ptr, self.node.len()) };
+        AstIdRange {
+            node,
+            loc: self.loc,
+        }
+    }
 }
 
 pub struct AstIdRangeIter<'a, T> {

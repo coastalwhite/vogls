@@ -14,16 +14,16 @@ use crate::ast::constant_expr::{ConstantExpr, ConstantMinTypMaxExpression};
 use crate::ast::expr::{Expr, Replication};
 use crate::ast::module::{
     AlwaysConstruct, BlockItemDeclaration, CaseGenerateConstruct, CaseGenerateItem,
-    CaseGeneratePattern, Dimension, FunctionDeclaration, FunctionRangeOrType, GateInstantiation,
-    GenerateBlock, GenvarAssignment, GenvarDeclaration, IfGenerateConstruct, InitialConstruct,
-    IntegerDeclaration, ListOfPortConnections, LocalParameterDeclaration, LoopGenerateConstruct,
-    Module, ModuleInstantiation, ModuleItem, ModuleOrGenerateItem, ModuleOrGenerateItemContent,
-    ModuleOrGenerateItemDeclaration, ModulePorts, NamedParameterAssignment, NetDeclAssignment,
-    NetDeclaration, NetDeclarationNets, NetIdent, NonPortModuleItem, ParamAssignment,
-    ParameterDeclaration, ParameterDeclarationTyping, ParameterValueAssignment, Port,
-    PortDeclaration, PortExpression, PortReference, Range, RealDeclaration, RealtimeDeclaration,
-    RegDeclaration, TaskDeclaration, TaskPortItem, TaskPortItemContent, TfType, TimeDeclaration,
-    TimeScale, VariableType, VariableTypeVariant,
+    CaseGeneratePattern, Dimension, EventDeclaration, EventIdent, FunctionDeclaration,
+    FunctionRangeOrType, GateInstantiation, GenerateBlock, GenvarAssignment, GenvarDeclaration,
+    IfGenerateConstruct, InitialConstruct, IntegerDeclaration, ListOfPortConnections,
+    LocalParameterDeclaration, LoopGenerateConstruct, Module, ModuleInstantiation, ModuleItem,
+    ModuleOrGenerateItem, ModuleOrGenerateItemContent, ModuleOrGenerateItemDeclaration,
+    ModulePorts, NamedParameterAssignment, NetDeclAssignment, NetDeclaration, NetDeclarationNets,
+    NetIdent, NonPortModuleItem, ParamAssignment, ParameterDeclaration, ParameterDeclarationTyping,
+    ParameterValueAssignment, Port, PortDeclaration, PortExpression, PortReference, Range,
+    RealDeclaration, RealtimeDeclaration, RegDeclaration, TaskDeclaration, TaskPortItem,
+    TaskPortItemContent, TfType, TimeDeclaration, TimeScale, VariableType, VariableTypeVariant,
 };
 use crate::ast::statement::{
     Block, BlockingAssignment, CaseStatement, ConditionalStatement, LoopStatement,
@@ -34,15 +34,16 @@ use crate::ast::{AstId, AstIdRange, AstItem, Identifier};
 use crate::elaborate::{ExtHandleOptions, FunctionSymbol, TaskSymbol};
 use crate::lower::drivers::DriverResolution;
 use crate::lower::{
-    Diagnostics, LowerContext, MutLowerContext, VType, VValue, eval_constant_expr, resolve_hident,
-    try_resolve_hident, unwrap_get_module, unwrap_get_module_mut, unwrap_get_param_mut,
-    unwrap_get_signal_mut,
+    Diagnostics, LowerContext, MutLowerContext, VType, VValue, eval_constant_expr,
+    event_or_panic_mut, resolve_hident, try_resolve_hident, unwrap_get_module,
+    unwrap_get_module_mut, unwrap_get_param_mut, unwrap_get_signal_mut,
 };
 use crate::parser::DefaultNettype;
 
 use super::{
-    ModuleSymbol, NetResolution, SignalKind, SignalSymbol, Terminals, VSymbol, VSymbolTable,
-    VectorTransform, evaluate_net_msb_lsb, port_declaration_to_info, try_table_insert,
+    EventSymbol, ModuleSymbol, NetResolution, SignalKind, SignalSymbol, Terminals, VSymbol,
+    VSymbolTable, VectorTransform, evaluate_net_msb_lsb, port_declaration_to_info,
+    try_table_insert,
 };
 
 pub enum ElabLevel<'a> {
@@ -72,6 +73,7 @@ pub enum InLevelSymbol<'a> {
     Reg(RegInLevelSymbol<'a>),
     Net(NetInLevelSymbol<'a>),
     Port(PortInLevelSymbol<'a>),
+    Event(AstId<'a, EventIdent<'a>>),
     Task(AstId<'a, TaskDeclaration<'a>>),
     Function(AstId<'a, FunctionDeclaration<'a>>),
 }
@@ -1261,6 +1263,31 @@ fn extend_module_or_generate_item_sids<'a, 'b>(
                 st.insert_lvl_symbol(sid, InLevelSymbol::Function(*id));
                 if error { Err(()) } else { Ok(()) }
             }
+            ModuleOrGenerateItemDeclaration::Event(id) => {
+                let EventDeclaration { idents } = &**id;
+                let mut error = false;
+                for event_ident in idents.iter() {
+                    let symbol = EventSymbol {
+                        signal: st.dummy_signal,
+                        dims: Vec::new(),
+                    };
+                    let symbol = VSymbol::Event(symbol);
+
+                    let Ok(sid) = try_table_insert(
+                        ctx.arenas,
+                        &mut ctx.table,
+                        scope,
+                        event_ident.ident,
+                        symbol,
+                        diagnostics,
+                    ) else {
+                        error = true;
+                        continue;
+                    };
+                    st.insert_lvl_symbol(sid, InLevelSymbol::Event(event_ident));
+                }
+                if error { Err(()) } else { Ok(()) }
+            }
         },
         ModuleOrGenerateItemContent::LocalParameterDeclaration(id) => {
             let LocalParameterDeclaration {
@@ -1679,7 +1706,7 @@ fn extend_statements_sids<'a, 'b>(
                 }
 
                 StatementContent::DisableStatement
-                | StatementContent::EventTrigger
+                | StatementContent::EventTrigger(_)
                 | StatementContent::ProceduralContinuousAssignments
                 | StatementContent::BlockingAssignment(_)
                 | StatementContent::NonBlockingAssignment(_)
@@ -1982,6 +2009,13 @@ impl<'a> InLevelSymbol<'a> {
                 }
                 extend_fn_statement_needs(sid, table, st, AstIdRange::single(*statement));
             }
+            InLevelSymbol::Event(id) => {
+                let EventIdent { ident: _, dims } = &**id;
+                for dim in dims.iter() {
+                    extend_expr_needs(scope, table, st, dim.lhs);
+                    extend_expr_needs(scope, table, st, dim.rhs);
+                }
+            }
         }
     }
 }
@@ -2196,12 +2230,16 @@ fn extend_fn_statement_needs<'a, 'b>(
                     // @TODO: Use the expressions here.
                     extend_expr_needs(scope, table, st, (*expression).into_constant());
                 }
+                StatementContent::EventTrigger(id) => {
+                    for expr in id.exprs.iter() {
+                        extend_expr_needs(scope, table, st, expr.into_constant());
+                    }
+                }
                 StatementContent::NonBlockingAssignment(_)
                 | StatementContent::SystemTaskEnable(_)
                 | StatementContent::TaskEnable(_) => {}
 
                 StatementContent::DisableStatement
-                | StatementContent::EventTrigger
                 | StatementContent::ProceduralContinuousAssignments => {}
             }
         }
@@ -2716,6 +2754,31 @@ pub fn finalize_symbol<'a>(
                     ));
                 }
             }
+        }
+        InLevelSymbol::Event(id) => {
+            let EventIdent { ident: _, dims } = &**id;
+            let dims =
+                super::dims_to_array_elab(gl, ctx.arenas, scope, &ctx.table, diagnostics, *dims)?;
+            let origin = ctx.arenas.get_span(*id);
+            let Some(bit_length) = dims
+                .iter()
+                .map(|d| d.num_elements)
+                .try_fold(SCALAR_VSIZE, |acc, el| acc.checked_mul(el))
+            else {
+                diagnostics.not_yet_implemented(origin, "width overflow");
+                return Err(());
+            };
+
+            let event_symbol = event_or_panic_mut(&mut ctx.table, sid);
+            event_symbol.signal = gl.signals.insert(Signal {
+                name: "::EVENT".to_string(),
+                size: bit_length,
+                initialize: None,
+                mode: LogicMode::TwoValue,
+                flags: SignalFlags::EMPTY,
+                origin,
+            });
+            event_symbol.dims = dims;
         }
     }
 

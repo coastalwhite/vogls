@@ -253,6 +253,7 @@ impl<'a> ElaboratedDesign<'a> {
                                     VSymbol::GenVar => f.write_str("genvar"),
                                     VSymbol::Task(_) => f.write_str("task"),
                                     VSymbol::Function(_) => f.write_str("function"),
+                                    VSymbol::Event(_) => f.write_str("event"),
                                 }
                             })
                     )?;

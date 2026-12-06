@@ -10,7 +10,7 @@ use crate::ast::statement::{
 };
 use crate::ast::{AstId, AstIdRange};
 use crate::lower::statement::{get_used_signals_stmt_or_null, lower_stmts};
-use crate::lower::{LowerContext, MutLowerContext, try_resolve_signal};
+use crate::lower::{Diagnostics, LowerContext, MutLowerContext, try_resolve_signal};
 
 /// Lower a Verilog `always` construct to Vogls IR.
 ///
@@ -126,16 +126,19 @@ fn extract_standing_signals<'a>(
                     return Ok(None);
                 };
                 if !exprs.is_empty() || range_expression.is_some() {
+                    // @TODO: Handle this for constant expressions here.
                     return Ok(None);
                 }
 
-                let symbol = try_resolve_signal(
+                let Ok(symbol) = try_resolve_signal(
                     scope,
                     &ctx.table,
                     ctx.arenas,
                     *ast_ident,
-                    &mut mctx.diagnostics,
-                )?;
+                    &mut Diagnostics::default(),
+                ) else {
+                    return Ok(None);
+                };
                 let signal = symbol.terminals.probe_signal();
                 signals.insert(signal);
             }

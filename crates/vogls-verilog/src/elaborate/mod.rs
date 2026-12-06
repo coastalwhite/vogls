@@ -45,6 +45,7 @@ pub enum VSymbol {
     GenVar,
     Task(TaskSymbol),
     Function(FunctionSymbol),
+    Event(EventSymbol),
 
     GenerateBlocks,
     ModuleRange(ModuleSymbol),
@@ -84,6 +85,7 @@ impl fmt::Debug for VSymbol {
             VSymbol::GenVar => "genvar",
             VSymbol::Task(_) => "task",
             VSymbol::Function(_) => "function",
+            VSymbol::Event(_) => "event",
             VSymbol::GenerateBlocks => "generate_blocks",
             VSymbol::ModuleRange(_) => "module_range",
         })
@@ -102,6 +104,12 @@ pub struct ModuleSymbol {
 
     pub contains_specify: bool,
     pub time_scale: TimeScale,
+}
+
+#[derive(Clone)]
+pub struct EventSymbol {
+    pub signal: SignalKey,
+    pub dims: Vec<ArrayDim>,
 }
 
 #[derive(Clone)]

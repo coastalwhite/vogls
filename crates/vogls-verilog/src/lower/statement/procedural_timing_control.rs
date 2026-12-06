@@ -1,8 +1,9 @@
 use vogls_frontend::symbol_table::SymbolId;
+use vogls_ir::bits::arithmetic::FvLogicValue;
 use vogls_ir::token_range::TokenRange;
 use vogls_ir::{
-    BasicBlockBuilder, Bits, LogicMode, ProcessBuilder, SCALAR_VSIZE, Signal, SignalFlags,
-    TIME_VSIZE, Time, VariableKey, WatchEdge,
+    BasicBlockBuilder, ProcessBuilder, SCALAR_VSIZE, Signal, SignalFlags, SignalSlice, TIME_VSIZE,
+    Time, VariableKey, WatchCondition, WatchEdge,
 };
 use vogls_utils::OrderedSet;
 
@@ -12,11 +13,12 @@ use crate::ast::statement::{
     ProceduralTimingControl, ProceduralTimingControlStatement, StatementOrNull,
 };
 use crate::ast::{AstId, AstItem};
-use crate::elaborate::SignalSymbol;
+use crate::elaborate::{VSymbol, VectorTransform};
+use crate::lower::addressing::{ConstantAddressingContext, lower_addressing};
 use crate::lower::delay::{f64_delay_to_ticks, typed_var_delay_to_ticks, u64_delay_to_ticks};
-use crate::lower::expression::lower_expr;
-use crate::lower::{LowerContext, MutLowerContext, try_resolve_signal};
-use crate::lower::{WatchCondition, try_resolve_constant};
+use crate::lower::expression::{get_used_signals, lower_expr};
+use crate::lower::try_resolve_constant;
+use crate::lower::{Diagnostics, LowerContext, MutLowerContext, try_resolve_hident};
 
 use super::Region;
 
@@ -72,135 +74,225 @@ pub fn lower<'a>(
                 builder.watch_to(mctx.gl(), ins.items, next_tr);
             }
             EventControl::EventExpression(event_expression) => {
-                let start_tr = proc_builder.next_temporal_region(mctx.gl());
-                builder.temporal_jump_to(mctx.gl(), start_tr);
-                builder.finished_switch_to(mctx.gl(), start_tr.entry());
+                let mut sensitivity_list = Vec::new();
+                let mut preexprs = Vec::new();
+                let mut error = false;
 
-                let mut contains_edge = false;
-                let mut conditions: Vec<(WatchCondition, VariableKey, &SignalSymbol, AstId<Expr>)> =
-                    Vec::new();
-                let mut signals = Vec::new();
-                for event_expression in event_expression.0.iter() {
-                    let (expr, condition) = match &*event_expression {
-                        EventExpressionPrimary::Expression(expr) => (expr, WatchCondition::None),
-                        EventExpressionPrimary::Posedge(expr) => (expr, WatchCondition::Posedge),
-                        EventExpressionPrimary::Negedge(expr) => (expr, WatchCondition::Negedge),
+                enum Edge {
+                    None,
+                    Posedge,
+                    Negedge,
+                }
+
+                let mut has_event = false;
+                for ee in event_expression.0.iter() {
+                    let &expr = match &*ee {
+                        EventExpressionPrimary::Expression(expr) => expr,
+                        EventExpressionPrimary::Posedge(expr) => expr,
+                        EventExpressionPrimary::Negedge(expr) => expr,
                     };
-
-                    contains_edge |=
-                        matches!(condition, WatchCondition::Posedge | WatchCondition::Negedge);
-
-                    let Expr::Ident(ast_ident, exprs, range_expression) = &**expr else {
-                        panic!("not an ident");
+                    let Expr::Ident(ident, _, _) = &*expr else {
+                        continue;
                     };
-                    if !exprs.is_empty() || range_expression.is_some() {
-                        mctx.diagnostics.not_yet_implemented(
-                            ctx.arenas.get_span(*expr),
-                            "event expression of this kind",
-                        );
-                        return Err(());
-                    }
-
-                    let symbol = try_resolve_signal(
+                    let sid = try_resolve_hident(
                         scope,
                         &ctx.table,
                         ctx.arenas,
-                        *ast_ident,
+                        *ident,
                         &mut mctx.diagnostics,
                     )?;
-                    let signal = symbol.terminals.probe_signal();
-                    let dummy = mctx.gl().vars.insert(LogicMode::FourValue, SCALAR_VSIZE);
-                    conditions.push((condition, dummy, symbol, *expr));
-                    signals.push(signal);
+                    has_event |= matches!(ctx.table[sid].content, VSymbol::Event(_));
                 }
-                // When every entry is an edge on a one-bit two-valued signal, the watch itself
-                // can decide the edge from the level the signal settles on, and any wake is a real
-                // trigger. The whole software check then goes away: no `EVENT_BEFORE` snapshot, no
-                // `posedge`/`negedge`, no re-arm branch.
-                //
-                // It has to be all or nothing. The snapshot is only refreshed when the process
-                // wakes, so filtering the opposite transition out for *some* entries while others
-                // still read the snapshot leaves those stale, and the process stops triggering
-                // altogether.
-                //
-                // Four-valued signals qualify too. `posedge` there also fires on transitions
-                // through x/z, which the settled level alone cannot express -- but both backends
-                // decide the edge from the value planes before and after, not from the level, so
-                // they express it exactly.
-                let watch_decides_edge = !conditions.is_empty()
-                    && conditions.iter().zip(signals.iter()).all(|((c, ..), &s)| {
-                        matches!(c, WatchCondition::Posedge | WatchCondition::Negedge)
-                            && mctx.gl.signals[s].size == SCALAR_VSIZE
-                    });
 
-                let mut before_signals = Vec::new();
-                if contains_edge && !watch_decides_edge {
-                    for (_, v, net, _) in conditions.iter_mut() {
-                        *v = net.terminals.probe(mctx.gl(), &mut builder);
-                        let mut flags = SignalFlags::EMPTY;
-                        flags.set(SignalFlags::POKE_T0, v.mode().is_two_value());
-                        let before_signal = mctx.gl.signals.insert(Signal {
-                            name: format!("EVENT_BEFORE/{}", mctx.gl.signals.len()),
-                            size: mctx.gl.vars.size(*v),
-                            initialize: None,
-                            flags,
-                            origin: TokenRange::default(),
-                            mode: v.mode(),
-                        });
-                        builder.drive(mctx.gl(), before_signal, *v);
-                        before_signals.push(before_signal);
+                for ee in event_expression.0.iter() {
+                    let (&expr, condition) = match &*ee {
+                        EventExpressionPrimary::Expression(expr) => (expr, Edge::None),
+                        EventExpressionPrimary::Posedge(expr) => (expr, Edge::Posedge),
+                        EventExpressionPrimary::Negedge(expr) => (expr, Edge::Negedge),
+                    };
+
+                    macro_rules! fallback {
+                        () => {{
+                            if has_event {
+                                mctx.diagnostics.not_yet_implemented(
+                                    ctx.arenas.get_span(ee),
+                                    "cannot handle such watch expressions",
+                                );
+                                return Err(());
+                            }
+
+                            sensitivity_list.clear();
+
+                            let mut signals = OrderedSet::default();
+                            for ee in event_expression.0.iter() {
+                                let (&expr, condition) = match &*ee {
+                                    EventExpressionPrimary::Expression(expr) => (expr, Edge::None),
+                                    EventExpressionPrimary::Posedge(expr) => (expr, Edge::Posedge),
+                                    EventExpressionPrimary::Negedge(expr) => (expr, Edge::Negedge),
+                                };
+                                get_used_signals(ctx, mctx, scope, &mut signals, expr)?;
+                                preexprs.push((expr, condition));
+                            }
+                            sensitivity_list.extend(
+                                signals
+                                    .items
+                                    .into_iter()
+                                    .map(|s| WatchCondition::entire_signal(&mctx.gl, s)),
+                            );
+
+                            break;
+                        }};
                     }
-                }
 
-                let middle_tr = proc_builder.next_temporal_region(mctx.gl());
-                // @NOTE: Edges only go on the watch when they replace the software check.
-                // Otherwise the check is still the one deciding, and the backends have to keep
-                // waking on both transitions so it gets to run.
-                if watch_decides_edge {
-                    let watch_conditions = signals
-                        .iter()
-                        .zip(conditions.iter())
-                        .map(|(&signal, (condition, ..))| vogls_ir::WatchCondition {
-                            signal,
-                            edge: match condition {
-                                WatchCondition::Posedge => WatchEdge::Posedge,
-                                WatchCondition::Negedge => WatchEdge::Negedge,
-                                WatchCondition::None => {
-                                    unreachable!("Checked by watch_decides_edge")
-                                }
+                    if !preexprs.is_empty() {
+                        fallback!();
+                    }
+
+                    let Expr::Ident(ident, exprs, range_expression) = &*expr else {
+                        fallback!();
+                    };
+
+                    let sid = try_resolve_hident(
+                        scope,
+                        &ctx.table,
+                        ctx.arenas,
+                        *ident,
+                        &mut mctx.diagnostics,
+                    )?;
+
+                    let (dims, elem_width, transform, signal) = match &ctx.table[sid].content {
+                        VSymbol::Parameter(_) => continue,
+
+                        VSymbol::Signal(s) => (
+                            &s.dims,
+                            s.ty.bit_length(),
+                            s.transform,
+                            s.terminals.probe_signal(),
+                        ),
+                        VSymbol::Event(s) => {
+                            (&s.dims, SCALAR_VSIZE, VectorTransform::default(), s.signal)
+                        }
+
+                        _ => {
+                            mctx.diagnostics.not_yet_implemented(
+                                ctx.arenas.get_span(ee),
+                                "this symbol is not allowed here",
+                            );
+                            error = true;
+                            continue;
+                        }
+                    };
+
+                    let mut diagnostics = Diagnostics::default();
+                    let Ok(addressing) = lower_addressing(
+                        &mut ConstantAddressingContext {
+                            gl: &mctx.gl,
+                            arenas: ctx.arenas,
+                            table: &ctx.table,
+                            scope,
+                            diagnostics: &mut diagnostics,
+                            loc: expr.loc,
+                            _pd: std::marker::PhantomData,
+                        },
+                        elem_width,
+                        dims,
+                        transform,
+                        exprs.iter().map(|e| e.into_constant()),
+                        range_expression.map(Into::into),
+                    ) else {
+                        fallback!();
+                    };
+
+                    let elem_offset = addressing.elem_offset.unwrap_or(0);
+                    let lsb = match addressing.array {
+                        None => elem_offset,
+                        Some((_, true)) => fallback!(),
+                        Some((array_offset, _)) => array_offset + elem_offset,
+                    };
+
+                    let Ok(lsb) = i32::try_from(lsb) else {
+                        continue;
+                    };
+
+                    let slice = SignalSlice::with_end(mctx.gl.signals[signal].size);
+                    let Some((slice, _offset)) = slice.clip_signed(lsb, addressing.output_width)
+                    else {
+                        continue;
+                    };
+
+                    sensitivity_list.push(WatchCondition {
+                        signal,
+                        edge: match condition {
+                            Edge::None => WatchEdge::Any {
+                                bit_length: slice.width(),
                             },
-                            offset: 0,
-                        })
-                        .collect();
-                    builder.watch_conditions_to(mctx.gl(), watch_conditions, middle_tr);
-                } else {
-                    builder.watch_to(mctx.gl(), signals, middle_tr);
+                            Edge::Posedge => WatchEdge::Posedge,
+                            Edge::Negedge => WatchEdge::Negedge,
+                        },
+                        offset: slice.lsb(),
+                    });
                 }
-                builder.finished_switch_to(mctx.gl(), middle_tr.entry());
-                if contains_edge && !watch_decides_edge {
-                    let mut acc = builder.constant(mctx.gl(), Bits::new_zeroed(SCALAR_VSIZE));
-                    for ((condition, _, _, expr), before_signal) in
-                        conditions.into_iter().zip(before_signals)
-                    {
-                        use WatchCondition as C;
 
-                        let before = builder.probe(mctx.gl(), before_signal);
-                        let (after, _) = lower_expr(ctx, mctx, scope, &mut builder, expr, None)?;
-                        let cond = match condition {
-                            C::Posedge => builder.posedge(mctx.gl(), before, after),
-                            C::Negedge => builder.negedge(mctx.gl(), before, after),
-                            C::None => builder.not_case_equals(mctx.gl(), before, after),
+                if error {
+                    return Err(());
+                }
+
+                if preexprs.is_empty() {
+                    builder.watch_conditions_to(mctx.gl(), sensitivity_list, next_tr);
+                } else {
+                    let start_tr = proc_builder.next_temporal_region(mctx.gl());
+                    let middle_tr = proc_builder.next_temporal_region(mctx.gl());
+
+                    builder.temporal_jump_to(mctx.gl(), start_tr);
+                    builder.finished_switch_to(mctx.gl(), start_tr.entry());
+
+                    let preexprs_signals = preexprs
+                        .iter()
+                        .map(|(expr, _edge)| {
+                            let (v, _) = lower_expr(ctx, mctx, scope, &mut builder, *expr, None)?;
+                            let mut flags = SignalFlags::EMPTY;
+                            flags.set(SignalFlags::POKE_T0, v.mode().is_two_value());
+                            let before_signal = mctx.gl.signals.insert(Signal {
+                                name: format!("EVENT_BEFORE/{}", mctx.gl.signals.len()),
+                                size: mctx.gl.vars.size(v),
+                                initialize: None,
+                                flags,
+                                origin: TokenRange::default(),
+                                mode: v.mode(),
+                            });
+                            builder.drive(mctx.gl(), before_signal, v);
+                            Ok(before_signal)
+                        })
+                        .collect::<Result<Vec<_>, ()>>()?;
+
+                    builder.watch_conditions_to(mctx.gl(), sensitivity_list.clone(), middle_tr);
+                    builder.finished_switch_to(mctx.gl(), middle_tr.entry());
+
+                    let mut acc = builder.constant_scalar(mctx.gl(), FvLogicValue::L0);
+                    for ((expr, edge), signal) in preexprs.iter().zip(&preexprs_signals) {
+                        let (v, _) = lower_expr(ctx, mctx, scope, &mut builder, *expr, None)?;
+                        let prb = builder.probe(mctx.gl(), *signal);
+                        builder.drive(mctx.gl(), *signal, v);
+                        let is_changed = match edge {
+                            Edge::None => builder.not_case_equals(mctx.gl(), v, prb),
+                            Edge::Posedge => {
+                                let v = builder.truncate(mctx.gl(), v, SCALAR_VSIZE);
+                                let prb = builder.truncate(mctx.gl(), prb, SCALAR_VSIZE);
+                                builder.posedge(mctx.gl(), prb, v)
+                            }
+                            Edge::Negedge => {
+                                let v = builder.truncate(mctx.gl(), v, SCALAR_VSIZE);
+                                let prb = builder.truncate(mctx.gl(), prb, SCALAR_VSIZE);
+                                builder.negedge(mctx.gl(), prb, v)
+                            }
                         };
-                        let cond = builder.reduce_or(mctx.gl(), cond);
-                        acc = builder.or(mctx.gl(), acc, cond);
+                        acc = builder.or(mctx.gl(), acc, is_changed);
                     }
 
-                    let mut false_builder;
-                    (builder, false_builder) = builder.double_branch(mctx.gl(), acc);
-                    false_builder.temporal_jump_to(mctx.gl(), start_tr);
+                    let (mut true_bb, mut false_bb) = builder.double_branch(mctx.gl(), acc);
+                    true_bb.temporal_jump_to(mctx.gl(), next_tr);
+                    false_bb.watch_conditions_to(mctx.gl(), sensitivity_list, middle_tr);
                 }
-
-                builder.temporal_jump_to(mctx.gl(), next_tr);
             }
         },
     }
