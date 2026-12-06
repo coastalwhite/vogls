@@ -1077,7 +1077,7 @@ pub enum SelectMerge {
 
 impl SelectMerge {
     pub fn evaluate(self, cond: &Bits, truthy: &Bits, falsy: &Bits) -> Bits {
-        if cond.is_one() {
+        if cond.eq_one() {
             truthy.clone()
         } else if cond.eq_zero() || matches!(self, Self::FalseOnSpecial) {
             falsy.clone()

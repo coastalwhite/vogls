@@ -446,7 +446,7 @@ impl Testbench {
     }
 
     fn is_one(&self, sim: &Sim, signal: RtSignal) -> bool {
-        self.get(sim, signal).is_one()
+        self.get(sim, signal).eq_one()
     }
 
     /// Reads a packed array signal as `count` 32-bit words.

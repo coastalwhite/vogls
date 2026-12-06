@@ -540,7 +540,7 @@ fn constant_propagate_instruction(
             let (dst, truthy, falsy) = (*dst, *truthy, *falsy);
 
             if let Some(Some(cond)) = cond_bits_entry {
-                let (src, bits) = if cond.is_one() {
+                let (src, bits) = if cond.eq_one() {
                     (truthy, truthy_bits_entry)
                 } else if cond.eq_zero() || matches!(kind, SelectMerge::FalseOnSpecial) {
                     (falsy, falsy_bits_entry)
@@ -634,7 +634,7 @@ fn constant_propagate_instruction(
             let src_bits = scratch_map.get(&src).cloned().flatten();
 
             if let Some(cond_bits) = cond_bits {
-                let take_truthy = cond_bits.is_one();
+                let take_truthy = cond_bits.eq_one();
                 let take_falsy =
                     !take_truthy && (cond_bits.eq_zero() || kind == SelectMerge::FalseOnSpecial);
 
