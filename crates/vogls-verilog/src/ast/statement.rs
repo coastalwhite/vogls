@@ -33,7 +33,7 @@ pub enum StatementContent<'a> {
     CaseStatement(AstId<'a, CaseStatement<'a>>),
     ConditionalStatement(AstId<'a, ConditionalStatement<'a>>),
     DisableStatement,
-    EventTrigger,
+    EventTrigger(AstId<'a, EventTrigger<'a>>),
     LoopStatement(AstId<'a, LoopStatement<'a>>),
     NonBlockingAssignment(AstId<'a, NonBlockingAssignment<'a>>),
     ParBlock(AstId<'a, ParBlock<'a>>),
@@ -153,6 +153,14 @@ pub enum EventExpressionPrimary<'a> {
 // | event_expression, event_expression
 #[derive(Clone, Copy)]
 pub struct EventExpression<'a>(pub AstIdRange<'a, EventExpressionPrimary<'a>>);
+
+// IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 498
+// event_trigger ::= -> hierarchical_event_identifier { [ expression ] } ;
+#[derive(Clone, Copy)]
+pub struct EventTrigger<'a> {
+    pub ident: AstId<'a, HIdent<'a>>,
+    pub exprs: AstIdRange<'a, Expr<'a>>,
+}
 
 // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 491
 // delay3 ::=

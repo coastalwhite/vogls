@@ -263,9 +263,13 @@ impl Scan {
                 );
                 self.stmt_or_null(ctx, mctx, scope, id.statement_or_null);
             }
+            StatementContent::EventTrigger(id) => {
+                for expr in id.exprs.iter() {
+                    _ = expression::get_used_signals(ctx, mctx, scope, &mut self.watched, expr);
+                }
+            }
             // Not lowered.
             StatementContent::DisableStatement
-            | StatementContent::EventTrigger
             | StatementContent::ProceduralContinuousAssignments => {}
         }
     }

@@ -7,13 +7,13 @@ use crate::ast::module::BlockItemDeclaration;
 use crate::ast::statement::{
     Block, BlockingAssignment, CaseItem, CaseItemPattern, CaseStatement, CaseStatementVariant,
     ConditionalStatement, Delay2, Delay3, DelayControl, DelayOrEventControl, DelayValue,
-    EventControl, EventExpression, EventExpressionPrimary, IfBranch, LoopStatement,
+    EventControl, EventExpression, EventExpressionPrimary, EventTrigger, IfBranch, LoopStatement,
     LoopStatementVariant, MinTypMaxExpression, NetLValue, NetLValueFlat, NonBlockingAssignment,
     ParBlock, ProceduralTimingControl, ProceduralTimingControlStatement, SeqBlock, Statement,
     StatementContent, StatementOrNull, SystemTaskEnable, SystemTaskIdentifier, TaskEnable,
     VariableAssignment, VariableLValue, VariableLValueFlat, WaitStatement,
 };
-use crate::ast::{AstIdRange, AstItem, AttributeInstance, DecimalRef, HIdent, Identifier};
+use crate::ast::{AstId, AstIdRange, AstItem, AttributeInstance, DecimalRef, HIdent, Identifier};
 use crate::tokenizer::Token;
 
 use super::{AstArenas, Consumable, ParserScratches, TokenWalker};
@@ -147,6 +147,13 @@ impl<'a> Consumable<'a> for StatementContent<'a> {
                 diagnostics.as_deref_mut(),
             )?)),
             T::KeywordWait => Ok(Self::WaitStatement(parse::<WaitStatement>(
+                tkw,
+                sc,
+                arenas,
+                ast,
+                diagnostics.as_deref_mut(),
+            )?)),
+            T::DashGreaterThan => Ok(Self::EventTrigger(parse::<EventTrigger>(
                 tkw,
                 sc,
                 arenas,
@@ -941,6 +948,55 @@ impl<'a> Consumable<'a> for MinTypMaxExpression<'a> {
     }
 }
 
+impl<'a> Consumable<'a> for EventTrigger<'a> {
+    fn consume(
+        tkw: &mut TokenWalker<'_>,
+        sc: &mut ParserScratches<'a>,
+        arenas: &mut AstArenas,
+        ast: &'a Arena,
+        mut diagnostics: Option<&mut Diagnostics>,
+    ) -> Result<Self, ()> {
+        use Token as T;
+
+        // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 498
+        // event_trigger ::= -> hierarchical_event_identifier { [ expression ] } ;
+
+        #[derive(Clone, Copy)]
+        #[repr(transparent)]
+        struct BracedExpr<'a>(Expr<'a>);
+        impl<'a> Consumable<'a> for BracedExpr<'a> {
+            fn consume(
+                tkw: &mut TokenWalker<'_>,
+                sc: &mut ParserScratches<'a>,
+                arenas: &mut AstArenas,
+                ast: &'a Arena,
+                mut diagnostics: Option<&mut Diagnostics>,
+            ) -> Result<Self, ()> {
+                tkw.next_expect(T::LeftBrace, diagnostics.as_deref_mut())?;
+                let expr = Expr::consume(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+                tkw.next_expect(T::RightBrace, diagnostics)?;
+
+                Ok(Self(expr))
+            }
+        }
+
+        tkw.next_expect(T::DashGreaterThan, diagnostics.as_deref_mut())?;
+        let ident = parse::<HIdent>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+        let exprs = parse_zero_or_more_while::<BracedExpr>(
+            tkw,
+            sc,
+            arenas,
+            ast,
+            diagnostics.as_deref_mut(),
+            |tkw| tkw.is_next_equal_to(T::LeftBrace),
+        )?;
+        let exprs = unsafe { exprs.transmute() };
+        tkw.next_expect(T::Semicolon, diagnostics)?;
+
+        Ok(Self { ident, exprs })
+    }
+}
+
 impl<'a> Consumable<'a> for EventControl<'a> {
     fn consume(
         tkw: &mut TokenWalker<'_>,
@@ -962,11 +1018,20 @@ impl<'a> Consumable<'a> for EventControl<'a> {
         if tkw.next_if_equals(T::Star) || tkw.next_if_equals(T::LeftParenStarRightParen) {
             return Ok(Self::Star);
         }
-        if tkw.next_if_equals(T::Ident) {
-            let event_expression =
-                parse::<EventExpressionPrimary>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+        if tkw.is_next_equal_to(T::Ident) {
+            let ident = item_parse::<HIdent>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+            let node = ast.add(Expr::Ident(ident.item, AstIdRange::default(), None));
+            let node = AstId {
+                node,
+                loc: ident.loc,
+            };
+            let expr = ast.add(EventExpressionPrimary::Expression(node));
+            let expr = AstId {
+                node: expr,
+                loc: ident.loc,
+            };
             return Ok(Self::EventExpression(EventExpression(AstIdRange::single(
-                event_expression,
+                expr,
             ))));
         }
         tkw.next_expect(T::LeftParen, diagnostics.as_deref_mut())?;

@@ -2,7 +2,7 @@ use std::fmt;
 
 use vogls_ir::{Bits, ProcessKey, SCALAR_VSIZE, SignalKey, SignalSlice, VectorSize};
 use vogls_utils::NonMaxU32;
-use vogls_verilog::elaborate::{ArrayDim, VSymbol};
+use vogls_verilog::elaborate::{ArrayDim, EventSymbol, VSymbol};
 use vogls_verilog::lower::VType;
 
 #[derive(Clone)]
@@ -13,6 +13,7 @@ pub enum Symbol {
     Block,
     Task,
     Function,
+    Event(EventSymbol),
 
     GenerateBlocks,
     Modules,
@@ -29,6 +30,7 @@ impl fmt::Debug for Symbol {
             Symbol::Task => "task",
             Symbol::Function => "function",
             Symbol::GenerateBlocks => "blocks",
+            Symbol::Event(_) => "event",
         })
     }
 }
@@ -55,6 +57,7 @@ impl From<VSymbol> for Symbol {
             VSymbol::Task(..) => Self::Task,
             VSymbol::Function(..) => Self::Function,
             VSymbol::GenerateBlocks => Self::GenerateBlocks,
+            VSymbol::Event(s) => Self::Event(s),
         }
     }
 }

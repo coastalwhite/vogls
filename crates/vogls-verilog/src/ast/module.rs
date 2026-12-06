@@ -652,14 +652,13 @@ pub enum ModuleItem<'a> {
 // | function_declaration
 #[derive(Clone, Copy)]
 pub enum ModuleOrGenerateItemDeclaration<'a> {
-    // @Incomplete
     Net(AstId<'a, NetDeclaration<'a>>),
     Reg(AstId<'a, RegDeclaration<'a>>),
     Integer(AstId<'a, IntegerDeclaration<'a>>),
     Real(AstId<'a, RealDeclaration<'a>>),
     Time(AstId<'a, TimeDeclaration<'a>>),
     Realtime(AstId<'a, RealtimeDeclaration<'a>>),
-    // Event(AstId<EventDeclaration>),
+    Event(AstId<'a, EventDeclaration<'a>>),
     Genvar(AstId<'a, GenvarDeclaration<'a>>),
     Task(AstId<'a, TaskDeclaration<'a>>),
     Function(AstId<'a, FunctionDeclaration<'a>>),
@@ -877,6 +876,21 @@ pub enum TfType<'a> {
     Real,
     Realtime,
     Time,
+}
+
+// IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 490
+// event_declaration ::= event list_of_event_identifiers ;
+#[derive(Clone, Copy)]
+pub struct EventDeclaration<'a> {
+    pub idents: AstIdRange<'a, EventIdent<'a>>,
+}
+
+// IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 491
+// list_of_event_identifiers ::= event_identifier { dimension } { , event_identifier { dimension } }
+#[derive(Clone, Copy)]
+pub struct EventIdent<'a> {
+    pub ident: AstItem<Identifier>,
+    pub dims: AstIdRange<'a, Dimension<'a>>,
 }
 
 // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 493

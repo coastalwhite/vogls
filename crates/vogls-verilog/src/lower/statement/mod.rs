@@ -12,6 +12,7 @@ pub use used_signals::{get_used_signals, get_used_signals_stmt_or_null};
 
 mod blocking_assignment;
 pub mod conditional;
+mod event_trigger;
 pub mod loop_statement;
 mod nonblocking_assignment;
 mod par_block;
@@ -50,7 +51,9 @@ pub fn lower_stmts<'a>(
                 builder = conditional::lower(ctx, mctx, scope, proc_builder, builder, conditional)?
             }
             S::DisableStatement => todo!(),
-            S::EventTrigger => todo!(),
+            S::EventTrigger(et) => {
+                builder = event_trigger::lower_event_trigger(ctx, mctx, scope, builder, et)?;
+            }
             S::LoopStatement(ls) => {
                 builder = loop_statement::lower_loop_statement(
                     ctx,

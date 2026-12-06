@@ -72,6 +72,7 @@ pub fn lower<'a>(
         ModuleOrGenerateItemDeclaration::Genvar(_) => {}
         ModuleOrGenerateItemDeclaration::Task(_) => {}
         ModuleOrGenerateItemDeclaration::Function(_) => {}
+        ModuleOrGenerateItemDeclaration::Event(_) => {}
     }
 
     Ok(())

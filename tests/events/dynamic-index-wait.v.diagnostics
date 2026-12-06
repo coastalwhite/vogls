@@ -1,0 +1,8 @@
+error: not yet implemented or no specialized error: cannot handle such watch expressions
+  --> {path}:7
+ 5 |     integer i = 1;
+ 6 | 
+ 7 >     initial @(ev[i]) $display("woken");
+                   ^^^^^
+ 8 | endmodule
+

@@ -725,7 +725,8 @@ pub fn lower_expr<'a>(
                     | VSymbol::NamedBlock
                     | VSymbol::GenerateBlock(_)
                     | VSymbol::GenerateBlocks
-                    | VSymbol::ModuleRange(_) => {
+                    | VSymbol::ModuleRange(_)
+                    | VSymbol::Event(_) => {
                         mctx.diagnostics.not_yet_implemented(
                             ctx.arenas.get_span(expr),
                             "cannot use this symbol",
@@ -1340,7 +1341,8 @@ pub fn get_used_ident_signals<'a>(
         | VSymbol::Function(_)
         | VSymbol::GenerateBlock(_)
         | VSymbol::GenerateBlocks
-        | VSymbol::ModuleRange(_) => {}
+        | VSymbol::ModuleRange(_)
+        | VSymbol::Event(_) => {}
     }
     Ok(())
 }

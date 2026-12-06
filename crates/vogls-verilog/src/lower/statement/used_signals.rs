@@ -79,7 +79,11 @@ pub fn get_used_signals<'a>(
             }
         }
         StatementContent::DisableStatement => todo!(),
-        StatementContent::EventTrigger => todo!(),
+        StatementContent::EventTrigger(id) => {
+            for expr in id.exprs.iter() {
+                error |= expression::get_used_signals(ctx, mctx, scope, signals, expr).is_err();
+            }
+        }
         StatementContent::LoopStatement(id) => {
             let LoopStatement { variant, statement } = &*id;
             match variant {

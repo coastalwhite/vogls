@@ -165,7 +165,7 @@ impl VcdScopeBuilder<'_, '_> {
                     let value = (self.next_variable(), VcdValue::Constant(bits.clone()));
                     items.push(variable(name, value, msb_lsb));
                 }
-                Symbol::Task | Symbol::Function => {}
+                Symbol::Task | Symbol::Function | Symbol::Event(_) => {}
             }
         }
     }

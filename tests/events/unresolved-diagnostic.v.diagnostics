@@ -1,0 +1,8 @@
+error: not yet implemented or no specialized error: not a valid net
+   --> {path}:11
+  9 |     always @(ev) n = n + 1;
+ 10 | 
+ 11 >     initial n = other + 1;
+                      ^^^^^
+ 12 | endmodule
+
