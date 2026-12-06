@@ -215,7 +215,7 @@ fn constant_propagate_instruction(
                     let b: &Bits = $imm;
                     if b.contains_special() {
                         assign_constant!(dst, Bits::new_unknown(b.size()));
-                    } else if $constant_is_rhs && b.is_equal_to_zero() {
+                    } else if $constant_is_rhs && b.eq_zero() {
                         if $div_by_zero_equals_x {
                             assign_constant!(dst, Bits::new_unknown(b.size()));
                         } else {
@@ -542,7 +542,7 @@ fn constant_propagate_instruction(
             if let Some(Some(cond)) = cond_bits_entry {
                 let (src, bits) = if cond.is_one() {
                     (truthy, truthy_bits_entry)
-                } else if cond.is_equal_to_zero() || matches!(kind, SelectMerge::FalseOnSpecial) {
+                } else if cond.eq_zero() || matches!(kind, SelectMerge::FalseOnSpecial) {
                     (falsy, falsy_bits_entry)
                 } else {
                     return PropagateResult { replace: false };
@@ -635,8 +635,8 @@ fn constant_propagate_instruction(
 
             if let Some(cond_bits) = cond_bits {
                 let take_truthy = cond_bits.is_one();
-                let take_falsy = !take_truthy
-                    && (cond_bits.is_equal_to_zero() || kind == SelectMerge::FalseOnSpecial);
+                let take_falsy =
+                    !take_truthy && (cond_bits.eq_zero() || kind == SelectMerge::FalseOnSpecial);
 
                 if take_truthy || take_falsy {
                     if (arm == SelectImmArm::Truthy) == take_truthy {

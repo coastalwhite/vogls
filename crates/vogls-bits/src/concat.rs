@@ -1,7 +1,4 @@
 use crate::VectorSize;
-use crate::arithmetic::{fv_pack_u64, fv_unpack_u64};
-use crate::load::load_partial_u64;
-use crate::store::store_partial_u64;
 
 pub fn tv_concat(
     dst: &mut [u8],
@@ -111,20 +108,4 @@ pub fn fv_w_concat(
     let spc = (xspc << rhs_size.get()) | yspc;
     let value = (xvalue << rhs_size.get()) | yvalue;
     (spc, value)
-}
-pub fn fv_s_concat(
-    dst: &mut [u8],
-    lhs: &[u8],
-    rhs: &[u8],
-    lhs_size: VectorSize,
-    rhs_size: VectorSize,
-) {
-    let x = load_partial_u64(lhs, VectorSize::new(lhs_size.get() * 2).unwrap());
-    let y = load_partial_u64(rhs, VectorSize::new(rhs_size.get() * 2).unwrap());
-    let (xspc, xvalue) = fv_unpack_u64(x, lhs_size);
-    let (yspc, yvalue) = fv_unpack_u64(y, rhs_size);
-    let dst_size = VectorSize::new(lhs_size.get() + rhs_size.get()).unwrap();
-    let (spc, value) = fv_w_concat(xspc, xvalue, yspc, yvalue, rhs_size);
-    let result = fv_pack_u64(spc, value, dst_size);
-    store_partial_u64(dst, result, VectorSize::new(dst_size.get() * 2).unwrap());
 }

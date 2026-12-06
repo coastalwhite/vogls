@@ -352,7 +352,7 @@ impl<'a> CondExprBuilder<'a> {
             if upper.contains_special() {
                 return Narrowed::No;
             }
-            if !upper.is_equal_to_zero() {
+            if !upper.eq_zero() {
                 return Narrowed::Mismatch;
             }
             value.truncate(width)
@@ -415,7 +415,7 @@ impl<'a> CondExprBuilder<'a> {
     /// The constant `value`, which is interned unless it is a single `0` or `1`.
     pub fn constant(&mut self, value: BitsRef<'_>) -> CondExpr {
         if value.size() == SCALAR_VSIZE && !value.contains_special() {
-            return CondExpr::constant(!value.is_equal_to_zero());
+            return CondExpr::constant(!value.eq_zero());
         }
 
         let CondExprs {

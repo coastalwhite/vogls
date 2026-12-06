@@ -1079,7 +1079,7 @@ impl SelectMerge {
     pub fn evaluate(self, cond: &Bits, truthy: &Bits, falsy: &Bits) -> Bits {
         if cond.is_one() {
             truthy.clone()
-        } else if cond.is_equal_to_zero() || matches!(self, Self::FalseOnSpecial) {
+        } else if cond.eq_zero() || matches!(self, Self::FalseOnSpecial) {
             falsy.clone()
         } else {
             Bits::merge(truthy, falsy)

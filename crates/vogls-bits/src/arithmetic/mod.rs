@@ -1,7 +1,6 @@
 use std::cell::Cell;
 
 use crate::VectorSize;
-use crate::load::load_partial_u64;
 use crate::util::last_word_mask;
 
 mod add_sub;
@@ -132,17 +131,6 @@ impl std::ops::Not for FvLogicValue {
     }
 }
 
-pub fn tv_bin_bitwise_op(dst: &mut [u8], lhs: &[u8], rhs: &[u8], op: impl Fn(u8, u8) -> u8) {
-    for i in 0..dst.len() {
-        dst[i] = op(lhs[i], rhs[i]);
-    }
-}
-pub fn tv_bin_mut_bitwise_op(dst: &mut [u8], other: &[u8], op: impl Fn(u8, u8) -> u8) {
-    for i in 0..dst.len() {
-        dst[i] = op(dst[i], other[i]);
-    }
-}
-
 pub fn tv_bin_u64_cell_bitwise_op(
     dst: &[Cell<u64>],
     lhs: &[Cell<u64>],
@@ -173,25 +161,6 @@ pub fn tv_bin_u64_cell_bitwise_mask_last_op(
     }
 }
 
-pub fn tv_bin_u64_bitwise_op(
-    dst: &mut [u64],
-    lhs: &[u64],
-    rhs: &[u64],
-    op: impl Fn(u64, u64) -> u64,
-) {
-    assert!(dst.len() == lhs.len() && dst.len() == rhs.len());
-    let nwords = dst.len();
-    for i in 0..nwords {
-        dst[i] = op(lhs[i], rhs[i]);
-    }
-}
-pub fn tv_bin_u64_mut_bitwise_op(dst_lhs: &mut [u64], rhs: &[u64], op: impl Fn(u64, u64) -> u64) {
-    assert!(dst_lhs.len() == rhs.len());
-    let nwords = dst_lhs.len();
-    for i in 0..nwords {
-        dst_lhs[i] = op(dst_lhs[i], rhs[i]);
-    }
-}
 pub fn fv_bin_u64_bitwise_op(
     dst: &mut [u64],
     lhs: &[u64],
@@ -278,35 +247,6 @@ pub fn fv_bin_u64_cell_bitwise_op_output_tv(
     }
 
     dst.last().unwrap().update(|v| v & last_word_mask(size));
-}
-
-pub fn fv_s_select_bit(src: &[u8], idx: u32, size: VectorSize) -> FvLogicValue {
-    if idx >= size.get() {
-        return FvLogicValue::X;
-    }
-
-    let dsize = VectorSize::new(size.get() * 2).unwrap();
-    let x = load_partial_u64(src, dsize);
-    let (spc, val) = fv_unpack_u64(x, size);
-    let spc = ((spc >> idx) & 1) != 0;
-    let val = ((val >> idx) & 1) != 0;
-    FvLogicValue::from_spc_and_val(spc, val)
-}
-pub fn fv_l_select_bit(src: &[u64], idx: u32, size: VectorSize) -> FvLogicValue {
-    if idx >= size.get() {
-        return FvLogicValue::X;
-    }
-
-    let nwords = src.len() / 2;
-    let spc = ((src[(idx / 64) as usize] >> (idx % 64)) & 1) != 0;
-    let val = ((src[nwords + (idx / 64) as usize] >> (idx % 64)) & 1) != 0;
-    FvLogicValue::from_spc_and_val(spc, val)
-}
-
-/// Does the `value` have a `Unknown` or `High Impedance` value?
-#[inline(always)]
-pub fn has_fv_non_logical(value: u64, size: VectorSize) -> bool {
-    (value >> 32).count_ones() != size.get().min(32)
 }
 
 #[inline(always)]
@@ -590,13 +530,6 @@ pub fn fv_contains_high_impedance(src: &[u64], size: VectorSize) -> bool {
     }
     let last_mask = last_word_mask(size);
     !src[nwords - 1] & src[2 * nwords - 1] & last_mask != 0
-}
-
-pub fn fv_s_contains_unknown(src: &[u8], size: VectorSize) -> bool {
-    let dsize = VectorSize::new(size.get() * 2).unwrap();
-    let x = load_partial_u64(src, dsize);
-    let (spc, val) = fv_unpack_u64(x, size);
-    !spc & !val & 1u64.unbounded_shl(size.get()).wrapping_sub(1) != 0
 }
 
 pub fn fv_unpack_u64(v: u64, size: VectorSize) -> (u64, u64) {

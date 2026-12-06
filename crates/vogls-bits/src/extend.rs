@@ -1,7 +1,4 @@
 use crate::VectorSize;
-use crate::arithmetic::{fv_pack_u64, fv_unpack_u64};
-use crate::load::load_partial_u64;
-use crate::store::store_partial_u64;
 use crate::util::last_word_mask;
 
 pub fn tv_l_extend_with(
@@ -69,25 +66,4 @@ pub fn fv_w_sign_extend(
     let val = (val << s) as i64 >> s;
     let mask = 1u64.unbounded_shl(dst_size.get()).wrapping_sub(1);
     (spc as u64 & mask, val as u64 & mask)
-}
-pub fn fv_s_zero_extend(dst: &mut [u8], src: &[u8], dst_size: VectorSize, src_size: VectorSize) {
-    assert!(dst_size >= src_size);
-
-    if dst_size == src_size {
-        dst.copy_from_slice(src);
-        return;
-    }
-
-    let src = load_partial_u64(src, VectorSize::new(2 * src_size.get()).unwrap());
-    let (spc, val) = fv_unpack_u64(src, src_size);
-    let (spc, val) = fv_w_zero_extend(spc, val, dst_size, src_size);
-    let result = fv_pack_u64(spc, val, dst_size);
-    store_partial_u64(dst, result, VectorSize::new(2 * dst_size.get()).unwrap());
-}
-pub fn fv_s_sign_extend(dst: &mut [u8], src: &[u8], dst_size: VectorSize, src_size: VectorSize) {
-    let src = load_partial_u64(src, VectorSize::new(2 * src_size.get()).unwrap());
-    let (spc, val) = fv_unpack_u64(src, src_size);
-    let (spc, val) = fv_w_sign_extend(spc, val, dst_size, src_size);
-    let result = fv_pack_u64(spc, val, dst_size);
-    store_partial_u64(dst, result, VectorSize::new(2 * dst_size.get()).unwrap());
 }

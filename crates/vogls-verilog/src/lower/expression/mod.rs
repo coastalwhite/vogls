@@ -1362,7 +1362,7 @@ fn is_zero_sized_replication<'a>(
             r.constant_expr,
             None,
         )
-        .is_ok_and(|v| v.into_bits().is_equal_to_zero())
+        .is_ok_and(|v| v.into_bits().eq_zero())
     {
         true
     } else {
