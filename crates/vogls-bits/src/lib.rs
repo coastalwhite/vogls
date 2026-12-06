@@ -275,23 +275,11 @@ impl Eq for BitsRef<'_> {}
 
 impl Hash for BitsRef<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.size().hash(state);
-        match self.as_data_ref() {
-            BitsDataRef::InlineTv(v) => v.hash(state),
-            BitsDataRef::SeparateTv(items) => items.hash(state),
-
-            BitsDataRef::InlineFv(_spc, val) if !self.contains_special() => {
-                val.hash(state);
-            }
-            BitsDataRef::SeparateFv(items) if !self.contains_special() => {
-                items[items.len() / 2..].hash(state);
-            }
-
-            BitsDataRef::InlineFv(spc, val) => {
-                spc.hash(state);
-                val.hash(state);
-            }
-            BitsDataRef::SeparateFv(items) => items.hash(state),
+        let lm = self.as_lower_mode();
+        lm.size().hash(state);
+        match lm.inline_data() {
+            Ok(v) => v.hash(state),
+            Err(v) => v.hash(state),
         }
     }
 }
@@ -1954,6 +1942,21 @@ impl<'a> BitsRef<'a> {
         }
     }
 
+    /// Get a new `Bits` with `TwoValue` mode if it can be presented like that.
+    fn as_lower_mode<'b>(&'b self) -> BitsRef<'b> {
+        if self.mode == Mode::TwoValue || self.contains_special() {
+            return self.borrow();
+        }
+
+        let size = self.size;
+        match self.inline_data() {
+            Ok(data) => BitsRef::from_u64(size, data >> 32),
+            Err(data) => {
+                BitsRef::from_borrowed_slice(Mode::TwoValue, size, &data[data.len() / 2..])
+            }
+        }
+    }
+
     pub fn special_to_zero(&self) -> Bits {
         match self.as_data_ref() {
             BitsDataRef::InlineTv(_) | BitsDataRef::SeparateTv(_) => self.to_owned(),
@@ -2403,6 +2406,23 @@ impl<'a> BitsRef<'a> {
             }
             BitsDataRef::InlineFv(_, _) => self.into_owned(),
             BitsDataRef::SeparateFv(_) => self.into_owned(),
+        }
+    }
+
+    /// Try to get the inline data for the bits.
+    fn inline_data(&self) -> Result<u64, &[u64]> {
+        const { assert!(cfg!(target_endian = "little")) }
+        if self.size <= self.mode.max_inline_size() {
+            // SAFETY: size <= MAX_INLINE_SIZE
+            let data = unsafe { self.data.inline };
+            Ok(data)
+        } else {
+            // SAFETY: size > MAX_INLINE_SIZE
+            let mut num_words = size_to_num_words(self.size);
+            if self.mode == Mode::FourValue {
+                num_words *= 2;
+            }
+            Err(unsafe { std::slice::from_raw_parts(self.data.ptr.as_ptr(), num_words) })
         }
     }
 }
