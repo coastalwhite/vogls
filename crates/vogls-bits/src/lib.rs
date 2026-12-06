@@ -975,7 +975,12 @@ impl<'a> BitsRef<'a> {
         self.contains_special() || as_u64_value_slice!(x, self).iter().any(|v| *v != 0)
     }
     pub fn eq_one(&self) -> bool {
-        !self.contains_special() && self.leading_zeroes() == self.size().get() - 1
+        if self.contains_special() {
+            return false;
+        }
+        let mut v;
+        let (fst, other) = as_u64_value_slice!(v, self).split_first().unwrap();
+        *fst == 1 && other.iter().all(|w| *w == 0)
     }
 
     pub fn concatenate(lhs: &BitsRef<'_>, rhs: &BitsRef<'_>) -> Bits {
@@ -1105,10 +1110,6 @@ impl<'a> BitsRef<'a> {
             let shift = 64 - self.size().get();
             ((v << shift) as i64) >> shift
         })
-    }
-
-    pub fn is_one(&self) -> bool {
-        self.as_slice()[0] == 1u8 && self.count_ones() == 1
     }
 
     fn bitwise_op(
