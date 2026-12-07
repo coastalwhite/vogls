@@ -9,6 +9,7 @@ use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::{Bits, GlobalContext, Mode, ReadMem, VectorSize};
 use vogls_runtime::plugins::RuntimePluginState;
+use vogls_runtime::poke::{PokeCondition, SignalPoke};
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
@@ -90,8 +91,8 @@ pub mod layout {
     /// Size of one entry in the transactions vector: the raw `RtSignalKey` representation.
     pub const TX_SIZE: usize = size_of::<vogls_runtime::RtSignalKey>();
 
-    /// Size of a `readmems` entry: `(HeapRef, ReadMem)`.
-    pub const READMEM_ENTRY_SIZE: usize = size_of::<(super::HeapRef, vogls_ir::ReadMem)>();
+    /// Size of a `readmems` entry.
+    pub const READMEM_ENTRY_SIZE: usize = size_of::<super::ClifReadMem>();
 }
 
 /// Return value of a compiled event/entry function.
@@ -511,15 +512,15 @@ pub struct ColdContextT<'a> {
     txs_pending: u64,
 
     heap_len: usize,
-    readmems: *const (HeapRef, ReadMem),
+    readmems: *const ClifReadMem,
     /// Returns 0 on success, or stores the error in the cold context and returns 1.
-    readmem: extern "C" fn(
-        *mut u64,
-        usize,
-        u8,
-        NonNull<(HeapRef, ReadMem)>,
-        cldctx: NonNull<ColdContextT>,
-    ) -> u8,
+    readmem: ReadMemFn,
+    /// The watchers of the design, for the writes that poke a signal at runtime.
+    watchers: *const ClifWatchers,
+    /// Number of words in `listening`.
+    listening_len: usize,
+    /// Number of entries in `last_active_time`.
+    last_active_time_len: usize,
     time_fmts: &'a [TimeFormat],
 
     pub heap_wide_ptr: *mut u64,
@@ -606,21 +607,85 @@ impl Drop for JITCode {
 pub struct ClifWatchers {
     offsets: Vec<u32>,
     entries: Vec<(u32, EventT)>,
+    /// The condition of each entry.
+    conditions: Vec<PokeCondition>,
+    /// The last update time index of each runtime signal, if it has one.
+    lupdt_indexes: Vec<Option<u64>>,
 }
 
 impl ClifWatchers {
-    pub fn new(offsets: Vec<u32>, entries: Vec<(u32, EventT)>) -> Self {
+    pub fn new(
+        offsets: Vec<u32>,
+        entries: Vec<(u32, EventT)>,
+        conditions: Vec<PokeCondition>,
+        lupdt_indexes: Vec<Option<u64>>,
+    ) -> Self {
         debug_assert!(!offsets.is_empty());
         debug_assert_eq!(offsets[offsets.len() - 1] as usize, entries.len());
-        Self { offsets, entries }
+        debug_assert_eq!(entries.len(), conditions.len());
+        Self {
+            offsets,
+            entries,
+            conditions,
+            lupdt_indexes,
+        }
     }
 
-    fn get(&self, signal: usize) -> &[(u32, EventT)] {
-        let start = self.offsets[signal] as usize;
-        let end = self.offsets[signal + 1] as usize;
-        &self.entries[start..end]
+    /// Wakes the watches of `signal` that a write from outside of the generated code triggered.
+    ///
+    /// `poke` holds the written slice from before the write; `heap` holds it after.
+    #[expect(clippy::too_many_arguments)]
+    fn poke(
+        &self,
+        signal: RtSignalKey,
+        poke: &SignalPoke,
+        heap: &[u64],
+        schedule: &mut Schedule,
+        listening: &mut [u64],
+        last_active_time: &mut [u64],
+        time: Time,
+        txs: &mut Transactions,
+    ) {
+        let start = self.offsets[signal.as_usize()] as usize;
+        let end = self.offsets[signal.as_usize() + 1] as usize;
+        let entries = &self.entries[start..end];
+        let changed = poke.after(heap, self.conditions[start..end].iter().copied(), |i| {
+            let (offset, target) = entries[i];
+            let word = offset as usize / 64;
+            let bit = 1u64 << (offset % 64);
+            if listening[word] & bit != 0 {
+                listening[word] ^= bit;
+                schedule.push_active(target);
+            }
+        });
+        if !changed {
+            return;
+        }
+        if let Some(index) = self.lupdt_indexes[signal.as_usize()] {
+            last_active_time[index as usize] = time;
+        }
+        txs.push(signal);
     }
 }
+
+/// A `$readmem` of the design.
+pub struct ClifReadMem {
+    pub heap_ref: HeapRef,
+    pub signal: RtSignalKey,
+    pub inner: ReadMem,
+}
+
+type ReadMemFn = extern "C" fn(
+    heap: *mut u64,
+    heap_len: usize,
+    mode: u8,
+    entry: NonNull<ClifReadMem>,
+    cldctx: NonNull<ColdContextT>,
+    schedule: NonNull<Schedule>,
+    listening: Listening,
+    last_active_time: LastActiveTime,
+    time: Time,
+) -> u8;
 
 /// The compiled design: owns the JIT module (keeping code pages mapped) plus the
 /// resolved entry / process / drive function pointers.
@@ -635,7 +700,7 @@ pub struct ClifDesign {
     /// Per-signal listener wake sets, consulted by [`Self::poke_signal`].
     watchers: ClifWatchers,
     dyn_fmt_strs: Vec<DynFormatString>,
-    read_mems: Vec<(HeapRef, ReadMem)>,
+    read_mems: Vec<ClifReadMem>,
     time_fmts: Vec<TimeFormat>,
     time_resolution: TimeResolution,
     heap_wide_ptr: u64,
@@ -656,7 +721,7 @@ impl ClifDesign {
         procs: Vec<EventT>,
         watchers: ClifWatchers,
         dyn_fmt_strs: Vec<DynFormatString>,
-        read_mems: Vec<(HeapRef, ReadMem)>,
+        read_mems: Vec<ClifReadMem>,
         time_fmts: Vec<TimeFormat>,
         time_resolution: TimeResolution,
         heap_wide_ptr: u64,
@@ -749,6 +814,9 @@ impl ClifDesign {
             time_fmts: &self.time_fmts,
             heap_wide_ptr,
             readmem: read_mem,
+            watchers: &self.watchers,
+            listening_len: state.listening.len(),
+            last_active_time_len: state.runtime.last_active_time.len(),
             stats: state.runtime.stats,
             pending_event: EventT::from_ptr(std::ptr::null()),
             pending_time: 0,
@@ -833,16 +901,20 @@ impl ClifDesign {
         Ok(())
     }
 
-    pub fn poke_signal(&self, state: &mut ClifDesignState, signal: RtSignalKey) {
-        for &(offset, ref target) in self.watchers.get(signal.as_usize()) {
-            let word = offset as usize / 64;
-            let bit = 1u64 << (offset % 64);
-            if state.listening[word] & bit != 0 {
-                state.listening[word] ^= bit;
-                state.schedule.push_active(*target);
-            }
-        }
-        state.txs.push(signal);
+    /// Wakes the watches of `signal` that a write from outside of the design triggered.
+    ///
+    /// `poke` holds the written slice from before the write; the heap holds it after.
+    pub fn poke_signal(&self, state: &mut ClifDesignState, signal: RtSignalKey, poke: &SignalPoke) {
+        self.watchers.poke(
+            signal,
+            poke,
+            &state.runtime.heap.0,
+            &mut state.schedule,
+            &mut state.listening,
+            &mut state.runtime.last_active_time,
+            state.runtime.time,
+            &mut state.txs,
+        );
     }
 }
 
@@ -850,10 +922,18 @@ extern "C" fn read_mem(
     heap: *mut u64,
     heap_len: usize,
     mode: u8,
-    ptr: NonNull<(HeapRef, ReadMem)>,
+    entry: NonNull<ClifReadMem>,
     mut cldctx: NonNull<ColdContextT>,
+    mut schedule: NonNull<Schedule>,
+    listening: Listening,
+    last_active_time: LastActiveTime,
+    time: Time,
 ) -> u8 {
-    let (heap_ref, read_mem) = unsafe { ptr.as_ref() };
+    let ClifReadMem {
+        heap_ref,
+        signal,
+        inner: read_mem,
+    } = unsafe { entry.as_ref() };
     let cldctx = unsafe { cldctx.as_mut() };
     let heap = unsafe { std::slice::from_raw_parts_mut(heap, heap_len) };
     let mode = if mode == 0 {
@@ -861,13 +941,52 @@ extern "C" fn read_mem(
     } else {
         Mode::FourValue
     };
-    match vogls_runtime::readmem::read_mem(*cldctx.world, heap, *heap_ref, mode, read_mem) {
-        Ok(()) => 0,
-        Err(err) => {
-            cldctx.error = Some(err);
-            1
-        }
+
+    let poke = SignalPoke::before(
+        heap,
+        *heap_ref,
+        mode,
+        vogls_runtime::readmem::written_slice(read_mem),
+    );
+    if let Err(err) =
+        vogls_runtime::readmem::read_mem(*cldctx.world, heap, *heap_ref, mode, read_mem)
+    {
+        cldctx.error = Some(err);
+        return 1;
     }
+
+    // SAFETY: The generated code passes the pointers of the running state, whose lengths the
+    // cold context recorded when the run started.
+    let raw_slice = |ptr: Option<NonNull<u64>>, len: usize| match ptr {
+        Some(ptr) => unsafe { std::slice::from_raw_parts_mut(ptr.as_ptr(), len) },
+        None => &mut [],
+    };
+    let listening = raw_slice(listening, cldctx.listening_len);
+    let last_active_time = raw_slice(last_active_time, cldctx.last_active_time_len);
+    let schedule = unsafe { schedule.as_mut() };
+    let watchers = unsafe { &*cldctx.watchers };
+
+    let mut txs = Transactions::from_inner(
+        std::mem::take(&mut cldctx.txs).into(),
+        cldctx.txs_checkpoint,
+    );
+    // The calling TR reserved room for its own pushes on entry and does them unchecked: keep that
+    // room free.
+    txs.reserve(txs.spare_capacity() + 1);
+    watchers.poke(
+        *signal,
+        &poke,
+        heap,
+        schedule,
+        listening,
+        last_active_time,
+        time,
+        &mut txs,
+    );
+    let (txs, txs_checkpoint) = txs.into_inner();
+    cldctx.txs = txs.into();
+    cldctx.txs_checkpoint = txs_checkpoint;
+    0
 }
 
 extern "C" fn fmt(mut cldctx: NonNull<ColdContextT>, fmt_index: i64, bits: *const BitsRefT) {

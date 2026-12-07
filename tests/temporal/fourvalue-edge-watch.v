@@ -5,7 +5,7 @@
 // with the software edge check gone.
 `timescale 1fs / 1fs
 module top();
-    reg s;
+    reg s = 0;
 
     integer posedges;
     integer negedges;
@@ -14,9 +14,9 @@ module top();
     always @(negedge s) negedges = negedges + 1;
 
     initial begin
+        #0
         posedges = 0;
         negedges = 0;
-        s = 1'b0;
 
         // Leaving a known 0 counts as a rise, whatever it leaves for.
         #1 s = 1'bx;

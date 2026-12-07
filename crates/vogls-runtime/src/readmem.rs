@@ -6,7 +6,7 @@ use std::path::Path;
 
 use vogls_bits::Mode;
 use vogls_codegen::{HeapAlignment, HeapRef};
-use vogls_ir::{ReadMem, ReadMemVariant};
+use vogls_ir::{ReadMem, ReadMemVariant, SignalSlice, VectorSize};
 use vogls_world::{World, WorldError};
 
 use crate::RuntimeError;
@@ -62,6 +62,15 @@ impl fmt::Display for ReadMemError {
 }
 
 impl std::error::Error for ReadMemError {}
+
+pub fn written_slice(readmem: &ReadMem) -> SignalSlice {
+    let width = readmem.limit * readmem.stride.get();
+    SignalSlice::from_width(
+        readmem.offset,
+        VectorSize::new(width).expect("empty memory"),
+    )
+    .expect("memory does not fit in a slice")
+}
 
 pub fn read_mem(
     world: &mut dyn World,

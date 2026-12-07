@@ -8,6 +8,7 @@ use vogls_frontend::symbol_table::FrozenSymbolTable;
 use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, GlobalContext, LogicMode, SignalKey, SignalSlice, VectorSize};
 use vogls_runtime::plugins::RuntimePluginState;
+use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::VgHashMap;
 pub use vogls_verilog::arena::Arena;
@@ -221,15 +222,19 @@ impl Design {
                 None => bits.clone(),
                 Some(slice) => signal_bits.set_slice(slice.lsb(), bits),
             };
+            let written = signal
+                .slice
+                .unwrap_or_else(|| SignalSlice::with_end(heap_ref.size));
+            let poke = SignalPoke::before(&state.runtime().heap.0, heap_ref, mode.into(), written);
             state.runtime_mut().heap.store_bits(heap_ref, mode, &value);
 
             match (&self.backend, state) {
                 (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
-                    design.poke_signal(state, signal.key)
+                    design.poke_signal(state, signal.key, &poke)
                 }
                 #[cfg(feature = "native")]
                 (DesignBackend::Cranelift { design }, DesignState::Cranelift(state)) => {
-                    design.poke_signal(state, signal.key)
+                    design.poke_signal(state, signal.key, &poke)
                 }
 
                 #[allow(unreachable_patterns)]

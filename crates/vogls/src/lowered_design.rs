@@ -19,6 +19,7 @@ use vogls_ir::{
     GlobalContext, LogicMode, SCALAR_VSIZE, Signal, SignalFlags, SignalKey, SignalSlice,
 };
 use vogls_runtime::plugins::RuntimePlugin;
+use vogls_runtime::poke::{PokeCondition, PokeEdge};
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::{RtSignalKey, RuntimeState};
 use vogls_utils::{TableKey as _, VgHashMap};
@@ -192,8 +193,13 @@ impl LoweredDesign {
 
         let mut offsets = vec![0u64; rt_signal_map.len() + 1];
         let mut watchers = vec![0u64; watch_map.watchers().len()];
-        let mut watcher_offsets =
-            vec![SignalSlice::with_end(SCALAR_VSIZE); watch_map.watchers().len()];
+        let mut conditions = vec![
+            PokeCondition {
+                slice: SignalSlice::with_end(SCALAR_VSIZE),
+                edge: PokeEdge::Any,
+            };
+            watch_map.watchers().len()
+        ];
         for (signal, range) in watch_map.map() {
             offsets[rt_signal_map[signal].as_usize()] = range.len() as u64;
         }
@@ -209,21 +215,26 @@ impl LoweredDesign {
             let end = offsets[rt_signal + 1];
             watchers[start as usize..end as usize]
                 .iter_mut()
-                .zip(&mut watcher_offsets[start as usize..end as usize])
+                .zip(&mut conditions[start as usize..end as usize])
                 .zip(
                     watch_map.watchers()[range.clone()]
                         .iter()
-                        .map(|(c, v)| (*v as u64, c.slice())),
+                        .map(|(c, v)| (*v as u64, PokeCondition::from(*c))),
                 )
-                .for_each(|((d, o), (s, slice))| {
+                .for_each(|((d, o), (s, condition))| {
                     *d = s;
-                    *o = slice;
+                    *o = condition;
                 });
+        }
+        let mut signal_lupdt_indexes = vec![None; rt_signal_map.len()];
+        for (rt_signal, index) in &lupdt_indexes {
+            signal_lupdt_indexes[rt_signal.as_usize()] = Some(*index);
         }
         let bc_watch_map = BytecodeWatchers {
             offsets,
             watchers,
-            watcher_offsets,
+            conditions,
+            lupdt_indexes: signal_lupdt_indexes,
         };
 
         for (process_index, process) in self.gl.processes.keys().enumerate() {

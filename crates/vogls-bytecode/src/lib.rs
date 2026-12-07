@@ -37,6 +37,7 @@ use vogls_codegen::{Heap, HeapOffset, HeapRef};
 use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, LogicMode, VSIZE_64, VectorSize};
 use vogls_runtime::plugins::{RuntimePlugin, RuntimePluginState};
+use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
@@ -1246,11 +1247,15 @@ impl Design {
         }
     }
 
-    pub fn poke_signal(&self, state: &mut State, key: RtSignalKey) {
-        for index in self.watchers.get(key.as_usize()) {
-            wake_at_index(*index, &mut state.schedule, &mut state.listeners);
-        }
-        state.txs.push(key);
+    pub fn poke_signal(&self, state: &mut State, key: RtSignalKey, poke: &SignalPoke) {
+        self.watchers.poke(
+            key,
+            poke,
+            &mut state.runtime,
+            &mut state.schedule,
+            &mut state.listeners,
+            &mut state.txs,
+        );
     }
 }
 

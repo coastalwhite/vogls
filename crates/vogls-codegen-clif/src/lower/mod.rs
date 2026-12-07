@@ -44,7 +44,8 @@ use vogls_ir::{
 use vogls_runtime::RtSignalKey;
 use vogls_utils::{FfiVec, VgHashMap};
 
-use crate::runtime::{ColdContextT, EventT, Schedule, layout};
+use crate::runtime::{ClifReadMem, ColdContextT, EventT, Schedule, layout};
+use vogls_runtime::poke::PokeCondition;
 
 use self::tr::TrBuilder;
 
@@ -157,10 +158,11 @@ pub struct Compiled {
     pub entry: FuncId,
     pub procs: Vec<FuncId>,
     pub watch_offsets: Vec<u32>,
-    pub watch_entries: Vec<(u32, FuncId)>,
+    pub watch_entries: Vec<(u32, FuncId, PokeCondition)>,
+    pub lupdt_indexes: Vec<Option<u64>>,
     pub num_listening: usize,
     pub dyn_fmt_strs: Vec<DynFormatString>,
-    pub read_mems: Vec<(HeapRef, vogls_ir::ReadMem)>,
+    pub read_mems: Vec<ClifReadMem>,
     pub time_fmts: Vec<TimeFormat>,
     pub standing_procs: vogls_utils::VgHashSet<usize>,
     pub standing_arm_offsets: Vec<u32>,
@@ -180,6 +182,7 @@ impl Compiled {
             procs: proc_ids,
             watch_offsets,
             watch_entries,
+            lupdt_indexes,
             dyn_fmt_strs,
             read_mems,
             time_fmts,
@@ -193,11 +196,14 @@ impl Compiled {
             .iter()
             .map(|&id| EventT::from_ptr(module.get_finalized_function(id)))
             .collect();
-        let watch_entries = watch_entries
+        let (watch_entries, conditions) = watch_entries
             .iter()
-            .map(|&(offset, id)| (offset, EventT::from_ptr(module.get_finalized_function(id))))
-            .collect();
-        let watchers = ClifWatchers::new(watch_offsets, watch_entries);
+            .map(|&(offset, id, condition)| {
+                let event = EventT::from_ptr(module.get_finalized_function(id));
+                ((offset, event), condition)
+            })
+            .unzip();
+        let watchers = ClifWatchers::new(watch_offsets, watch_entries, conditions, lupdt_indexes);
         ClifDesign::from_parts(
             module,
             entry,
@@ -220,6 +226,7 @@ impl Compiled {
 struct Listener {
     offset: u32,
     target: FuncId,
+    condition: PokeCondition,
 }
 
 /// Wide (>64-bit) values with at most this many u64 words are stored in a
@@ -340,7 +347,7 @@ struct Compiler<'a> {
     watch_map: WatchMap,
     num_plugins: usize,
     dyn_fmt_strs: Vec<DynFormatString>,
-    read_mems: Vec<(HeapRef, vogls_ir::ReadMem)>,
+    read_mems: Vec<ClifReadMem>,
     time_fmts: Vec<TimeFormat>,
     /// Process indices that are "standing": their listeners are armed at startup
     /// but their body must NOT run at t=0, so they are not seeded into the
@@ -1717,6 +1724,7 @@ pub fn compile<'a>(
             let listener = Listener {
                 offset: *index as u32,
                 target,
+                condition: PokeCondition::from(*condition),
             };
             Some((rt.as_usize(), listener))
         })
@@ -1925,9 +1933,14 @@ pub fn compile<'a>(
     watch_offsets.push(0u32);
     for sig_listeners in &c.listeners {
         for l in sig_listeners {
-            watch_entries.push((l.offset, l.target));
+            watch_entries.push((l.offset, l.target, l.condition));
         }
         watch_offsets.push(watch_entries.len() as u32);
+    }
+
+    let mut lupdt_indexes = vec![None; c.listeners.len()];
+    for (rt_signal, index) in c.info.lupdt_indexes {
+        lupdt_indexes[rt_signal.as_usize()] = Some(*index);
     }
 
     Ok(Compiled {
@@ -1936,6 +1949,7 @@ pub fn compile<'a>(
         procs,
         watch_offsets,
         watch_entries,
+        lupdt_indexes,
         num_listening: c.num_listening as usize,
         dyn_fmt_strs: c.dyn_fmt_strs,
         read_mems: c.read_mems,

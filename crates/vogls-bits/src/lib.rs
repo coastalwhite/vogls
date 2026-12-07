@@ -69,6 +69,15 @@ impl Mode {
         })
         .unwrap()
     }
+
+    pub const fn inline_size(self, size: VectorSize) -> Option<SixBitSize> {
+        match self {
+            Mode::TwoValue if size.get() <= 64 => SixBitSize::new(size.get() as u8),
+            Mode::FourValue if size.get() <= 32 => SixBitSize::new(size.get() as u8),
+            Mode::TwoValue => None,
+            Mode::FourValue => None,
+        }
+    }
 }
 
 /// Literal of a non-zero number of bits that owns its data.

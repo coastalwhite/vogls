@@ -10,6 +10,7 @@ use vogls_ir::{
     Bits, LogicMode, Mode, RandomKind, SCALAR_VSIZE, SignalSlice, VSIZE_32, VSIZE_64, VectorSize,
 };
 use vogls_runtime::plugins::RuntimePluginState;
+use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::{NonMaxU16, SecondaryTable};
 use vogls_vcd::VcdScopeItem;
@@ -34,6 +35,7 @@ pub struct Intrinsic {
 }
 
 pub struct ReadMem {
+    pub signal: RtSignalKey,
     pub offset: u64,
     pub size: VectorSize,
     pub mode: LogicMode,
@@ -194,8 +196,8 @@ fn execute_intrinsic(
     regs: &mut Regs,
     pc: &mut u64,
     state: &mut RuntimeState,
-    _schedule: &mut Schedule,
-    _listeners: &mut BytecodeListeners,
+    schedule: &mut Schedule,
+    listeners: &mut BytecodeListeners,
     cldctx: &mut ColdContext,
 ) -> Result<(), RuntimeError> {
     use IntrinsicOp as O;
@@ -432,6 +434,7 @@ fn execute_intrinsic(
         }
         O::ReadMem(readmem) => {
             let ReadMem {
+                signal: rt_signal,
                 offset,
                 size,
                 mode,
@@ -442,6 +445,12 @@ fn execute_intrinsic(
             }
             .to_ref(*size);
 
+            let poke = SignalPoke::before(
+                &state.heap.0,
+                signal,
+                (*mode).into(),
+                vogls_runtime::readmem::written_slice(readmem),
+            );
             vogls_runtime::readmem::read_mem(
                 cldctx.world,
                 state.heap.0.as_mut(),
@@ -449,6 +458,9 @@ fn execute_intrinsic(
                 (*mode).into(),
                 readmem,
             )?;
+            cldctx
+                .watchers
+                .poke(*rt_signal, &poke, state, schedule, listeners, cldctx.txs);
         }
         O::SetTimeFormat(fmt) => state.time_format = fmt.clone(),
     }
