@@ -416,7 +416,13 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn active_mask(&self) -> i64 {
+        (Schedule::active_capacity(self.gl.processes.len()) - 1) as i64
+    }
+
     /// Add `n` to the runtime statistics counter at `offset` in the cold context.
+    /// The mask of the active ring. The runtime sizes the ring from the same process count (see
+    /// [`Schedule::active_capacity`]) and checks that it matches before running.
     fn emit_stats_add(&self, b: &mut FunctionBuilder, cldctx: Value, offset: usize, n: u64) {
         debug_assert!(self.stats);
         let count = b.ins().load(I64, mem(), cldctx, offset as i32);
@@ -1155,36 +1161,46 @@ impl<'a> Compiler<'a> {
         let blk_return = b.create_block();
         b.set_cold_block(blk_return);
 
-        let active = ioff(b, self.ptr, params.schedule, offset_of!(Schedule, active));
-
-        // If active.len != 0
-        //   true  -> blk_pop
-        //   false -> blk_return
-        let active_len = b
-            .ins()
-            .load(I64, mem(), active, FfiVec::<EventT>::LEN_OFFSET as i32);
-        b.ins().brif(active_len, blk_pop, &[], blk_return, &[]);
+        // The active region is a FIFO ring: pop from `head`, stop when `head == tail`.
+        let ring_head = b.ins().load(
+            I64,
+            mem(),
+            params.schedule,
+            layout::SCHED_ACTIVE_HEAD as i32,
+        );
+        let ring_tail = b.ins().load(
+            I64,
+            mem(),
+            params.schedule,
+            layout::SCHED_ACTIVE_TAIL as i32,
+        );
+        let non_empty = b.ins().icmp(IntCC::NotEqual, ring_head, ring_tail);
+        b.ins().brif(non_empty, blk_pop, &[], blk_return, &[]);
 
         b.switch_to_block(blk_pop);
         if self.stats {
             self.emit_stats_add(b, params.cldctx, layout::CTX_STATS_EVENTS, 1);
         }
-        // active.length -= 1;
-        let new_active_len = b.ins().iadd_imm_s(active_len, -1);
+        // active.head += 1;
+        let new_head = b.ins().iadd_imm_s(ring_head, 1);
         b.ins().store(
             mem(),
-            new_active_len,
-            active,
-            FfiVec::<EventT>::LEN_OFFSET as i32,
+            new_head,
+            params.schedule,
+            layout::SCHED_ACTIVE_HEAD as i32,
         );
 
-        // next_event = active.ptr[active.length]
-        let active_ptr = b
-            .ins()
-            .load(self.ptr, mem(), active, FfiVec::<EventT>::PTR_OFFSET as i32);
+        // next_event = active.ptr[head & mask]
+        let active_ptr = b.ins().load(
+            self.ptr,
+            mem(),
+            params.schedule,
+            layout::SCHED_ACTIVE_PTR as i32,
+        );
+        let slot = b.ins().band_imm_u(ring_head, self.active_mask());
         let off = b
             .ins()
-            .imul_imm_u(new_active_len, size_of::<EventT>() as i64);
+            .ishl_imm_u(slot, size_of::<EventT>().trailing_zeros() as i64);
         let elem = b.ins().iadd(active_ptr, off);
         let next_event = b.ins().load(self.ptr, mem(), elem, 0);
 

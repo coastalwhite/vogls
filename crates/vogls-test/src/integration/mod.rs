@@ -4,7 +4,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use vogls::design::{Arena, Macro};
-use vogls::{Design, DesignBuilder, DesignState, LogicMode, OptFlags, Optimizations, StdWorldCaptured};
+use vogls::{
+    Design, DesignBuilder, DesignState, LogicMode, OptFlags, Optimizations, StdWorldCaptured,
+};
 
 use crate::{ANSI_END, ANSI_GREEN, ANSI_RED, Backend};
 
