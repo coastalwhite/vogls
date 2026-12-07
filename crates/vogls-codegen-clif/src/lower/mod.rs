@@ -974,7 +974,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// Extract `d_size` bits at bit `offset` from a wide source (pointed to by
-    /// `src_ptr`, `s_size` bits) into `dst`, via the wide_slice shim. Used for
+    /// `src_ptr`, `s_size` bits) into `dst`, with an inline word loop. Used for
     /// wide Slice / SliceImm / Probe. `fill_with_x` (Slice) forces a four-value
     /// dst; an unknown offset yields all-x.
     #[expect(clippy::too_many_arguments)]
@@ -1016,49 +1016,34 @@ impl<'a> Compiler<'a> {
         b.ins().brif(off_known, do_bb, &[], zero_bb, &[]);
 
         b.switch_to_block(do_bb);
-        let cldctx = params.cldctx;
-        let fnp = b.ins().load(
-            self.ptr,
-            mem(),
-            cldctx,
-            (layout::CTX_FN_TABLE + layout::FN_WIDE_SLICE) as i32,
-        );
-        let mut sig = Signature::new(CallConv::SystemV);
-        sig.params.extend(
-            [
-                self.ptr,
-                self.ptr,
-                types::I32,
-                types::I32,
-                types::I32,
-                types::I32,
-                types::I32,
-                types::I32,
-                types::I32,
-            ]
-            .map(AbiParam::new),
-        );
-        let sr = b.import_signature(sig);
-        let offc = b.ins().ireduce(types::I32, offset);
-        // The inclusive bounds, `0..=u32::MAX` meaning unbounded.
-        let (lower, upper) = match bounds {
-            Some((lower, upper)) => (
-                b.ins().ireduce(types::I32, lower),
-                b.ins().ireduce(types::I32, upper),
-            ),
+        // The offset is a signed 32-bit integer and the inclusive bounds are unsigned 32-bit
+        // integers, `0..=u32::MAX` meaning unbounded.
+        let off = b.ins().ireduce(types::I32, offset);
+        let off = b.ins().sextend(I64, off);
+        let (lower, end_bound) = match bounds {
+            Some((lower, upper)) => {
+                let lower = b.ins().ireduce(types::I32, lower);
+                let lower = b.ins().uextend(I64, lower);
+                let upper = b.ins().ireduce(types::I32, upper);
+                let upper = b.ins().uextend(I64, upper);
+                (lower, b.ins().iadd_imm_u(upper, 1))
+            }
             None => (
-                b.ins().iconst(types::I32, 0),
-                b.ins().iconst(types::I32, i64::from(u32::MAX)),
+                b.ins().iconst(I64, 0),
+                b.ins().iconst(I64, i64::from(u32::MAX) + 1),
             ),
         };
-        let dsc = b.ins().iconst(types::I32, d_size as i64);
-        let ssc = b.ins().iconst(types::I32, s_size as i64);
-        let sfv = b.ins().iconst(types::I32, i64::from(src_is_fv));
-        let fx = b.ins().iconst(types::I32, i64::from(fill_with_x));
-        b.ins().call_indirect(
-            sr,
-            fnp,
-            &[dst_ptr, src_ptr, offc, dsc, ssc, sfv, fx, lower, upper],
+        clif_wide_slice(
+            b,
+            dst_ptr,
+            src_ptr,
+            off,
+            lower,
+            end_bound,
+            d_size,
+            s_size,
+            src_is_fv,
+            fill_with_x,
         );
         b.ins().jump(merge, &[]);
 
@@ -1167,6 +1152,168 @@ fn mask_u64(size: u32) -> u64 {
 /// Number of 64-bit words needed for `size` bits.
 fn nwords(size: u32) -> u32 {
     size.div_ceil(64)
+}
+
+/// The bits `j` of a 64-bit word starting at (signed) bit `pos` for which
+/// `start <= pos + j < end`, as a mask.
+fn clif_range_mask(b: &mut FunctionBuilder, pos: Value, start: Value, end: Value) -> Value {
+    let zero = b.ins().iconst(I64, 0);
+    let c64 = b.ins().iconst(I64, 64);
+
+    // Drop `start - pos` low bits and `pos + 64 - end` high bits, each clamped into 0..=64.
+    let drop_lo = b.ins().isub(start, pos);
+    let drop_lo = b.ins().smax(drop_lo, zero);
+    let drop_lo = b.ins().smin(drop_lo, c64);
+    let hi = b.ins().iadd_imm_u(pos, 64);
+    let drop_hi = b.ins().isub(hi, end);
+    let drop_hi = b.ins().smax(drop_hi, zero);
+    let drop_hi = b.ins().smin(drop_hi, c64);
+
+    // mask = (~0 >> (drop_lo + drop_hi)) << drop_lo, zero when nothing is kept. Shifts are
+    // modulo 64, so the `keep <= 0` case must be selected away.
+    let drop = b.ins().iadd(drop_lo, drop_hi);
+    let keep_any = b.ins().icmp_imm_u(IntCC::SignedLessThan, drop, 64);
+    let ones = b.ins().iconst(I64, -1);
+    let mask = b.ins().ushr(ones, drop);
+    let mask = b.ins().ishl(mask, drop_lo);
+    b.ins().select(keep_any, mask, zero)
+}
+
+/// Load the 64 bits starting at the signed bit `pos` of the `nwords`-word plane at
+/// `plane_ptr`. Words outside the plane are not read: their bits are garbage, which the
+/// caller must mask away.
+fn clif_load_bits_at(b: &mut FunctionBuilder, plane_ptr: Value, pos: Value, nwords: u32) -> Value {
+    let zero = b.ins().iconst(I64, 0);
+    let last = b.ins().iconst(I64, i64::from(nwords) - 1);
+
+    let widx = b.ins().sshr_imm_u(pos, 6);
+    let boff = b.ins().band_imm_u(pos, 63);
+
+    let lo_idx = b.ins().smax(widx, zero);
+    let lo_idx = b.ins().smin(lo_idx, last);
+    let hi_idx = b.ins().iadd_imm_u(widx, 1);
+    let hi_idx = b.ins().smax(hi_idx, zero);
+    let hi_idx = b.ins().smin(hi_idx, last);
+
+    let lo_byte = b.ins().ishl_imm_u(lo_idx, 3);
+    let lo_ptr = b.ins().iadd(plane_ptr, lo_byte);
+    let lo = b.ins().load(I64, mem(), lo_ptr, 0);
+    let hi_byte = b.ins().ishl_imm_u(hi_idx, 3);
+    let hi_ptr = b.ins().iadd(plane_ptr, hi_byte);
+    let hi = b.ins().load(I64, mem(), hi_ptr, 0);
+
+    // (lo >> boff) | (hi << (64 - boff)), where the high part is empty for boff == 0
+    // (a shift by 64 is a no-op in CLIF).
+    let lo = b.ins().ushr(lo, boff);
+    let c64 = b.ins().iconst(I64, 64);
+    let hi_shift = b.ins().isub(c64, boff);
+    let hi = b.ins().ishl(hi, hi_shift);
+    let hi = b.ins().select(boff, hi, zero);
+    b.ins().bor(lo, hi)
+}
+
+/// Slice `d_size` bits starting at the signed bit `off` out of the `s_size`-bit source at
+/// `src_ptr` into `dst_ptr`, as a loop over the destination words.
+///
+/// Only the source bits inside `lower..end_bound` and inside the source are read. All other
+/// bits of the slice are X when `fill_with_x`, and 0 otherwise. A four-value source or
+/// `fill_with_x` gives a SPC and VAL plane in `dst`, each `d_size` bits.
+///
+/// This mirrors [`vogls_bits::slice::ll_slice_bounded`].
+#[expect(clippy::too_many_arguments)]
+fn clif_wide_slice(
+    b: &mut FunctionBuilder,
+    dst_ptr: Value,
+    src_ptr: Value,
+    off: Value,
+    lower: Value,
+    end_bound: Value,
+    d_size: u32,
+    s_size: u32,
+    src_is_fv: bool,
+    fill_with_x: bool,
+) {
+    let snw = nwords(s_size);
+    let dnw = nwords(d_size);
+    let dst_is_fv = src_is_fv || fill_with_x;
+
+    // The source bits which can be read, as the range `start..end`. An empty range masks
+    // everything away.
+    let start = b.ins().smax(off, lower);
+    let end = b.ins().iadd_imm_u(off, i64::from(d_size));
+    let end = b.ins().smin(end, end_bound);
+    let s_size_c = b.ins().iconst(I64, i64::from(s_size));
+    let end = b.ins().smin(end, s_size_c);
+
+    let (src_spc, src_val) = if src_is_fv {
+        let val = b.ins().iadd_imm_u(src_ptr, i64::from(snw) * 8);
+        (Some(src_ptr), val)
+    } else {
+        (None, src_ptr)
+    };
+    let (dst_spc, dst_val) = if dst_is_fv {
+        let val = b.ins().iadd_imm_u(dst_ptr, i64::from(dnw) * 8);
+        (Some(dst_ptr), val)
+    } else {
+        (None, dst_ptr)
+    };
+    let d_size_c = b.ins().iconst(I64, i64::from(d_size));
+
+    let loop_bb = b.create_block();
+    let post_bb = b.create_block();
+
+    // Destination word index.
+    b.append_block_param(loop_bb, I64);
+
+    let zero = b.ins().iconst(I64, 0);
+    b.ins().jump(loop_bb, &[zero.into()]);
+    b.switch_to_block(loop_bb);
+
+    let widx = b.block_params(loop_bb)[0];
+
+    // This destination word holds the slice bits `dpos..dpos + 64`, read from the source
+    // bits `pos..pos + 64`.
+    let dpos = b.ins().ishl_imm_u(widx, 6);
+    let pos = b.ins().iadd(off, dpos);
+    let valid = clif_range_mask(b, pos, start, end);
+    let byte = b.ins().ishl_imm_u(widx, 3);
+
+    let val = clif_load_bits_at(b, src_val, pos, snw);
+    let val = b.ins().band(val, valid);
+    let val_ptr = b.ins().iadd(dst_val, byte);
+    b.ins().store(mem(), val, val_ptr, 0);
+
+    if let Some(dst_spc) = dst_spc {
+        let spc = match src_spc {
+            Some(src_spc) => {
+                let spc = clif_load_bits_at(b, src_spc, pos, snw);
+                let spc = b.ins().band(spc, valid);
+                if fill_with_x {
+                    spc
+                } else {
+                    // The unread bits within the slice are 0: SPC without VAL.
+                    let in_dst = clif_range_mask(b, dpos, zero, d_size_c);
+                    let unread = b.ins().band_not(in_dst, valid);
+                    b.ins().bor(spc, unread)
+                }
+            }
+            // A two-value source is known wherever it is read, and x elsewhere.
+            None => valid,
+        };
+        let spc_ptr = b.ins().iadd(dst_spc, byte);
+        b.ins().store(mem(), spc, spc_ptr, 0);
+    }
+
+    let next_widx = b.ins().iadd_imm_u(widx, 1);
+    let is_lt = b
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedLessThan, next_widx, i64::from(dnw));
+    b.ins()
+        .brif(is_lt, loop_bb, &[next_widx.into()], post_bb, &[]);
+
+    b.switch_to_block(post_bb);
+    b.seal_block(loop_bb);
+    b.seal_block(post_bb);
 }
 
 fn var_words(size: VectorSize, mode: LogicMode) -> usize {

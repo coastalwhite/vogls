@@ -73,7 +73,6 @@ pub mod layout {
     pub const FN_REAL_OP: usize = offset_of!(FnTable, real_op);
     pub const FN_WIDE_BINOP: usize = offset_of!(FnTable, wide_binop);
     pub const FN_WIDE_DRIVE: usize = offset_of!(FnTable, wide_drive);
-    pub const FN_WIDE_SLICE: usize = offset_of!(FnTable, wide_slice);
     pub const FN_TXS_RESERVE: usize = offset_of!(FnTable, txs_reserve);
 
     /// Size of one entry in the transactions vector: the raw `RtSignalKey` representation.
@@ -150,9 +149,6 @@ pub struct FnTable {
 
     /// Partial write into a wide signal: (heap, base_word, src, dsize, offset, ssize, is_fv) -> changed.
     wide_drive: extern "C" fn(*mut u64, u32, *const u64, u32, u32, u32, u32) -> u64,
-
-    /// Extract dsize bits at offset from a wide source: (dst, src, offset, dsize, ssize, src_is_fv, fill_with_x).
-    wide_slice: extern "C" fn(*mut u64, *const u64, u32, u32, u32, u32, u32, u32, u32),
 
     pub set_time_format: extern "C" fn(cldctx: NonNull<ColdContextT>, idx: i64),
 
@@ -445,48 +441,6 @@ extern "C" fn wide_drive(
     }
 }
 
-/// Extract `dsize` bits at bit `offset` from a (wide) source into `dst`.
-/// `src_is_fv` selects the four-value vs two-value source layout; `fill_with_x`
-/// (used by Slice) makes out-of-range bits x and forces a four-value dst. Source bits
-/// outside the inclusive range `lower..=upper` are out-of-range and never read.
-#[allow(clippy::too_many_arguments)]
-extern "C" fn wide_slice(
-    dst: *mut u64,
-    src: *const u64,
-    offset: u32,
-    dsize: u32,
-    ssize: u32,
-    src_is_fv: u32,
-    fill_with_x: u32,
-    lower: u32,
-    upper: u32,
-) {
-    use vogls_bits::slice::{fv_ll_slice, ll_slice_bounded, tv_ll_slice};
-    let ds = VectorSize::new(dsize).unwrap();
-    let ss = VectorSize::new(ssize).unwrap();
-    let snw = (ssize as usize).div_ceil(64);
-    let dnw = (dsize as usize).div_ceil(64);
-    let src_is_fv = src_is_fv != 0;
-    let fill_x = fill_with_x != 0;
-    let src_words = if src_is_fv { 2 * snw } else { snw };
-    let dst_words = if src_is_fv || fill_x { 2 * dnw } else { dnw };
-    // SAFETY: the JIT passes word-sized dst/src pointers per the layout above.
-    unsafe {
-        let d = std::slice::from_raw_parts_mut(dst, dst_words);
-        let s = std::slice::from_raw_parts(src, src_words);
-        // The offset is a signed 32-bit integer. A slice that starts before the source is
-        // bounded by it.
-        let signed_offset = offset as i32;
-        if lower != 0 || upper != u32::MAX || signed_offset < 0 {
-            ll_slice_bounded(d, s, signed_offset, ds, ss, src_is_fv, fill_x, lower, upper);
-        } else if src_is_fv {
-            fv_ll_slice(d, s, offset, ds, ss, fill_x);
-        } else {
-            tv_ll_slice(d, s, offset, ds, ss, fill_x);
-        }
-    }
-}
-
 extern "C" fn set_time_format(mut cldctx: NonNull<ColdContextT>, idx: i64) {
     let cldctx = unsafe { cldctx.as_mut() };
     let fmt = cldctx.time_fmts[idx as usize].clone();
@@ -523,7 +477,6 @@ impl FnTable {
             real_op,
             wide_binop,
             wide_drive,
-            wide_slice,
             set_time_format,
             txs_reserve,
         }
