@@ -76,3 +76,28 @@ for cycle in range(N_CYCLES):
 This prints a large score for cycle 7, where `a ^ b` is computed. In the other
 cycles, the same bits toggle in every run, so neither group has any variance
 and the score is `nan`.
+
+# Output and the `World`
+
+A simulation's standard output and error, such as the text of `$display`, go
+through a `World`. By default they go to Python's `sys.stdout` and
+`sys.stderr`, as they are at each write, so they show up in notebooks and in
+pytest's `capsys`. To ignore them or to capture them:
+
+```python
+quiet = vg.World.quiet()      # discard the output
+captured = vg.World.capture() # keep it, as bytes
+
+design.run_for(state, 100, world=captured)
+print(captured.take_stdout())
+
+with quiet:                   # the world of every call in the block
+    design.run_for(state, 100)
+
+vg.set_world(quiet)           # the world of every call given none, in every thread
+```
+
+`World(stdout=..., stderr=...)` also takes `"inherit"`, for the process's own
+streams, or any object with a `write` method. The `cwd` argument sets the
+directory relative paths are resolved against, both for sources and
+`` `include``s in `DesignBuilder` and for files the simulation opens.

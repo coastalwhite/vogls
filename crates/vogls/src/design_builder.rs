@@ -51,10 +51,8 @@ impl From<io::Error> for DesignBuilderError {
 }
 impl From<WorldError> for DesignBuilderError {
     fn from(value: WorldError) -> Self {
-        match value {
-            WorldError::RecloseFile => Self::Unknown,
-            WorldError::Io(error) => Self::Io(error),
-        }
+        let WorldError::Io(error) = value;
+        Self::Io(error)
     }
 }
 

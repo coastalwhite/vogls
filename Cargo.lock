@@ -1270,6 +1270,7 @@ dependencies = [
  "rand 0.10.0",
  "vogls",
  "vogls-trace",
+ "vogls-world",
 ]
 
 [[package]]

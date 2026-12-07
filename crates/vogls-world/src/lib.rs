@@ -2,7 +2,7 @@ use ::std::io;
 use ::std::path::Path;
 use core::fmt;
 
-use self::file::{FileId, FileOpenOptions};
+use self::file::FileOpenOptions;
 
 pub mod file;
 #[cfg(feature = "std")]
@@ -10,7 +10,6 @@ pub mod std;
 
 #[derive(Debug)]
 pub enum WorldError {
-    RecloseFile,
     Io(io::Error),
 }
 
@@ -23,7 +22,6 @@ impl From<io::Error> for WorldError {
 impl fmt::Display for WorldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RecloseFile => f.write_str("tried to close a file that is already closed"),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -51,46 +49,29 @@ pub trait World {
     /// Get a handle to the standard input stream.
     fn stdin(&mut self) -> Box<dyn io::Read>;
 
-    /// Open a file to `path` with the given `options`.
-    ///
-    /// - Multiple instances of the same file can be open under different file handles.
-    /// - File handles can be reused after they are closed.
-    fn file_open(&mut self, path: &'_ Path, options: FileOpenOptions) -> WorldResult<FileId>;
-
-    /// Close a file from a file handle.
-    ///
-    /// If closed on a file handle that is already closed and not reused, it will give a
-    /// `RecloseFile` error.
-    fn file_close(&mut self, handle: FileId) -> WorldResult<()>;
-
-    /// Get a handle to write into a file.
-    ///
-    /// If the file handle has since been closed and not reused, it returns `None`.
-    fn file_write(&mut self, handle: FileId) -> Option<&mut dyn io::Write>;
-
-    /// Get a handle to read from a file.
-    ///
-    /// If the file handle has since been closed and not reused, it returns `None`.
-    fn file_read(&mut self, handle: FileId) -> Option<&mut dyn io::Read>;
+    /// Open the file at `path` with the given `options`.
+    fn file_open(
+        &mut self,
+        path: &'_ Path,
+        options: FileOpenOptions,
+    ) -> WorldResult<Box<dyn WorldFile>>;
 
     /// Convenience method to read the file at `path` into a `String`.
     fn read_to_string(&mut self, path: &'_ Path) -> WorldResult<String> {
-        let file_id = self.file_open(path, FileOpenOptions::READ)?;
-        let reader = self.file_read(file_id).expect("Not closed before");
+        let mut file = self.file_open(path, FileOpenOptions::READ)?;
         let mut buf = String::new();
-        let result = reader.read_to_string(&mut buf);
-        self.file_close(file_id)?;
+        let result = file.read_to_string(&mut buf);
+        file.close()?;
         result?;
         Ok(buf)
     }
 
     /// Convenience method to read the file at `path` into a byte vector.
     fn read(&mut self, path: &'_ Path) -> WorldResult<Vec<u8>> {
-        let file_id = self.file_open(path, FileOpenOptions::READ)?;
-        let reader = self.file_read(file_id).expect("Not closed before");
+        let mut file = self.file_open(path, FileOpenOptions::READ)?;
         let mut buf = Vec::new();
-        let result = reader.read_to_end(&mut buf);
-        self.file_close(file_id)?;
+        let result = file.read_to_end(&mut buf);
+        file.close()?;
         result?;
         Ok(buf)
     }
@@ -105,6 +86,14 @@ pub trait World {
     }
 }
 
+/// An open file, handed out by [`World::file_open`].
+pub trait WorldFile: io::Read + io::Write + Send {
+    /// Close the file, reporting any error the close gives.
+    fn close(self: Box<Self>) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A stub environment that never performs any IO or operating system calls.
 ///
 /// - File opens always fail.
@@ -112,50 +101,26 @@ pub trait World {
 /// - Standard input is empty.
 #[derive(Default)]
 pub struct NeverWorld;
-#[derive(Default)]
-struct IoNever;
-
-impl io::Read for IoNever {
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-        Ok(0)
-    }
-}
-impl io::Write for IoNever {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 impl World for NeverWorld {
     fn stdout(&mut self) -> Box<dyn io::Write> {
-        Box::new(IoNever)
+        Box::new(io::sink())
     }
 
     fn stderr(&mut self) -> Box<dyn io::Write> {
-        Box::new(IoNever)
+        Box::new(io::sink())
     }
 
     fn stdin(&mut self) -> Box<dyn io::Read> {
-        Box::new(IoNever)
+        Box::new(io::empty())
     }
 
-    fn file_open(&mut self, _path: &'_ Path, _options: FileOpenOptions) -> WorldResult<FileId> {
+    fn file_open(
+        &mut self,
+        _path: &'_ Path,
+        _options: FileOpenOptions,
+    ) -> WorldResult<Box<dyn WorldFile>> {
         Err(WorldError::Io(io::Error::from(io::ErrorKind::NotFound)))
-    }
-
-    fn file_close(&mut self, _handle: FileId) -> WorldResult<()> {
-        Err(WorldError::RecloseFile)
-    }
-
-    fn file_write(&mut self, _handle: FileId) -> Option<&mut dyn io::Write> {
-        None
-    }
-
-    fn file_read(&mut self, _handle: FileId) -> Option<&mut dyn io::Read> {
-        None
     }
 }
 

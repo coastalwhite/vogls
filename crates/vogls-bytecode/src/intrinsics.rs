@@ -1,4 +1,5 @@
 use std::fmt;
+use std::io::Write as _;
 
 use vogls_bits::arithmetic::FvLogicValue;
 use vogls_codegen::HeapOffset;
@@ -300,9 +301,9 @@ fn execute_intrinsic(
         }
         O::Display(f) => {
             let mut stack_offset = 0;
-            let mut stdout = cldctx.world.stdout();
+            let mut buf = Vec::new();
             f.write_to(
-                &mut stdout,
+                &mut buf,
                 cldctx.stack_args.iter().map(|&(size, mode)| match mode {
                     LogicMode::TwoValue if size <= VSIZE_64 => {
                         let value = cldctx.stack[stack_offset];
@@ -337,6 +338,7 @@ fn execute_intrinsic(
                 &state.time_format,
                 cldctx.time_resolution,
             )?;
+            cldctx.world.stdout().write_all(&buf)?;
         }
         O::Assert(f) => {
             let mut stack_offset = 0usize;
@@ -355,9 +357,9 @@ fn execute_intrinsic(
             };
 
             if !condition {
-                let mut stderr = cldctx.world.stderr();
+                let mut buf = Vec::new();
                 f.write_to(
-                    &mut stderr,
+                    &mut buf,
                     cldctx.stack_args[1..]
                         .iter()
                         .map(|&(size, mode)| match mode {
@@ -394,6 +396,7 @@ fn execute_intrinsic(
                     &state.time_format,
                     cldctx.time_resolution,
                 )?;
+                cldctx.world.stderr().write_all(&buf)?;
                 return Err(RuntimeError::AssertionFailed);
             }
         }

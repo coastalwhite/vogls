@@ -1,20 +1,3 @@
-pub trait FileIdFfi {
-    fn from_ffi(value: u64) -> Self;
-    fn to_ffi(self) -> u64;
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FileId(u64);
-
-impl FileIdFfi for FileId {
-    fn from_ffi(value: u64) -> Self {
-        Self(value)
-    }
-    fn to_ffi(self) -> u64 {
-        self.0
-    }
-}
-
 #[derive(Default, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct FileOpenOptions(u64);
 
