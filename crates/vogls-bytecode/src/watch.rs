@@ -1,8 +1,10 @@
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::{cmp, fmt};
 
 use vogls_bits::SixBitSize;
-use vogls_ir::{LogicMode, SCALAR_VSIZE, SignalSlice, VSIZE_32, VectorSize};
+use vogls_ir::{LogicMode, SCALAR_VSIZE, VSIZE_32, VectorSize};
+use vogls_runtime::poke::{PokeCondition, SignalPoke};
+use vogls_runtime::transactions::Transactions;
 use vogls_runtime::{RtSignalKey, RuntimeState};
 use vogls_utils::{NonMaxU8, TableKey};
 
@@ -16,17 +18,46 @@ use crate::{
 pub struct BytecodeWatchers {
     pub offsets: Vec<u64>,
     pub watchers: Vec<u64>,
-    pub watcher_offsets: Vec<SignalSlice>,
+    /// The condition of each entry of `watchers`.
+    pub conditions: Vec<PokeCondition>,
+    /// The last update time index of each runtime signal, if it has one.
+    pub lupdt_indexes: Vec<Option<u64>>,
 }
 
 impl BytecodeWatchers {
     #[inline(always)]
-    pub fn get(&self, index: usize) -> &[u64] {
+    fn range(&self, index: usize) -> Range<usize> {
         let end = index.saturating_add(1);
         assert!(end < self.offsets.len());
-        let start = self.offsets[index];
-        let end = self.offsets[index.saturating_add(1)];
-        &self.watchers[start as usize..end as usize]
+        self.offsets[index] as usize..self.offsets[end] as usize
+    }
+
+    #[inline(always)]
+    pub fn get(&self, index: usize) -> &[u64] {
+        &self.watchers[self.range(index)]
+    }
+
+    pub fn poke(
+        &self,
+        signal: RtSignalKey,
+        poke: &SignalPoke,
+        state: &mut RuntimeState,
+        schedule: &mut Schedule,
+        listeners: &mut BytecodeListeners,
+        txs: &mut Transactions,
+    ) {
+        let range = self.range(signal.as_usize());
+        let watchers = &self.watchers[range.clone()];
+        let changed = poke.after(&state.heap.0, self.conditions[range].iter().copied(), |i| {
+            wake_at_index(watchers[i], schedule, listeners)
+        });
+        if !changed {
+            return;
+        }
+        if let Some(index) = self.lupdt_indexes[signal.as_usize()] {
+            state.last_active_time[index as usize] = state.time;
+        }
+        txs.push(signal);
     }
 }
 

@@ -3477,6 +3477,7 @@ fn convert_intrinsic(
         O::SetTimeFormat(fmt) => VO::SetTimeFormat(fmt.clone()),
         O::BlackBox => unreachable!(),
         O::ReadMem(readmem) => VO::ReadMem(Box::new(super::ReadMem {
+            signal: io_signals[&readmem.signal],
             offset: signal_address(readmem.signal, signals, io_signals),
             size: gl.signals[readmem.signal].size,
             mode: gl.signals[readmem.signal].mode,

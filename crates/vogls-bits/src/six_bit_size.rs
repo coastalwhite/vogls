@@ -109,8 +109,8 @@ impl SixBitSize {
     ///
     /// `v` should be in `1..=64`.
     #[inline(always)]
-    pub unsafe fn new_unchecked(v: u8) -> Self {
-        debug_assert!((1..=64).contains(&v));
+    pub const unsafe fn new_unchecked(v: u8) -> Self {
+        debug_assert!(1 <= v && v <= 64);
         // @NOTE: I observed this not being optimized, when it was a match statement. Therefore,
         // this unsafe here.
         //
@@ -120,8 +120,8 @@ impl SixBitSize {
 
     /// Create a value from six bits.
     #[inline(always)]
-    pub fn new(v: u8) -> Option<Self> {
-        if !(1..=64).contains(&v) {
+    pub const fn new(v: u8) -> Option<Self> {
+        if (0 == v) | (v > 64) {
             return None;
         }
 

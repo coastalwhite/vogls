@@ -57,6 +57,11 @@ impl Transactions {
         &self.txs
     }
 
+    /// Number of pushes that fit without growing the buffer.
+    pub fn spare_capacity(&self) -> usize {
+        self.txs.capacity() - self.txs.len()
+    }
+
     pub fn reserve(&mut self, additional: usize) {
         self.txs.reserve(additional);
     }

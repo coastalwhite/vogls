@@ -28,7 +28,7 @@ use crate::lower::{
     F64, I64, Params, WIDE_HEAP_THRESHOLD_WORDS, WideLoc, cast, dyn_slice_read, fv_load, mask_of,
     maskv, maskvsbs, mem, nwords, var_words,
 };
-use crate::runtime::{ColdContextT, EventT, FnTable, Schedule, layout};
+use crate::runtime::{ClifReadMem, ColdContextT, EventT, FnTable, Schedule, layout};
 
 use super::{Compiler, WideMap, top_i64, wide_load, wide_store};
 
@@ -3541,9 +3541,13 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 }
                             }
                             IntrinsicOp::ReadMem(rm) => {
-                                let (href, _rt, mode) = info.heap_ref(rm.signal);
+                                let (heap_ref, signal, mode) = info.heap_ref(rm.signal);
                                 let idx = self.compiler.read_mems.len();
-                                self.compiler.read_mems.push((href, (**rm).clone()));
+                                self.compiler.read_mems.push(ClifReadMem {
+                                    heap_ref,
+                                    signal,
+                                    inner: (**rm).clone(),
+                                });
                                 let cldctx = params.cldctx;
                                 let heap = params.heap_ptr;
                                 let heap_len =
@@ -3561,14 +3565,26 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 let readmem_ptr =
                                     b.ins().load(ptr, mem(), cldctx, layout::CTX_READMEM as i32);
                                 let mut sig = Signature::new(CallConv::SystemV);
-                                sig.params
-                                    .extend([ptr, I64, types::I8, ptr, ptr].map(AbiParam::new));
+                                sig.params.extend(
+                                    [ptr, I64, types::I8, ptr, ptr, ptr, ptr, ptr, I64]
+                                        .map(AbiParam::new),
+                                );
                                 sig.returns.push(AbiParam::new(types::I8));
                                 let sr = b.import_signature(sig);
                                 let call = b.ins().call_indirect(
                                     sr,
                                     readmem_ptr,
-                                    &[heap, heap_len, mode_c, entry, cldctx],
+                                    &[
+                                        heap,
+                                        heap_len,
+                                        mode_c,
+                                        entry,
+                                        cldctx,
+                                        params.schedule,
+                                        params.listening,
+                                        params.last_active_time,
+                                        params.time,
+                                    ],
                                 );
                                 // The shim stored the error in the cold context: end the
                                 // simulation with an error.

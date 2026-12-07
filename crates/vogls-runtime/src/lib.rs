@@ -6,6 +6,7 @@ use vogls_utils::{TableKey, new_table_key};
 use vogls_world::WorldError;
 
 pub mod plugins;
+pub mod poke;
 pub mod random;
 pub mod readmem;
 pub mod schedule;
