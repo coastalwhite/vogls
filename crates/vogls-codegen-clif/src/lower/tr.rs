@@ -3178,7 +3178,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             SixBitSize::from_vector_size(src_size),
                         ) else {
                             let s_size = sz(*src);
-                            let src_ptr = self.compiler.value_words_ptr(
+                            let slice_src = self.compiler.value_slice_src(
                                 b,
                                 *src,
                                 vmap,
@@ -3192,7 +3192,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 b,
                                 params,
                                 *dst,
-                                src_ptr,
+                                slice_src,
                                 offc,
                                 one,
                                 s_size,
@@ -3321,7 +3321,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                     } else {
                                         b.ins().iconst(types::I8, 1)
                                     };
-                                    let src_ptr = self.compiler.value_words_ptr(
+                                    let slice_src = self.compiler.value_slice_src(
                                         b,
                                         *src,
                                         vmap,
@@ -3333,7 +3333,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                         b,
                                         params,
                                         *dst,
-                                        src_ptr,
+                                        slice_src,
                                         off,
                                         off_known,
                                         s_size,
@@ -3648,13 +3648,18 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                     wide_store(b, ptr, params.cldctx, wide_map[dst], i, w);
                                 }
                             } else {
-                                let src_ptr = b.ins().iadd_imm_u(heap, (base * 8) as i64);
+                                let slice_src = self.compiler.signal_slice_src(
+                                    b,
+                                    heap,
+                                    href.offset.to_ref(signal_size),
+                                    mode,
+                                );
                                 let offc = b.ins().iconst(I64, *offset as i64);
                                 let one = b.ins().iconst(types::I8, 1);
                                 let src_is_fv = mode == LogicMode::FourValue;
                                 self.compiler.emit_wide_slice(
-                                    b, params, *dst, src_ptr, offc, one, s_size, src_is_fv, false,
-                                    None, vmap, spc_map, wide_map,
+                                    b, params, *dst, slice_src, offc, one, s_size, src_is_fv,
+                                    false, None, vmap, spc_map, wide_map,
                                 );
                             }
                             continue;
@@ -3815,7 +3820,12 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                         b.switch_to_block(probe_bb);
                         let (read_off, lshift) = split_signed_offset(b, off);
                         if SixBitSize::from_vector_size(dst_size).is_none() {
-                            let src_ptr = b.ins().iadd_imm_u(heap, (base_word * 8) as i64);
+                            let slice_src = self.compiler.signal_slice_src(
+                                b,
+                                heap,
+                                href.offset.to_ref(signal_size),
+                                mode,
+                            );
                             let off_known = if is_fv(*offset) {
                                 let os = rs(b, *offset, 0);
                                 b.ins().icmp_imm_u(IntCC::Equal, os, mask_of(sz(*offset)))
@@ -3830,7 +3840,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 b,
                                 params,
                                 *dst,
-                                src_ptr,
+                                slice_src,
                                 off,
                                 off_known,
                                 signal_size.get(),
