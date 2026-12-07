@@ -754,6 +754,72 @@ impl<'a> Compiler<'a> {
         b.ins().stack_addr(self.ptr, slot, 0)
     }
 
+    /// A signal as the source of a [`clif_wide_slice`].
+    ///
+    /// A signal of at most 64 bits need not start at a word boundary, and a four-value
+    /// signal of at most 32 bits is packed as `spc | val << size` into one word. Those are
+    /// loaded into registers.
+    fn signal_slice_src(
+        &mut self,
+        b: &mut FunctionBuilder,
+        heap: Value,
+        href: HeapRef,
+        mode: LogicMode,
+    ) -> SliceSrc {
+        let size = href.size.get();
+        let word = href.offset.bit_offset / 64;
+        let byte = (word * 8) as i32;
+        let shift = (href.offset.bit_offset % 64) as i64;
+        if size > 64 {
+            return SliceSrc::Words(b.ins().iadd_imm_u(heap, i64::from(byte)));
+        }
+        match mode {
+            LogicMode::TwoValue => {
+                let loaded = b.ins().load(I64, mem(), heap, byte);
+                let val = b.ins().ushr_imm_u(loaded, shift);
+                SliceSrc::Narrow { spc: None, val }
+            }
+            LogicMode::FourValue if size <= 32 => {
+                let loaded = b.ins().load(I64, mem(), heap, byte);
+                let spc = b.ins().ushr_imm_u(loaded, shift);
+                let val = b.ins().ushr_imm_u(loaded, shift + i64::from(size));
+                SliceSrc::Narrow {
+                    spc: Some(spc),
+                    val,
+                }
+            }
+            // A SPC word followed by a VAL word.
+            LogicMode::FourValue => {
+                debug_assert_eq!(shift, 0);
+                let spc = b.ins().load(I64, mem(), heap, byte);
+                let val = b.ins().load(I64, mem(), heap, byte + 8);
+                SliceSrc::Narrow {
+                    spc: Some(spc),
+                    val,
+                }
+            }
+        }
+    }
+
+    /// A variable as the source of a [`clif_wide_slice`]: its wide words, or its
+    /// registers for at most 64 bits.
+    fn value_slice_src(
+        &mut self,
+        b: &mut FunctionBuilder,
+        key: VariableKey,
+        vmap: &VgHashMap<VariableKey, Variable>,
+        spc_map: &VgHashMap<VariableKey, Variable>,
+        wide_map: &WideMap,
+        cldctx: Value,
+    ) -> SliceSrc {
+        if self.gl.vars.size(key).get() > 64 {
+            return SliceSrc::Words(wide_map[&key].addr(b, self.ptr, cldctx, 0));
+        }
+        let val = b.use_var(vmap[&key]);
+        let spc = (key.mode() == LogicMode::FourValue).then(|| b.use_var(spc_map[&key]));
+        SliceSrc::Narrow { spc, val }
+    }
+
     /// Base pointers (heap-layout words) for a wide concat with a constant
     /// operand: the dst wide slot, the src operand (spilled to a temp slot if it
     /// is register-width — concat operand widths differ), and the immediate
@@ -983,7 +1049,7 @@ impl<'a> Compiler<'a> {
         b: &mut FunctionBuilder,
         params: &Params,
         dst: VariableKey,
-        src_ptr: Value,
+        src: SliceSrc,
         offset: Value,
         off_known: Value,
         s_size: u32,
@@ -999,16 +1065,6 @@ impl<'a> Compiler<'a> {
         let dnw = nwords(d_size) as usize;
         let dst_words = if dst_is_fv { 2 * dnw } else { dnw };
         let dst_wide = d_size > 64;
-        let dst_slot = if dst_wide {
-            wide_map[&dst]
-        } else {
-            WideLoc::Slot(b.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                (dst_words * 8) as u32,
-                3,
-            )))
-        };
-        let dst_ptr = dst_slot.addr(b, self.ptr, params.cldctx, 0);
 
         let do_bb = b.create_block();
         let zero_bb = b.create_block();
@@ -1033,10 +1089,15 @@ impl<'a> Compiler<'a> {
                 b.ins().iconst(I64, i64::from(u32::MAX) + 1),
             ),
         };
-        clif_wide_slice(
+        let slice_dst = if dst_wide {
+            SliceDst::Words(wide_map[&dst].addr(b, self.ptr, params.cldctx, 0))
+        } else {
+            SliceDst::Narrow
+        };
+        let narrow = clif_wide_slice(
             b,
-            dst_ptr,
-            src_ptr,
+            slice_dst,
+            src,
             off,
             lower,
             end_bound,
@@ -1045,28 +1106,29 @@ impl<'a> Compiler<'a> {
             src_is_fv,
             fill_with_x,
         );
+        if let Some((spc, val)) = narrow {
+            b.def_var(vmap[&dst], val);
+            if let Some(spc) = spc {
+                b.def_var(spc_map[&dst], spc);
+            }
+        }
         b.ins().jump(merge, &[]);
 
         // Unknown offset -> all x (zero all dst words).
         b.switch_to_block(zero_bb);
         let z = b.ins().iconst(I64, 0);
-        for i in 0..dst_words {
-            wide_store(b, self.ptr, params.cldctx, dst_slot, i as u32, z);
+        if dst_wide {
+            for i in 0..dst_words {
+                wide_store(b, self.ptr, params.cldctx, wide_map[&dst], i as u32, z);
+            }
+        } else {
+            b.def_var(vmap[&dst], z);
+            if dst_is_fv {
+                b.def_var(spc_map[&dst], z);
+            }
         }
         b.ins().jump(merge, &[]);
         b.switch_to_block(merge);
-
-        if !dst_wide {
-            if dst_is_fv {
-                let spc = wide_load(b, self.ptr, params.cldctx, dst_slot, 0);
-                let val = wide_load(b, self.ptr, params.cldctx, dst_slot, 1);
-                b.def_var(spc_map[&dst], spc);
-                b.def_var(vmap[&dst], val);
-            } else {
-                let val = wide_load(b, self.ptr, params.cldctx, dst_slot, 0);
-                b.def_var(vmap[&dst], val);
-            }
-        }
     }
 
     /// Inline instructions for "get next event or return" as a tailcall.
@@ -1212,19 +1274,115 @@ fn clif_load_bits_at(b: &mut FunctionBuilder, plane_ptr: Value, pos: Value, nwor
     b.ins().bor(lo, hi)
 }
 
-/// Slice `d_size` bits starting at the signed bit `off` out of the `s_size`-bit source at
-/// `src_ptr` into `dst_ptr`, as a loop over the destination words.
+/// The source of a [`clif_wide_slice`], in the layout of `vogls_bits`: SPC and VAL planes of
+/// whole words.
+#[derive(Clone, Copy)]
+enum SliceSrc {
+    /// The words of a source of more than 64 bits, the SPC plane first for four-value.
+    Words(Value),
+    /// A source of at most 64 bits, held in registers. Bits past its size may be garbage.
+    Narrow { spc: Option<Value>, val: Value },
+}
+
+/// The 64 bits starting at the signed bit `pos` of the one-word plane `word`. Bits outside
+/// the word are garbage, which the caller must mask away.
+fn clif_shift_bits_at(b: &mut FunctionBuilder, word: Value, pos: Value) -> Value {
+    // pos < 0 shifts left by -pos, else right by pos. Shift amounts of 64 or more wrap, but
+    // then the bits all lie outside the word.
+    let neg = b.ins().icmp_imm_u(IntCC::SignedLessThan, pos, 0);
+    let npos = b.ins().ineg(pos);
+    let left = b.ins().ishl(word, npos);
+    let right = b.ins().ushr(word, pos);
+    b.ins().select(neg, left, right)
+}
+
+/// The SPC (four-value destination only) and VAL plane of the destination word starting at
+/// slice bit `dpos`. See [`clif_wide_slice`].
+#[expect(clippy::too_many_arguments)]
+fn clif_slice_word(
+    b: &mut FunctionBuilder,
+    src: SliceSrc,
+    snw: u32,
+    off: Value,
+    dpos: Value,
+    start: Value,
+    end: Value,
+    d_size: u32,
+    src_is_fv: bool,
+    fill_with_x: bool,
+) -> (Option<Value>, Value) {
+    let dst_is_fv = src_is_fv || fill_with_x;
+
+    // This destination word holds the slice bits `dpos..dpos + 64`, read from the source
+    // bits `pos..pos + 64`.
+    let pos = b.ins().iadd(off, dpos);
+    let valid = clif_range_mask(b, pos, start, end);
+
+    let (src_spc, src_val) = match src {
+        SliceSrc::Words(ptr) => {
+            let val_ptr = if src_is_fv {
+                b.ins().iadd_imm_u(ptr, i64::from(snw) * 8)
+            } else {
+                ptr
+            };
+            let val = clif_load_bits_at(b, val_ptr, pos, snw);
+            let spc = src_is_fv.then(|| clif_load_bits_at(b, ptr, pos, snw));
+            (spc, val)
+        }
+        SliceSrc::Narrow { spc, val } => {
+            let val = clif_shift_bits_at(b, val, pos);
+            let spc = spc.map(|spc| clif_shift_bits_at(b, spc, pos));
+            (spc, val)
+        }
+    };
+    debug_assert_eq!(src_spc.is_some(), src_is_fv);
+
+    let val = b.ins().band(src_val, valid);
+    if !dst_is_fv {
+        return (None, val);
+    }
+    let spc = match src_spc {
+        Some(spc) => {
+            let spc = b.ins().band(spc, valid);
+            if fill_with_x {
+                spc
+            } else {
+                // The unread bits within the slice are 0: SPC without VAL.
+                let zero = b.ins().iconst(I64, 0);
+                let d_size_c = b.ins().iconst(I64, i64::from(d_size));
+                let in_dst = clif_range_mask(b, dpos, zero, d_size_c);
+                let unread = b.ins().band_not(in_dst, valid);
+                b.ins().bor(spc, unread)
+            }
+        }
+        // A two-value source is known wherever it is read, and x elsewhere.
+        None => valid,
+    };
+    (Some(spc), val)
+}
+
+/// Where a [`clif_wide_slice`] puts its result.
+enum SliceDst {
+    /// The words of a destination of more than 64 bits, the SPC plane first for
+    /// four-value. Filled by a loop over the words.
+    Words(Value),
+    /// A destination of at most 64 bits: its SPC and VAL are returned.
+    Narrow,
+}
+
+/// Slice `d_size` bits starting at the signed bit `off` out of the `s_size`-bit `src`.
 ///
 /// Only the source bits inside `lower..end_bound` and inside the source are read. All other
 /// bits of the slice are X when `fill_with_x`, and 0 otherwise. A four-value source or
-/// `fill_with_x` gives a SPC and VAL plane in `dst`, each `d_size` bits.
+/// `fill_with_x` gives a SPC and VAL plane, each `d_size` bits.
 ///
-/// This mirrors [`vogls_bits::slice::ll_slice_bounded`].
+/// This mirrors [`vogls_bits::slice::ll_slice_bounded`]. It needs no stack memory: a wide
+/// destination is written by a loop, and a narrow source or destination stays in registers.
 #[expect(clippy::too_many_arguments)]
 fn clif_wide_slice(
     b: &mut FunctionBuilder,
-    dst_ptr: Value,
-    src_ptr: Value,
+    dst: SliceDst,
+    src: SliceSrc,
     off: Value,
     lower: Value,
     end_bound: Value,
@@ -1232,7 +1390,7 @@ fn clif_wide_slice(
     s_size: u32,
     src_is_fv: bool,
     fill_with_x: bool,
-) {
+) -> Option<(Option<Value>, Value)> {
     let snw = nwords(s_size);
     let dnw = nwords(d_size);
     let dst_is_fv = src_is_fv || fill_with_x;
@@ -1245,19 +1403,32 @@ fn clif_wide_slice(
     let s_size_c = b.ins().iconst(I64, i64::from(s_size));
     let end = b.ins().smin(end, s_size_c);
 
-    let (src_spc, src_val) = if src_is_fv {
-        let val = b.ins().iadd_imm_u(src_ptr, i64::from(snw) * 8);
-        (Some(src_ptr), val)
-    } else {
-        (None, src_ptr)
+    let dst_ptr = match dst {
+        SliceDst::Narrow => {
+            debug_assert_eq!(dnw, 1);
+            let dpos = b.ins().iconst(I64, 0);
+            return Some(clif_slice_word(
+                b,
+                src,
+                snw,
+                off,
+                dpos,
+                start,
+                end,
+                d_size,
+                src_is_fv,
+                fill_with_x,
+            ));
+        }
+        SliceDst::Words(ptr) => ptr,
     };
+
     let (dst_spc, dst_val) = if dst_is_fv {
         let val = b.ins().iadd_imm_u(dst_ptr, i64::from(dnw) * 8);
         (Some(dst_ptr), val)
     } else {
         (None, dst_ptr)
     };
-    let d_size_c = b.ins().iconst(I64, i64::from(d_size));
 
     let loop_bb = b.create_block();
     let post_bb = b.create_block();
@@ -1270,36 +1441,24 @@ fn clif_wide_slice(
     b.switch_to_block(loop_bb);
 
     let widx = b.block_params(loop_bb)[0];
-
-    // This destination word holds the slice bits `dpos..dpos + 64`, read from the source
-    // bits `pos..pos + 64`.
     let dpos = b.ins().ishl_imm_u(widx, 6);
-    let pos = b.ins().iadd(off, dpos);
-    let valid = clif_range_mask(b, pos, start, end);
-    let byte = b.ins().ishl_imm_u(widx, 3);
+    let (spc, val) = clif_slice_word(
+        b,
+        src,
+        snw,
+        off,
+        dpos,
+        start,
+        end,
+        d_size,
+        src_is_fv,
+        fill_with_x,
+    );
 
-    let val = clif_load_bits_at(b, src_val, pos, snw);
-    let val = b.ins().band(val, valid);
+    let byte = b.ins().ishl_imm_u(widx, 3);
     let val_ptr = b.ins().iadd(dst_val, byte);
     b.ins().store(mem(), val, val_ptr, 0);
-
-    if let Some(dst_spc) = dst_spc {
-        let spc = match src_spc {
-            Some(src_spc) => {
-                let spc = clif_load_bits_at(b, src_spc, pos, snw);
-                let spc = b.ins().band(spc, valid);
-                if fill_with_x {
-                    spc
-                } else {
-                    // The unread bits within the slice are 0: SPC without VAL.
-                    let in_dst = clif_range_mask(b, dpos, zero, d_size_c);
-                    let unread = b.ins().band_not(in_dst, valid);
-                    b.ins().bor(spc, unread)
-                }
-            }
-            // A two-value source is known wherever it is read, and x elsewhere.
-            None => valid,
-        };
+    if let (Some(dst_spc), Some(spc)) = (dst_spc, spc) {
         let spc_ptr = b.ins().iadd(dst_spc, byte);
         b.ins().store(mem(), spc, spc_ptr, 0);
     }
@@ -1314,6 +1473,7 @@ fn clif_wide_slice(
     b.switch_to_block(post_bb);
     b.seal_block(loop_bb);
     b.seal_block(post_bb);
+    None
 }
 
 fn var_words(size: VectorSize, mode: LogicMode) -> usize {

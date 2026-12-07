@@ -1432,9 +1432,21 @@ fn execute_heap_slice(
     };
 
     let (lower, upper) = bounds.unwrap_or((0, u32::MAX));
-    let src = state
-        .heap
-        .get_u64_slice(regs.get_as_addr(rs), src_num_words);
+    let src_addr = regs.get_as_addr(rs);
+
+    let narrow_src: [u64; 2];
+    let src = if src_size <= VSIZE_64 {
+        let at = src_addr.to_ref(src_size);
+        narrow_src = if fv {
+            let (spc, val) = state.heap.get_fv_u64(at);
+            [spc, val]
+        } else {
+            [state.heap.get_tv_u64(at), 0]
+        };
+        &narrow_src[..src_num_words]
+    } else {
+        state.heap.get_u64_slice(src_addr, src_num_words)
+    };
 
     // @Performance. Remove the need for the scratch here.
     cldctx.heap_scratch.clear();
