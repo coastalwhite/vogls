@@ -4,6 +4,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/basic/dffasync/rtl/dffasync.v",
     "../../../../submodules/logikbench/logikbench/benchmarks/basic/dffasync/testbench/test_dffasync_smoke.v",
 ]
+skip = "https://github.com/zeroasiccorp/logikbench/pull/76"
 defines    = []
 output = """
 PASSED
