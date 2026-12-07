@@ -42,7 +42,10 @@ pub struct LoweredDesign {
 
     pub itrace: bool,
     pub emit_vm: bool,
+    /// Instrument the generated code to collect runtime statistics.
     pub stats: bool,
+    /// Run the bytecode VM under the per-opcode counting tracer, which prints a histogram.
+    pub opcode_histogram: bool,
     pub debug_symbols: bool,
     pub output_source: Option<PathBuf>,
     pub print_vm_map: bool,
@@ -286,7 +289,7 @@ impl LoweredDesign {
             watchers: bc_watch_map,
             stack_offset,
             itrace: self.itrace,
-            stats: self.stats,
+            opcode_histogram: self.opcode_histogram,
             profile: self.profile.clone(),
             debug_info: debug_info.map(std::sync::Arc::new),
             time_resolution: self.time_resolution,

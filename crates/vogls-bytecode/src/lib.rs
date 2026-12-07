@@ -73,7 +73,8 @@ pub struct Design {
     pub intrinsics: Vec<IntrinsicOp>,
     pub stack_offset: u64,
     pub itrace: bool,
-    pub stats: bool,
+    /// Run under [`ICountTracer`], which prints a per-opcode histogram.
+    pub opcode_histogram: bool,
     pub watchers: BytecodeWatchers,
     pub profile: Option<PathBuf>,
     pub debug_info: Option<Arc<BytecodeDebugInfo>>,
