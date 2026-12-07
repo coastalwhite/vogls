@@ -1,10 +1,77 @@
 """Type stubs for the native `vogls.vogls` extension module."""
 
 from os import PathLike
-from typing import Any, Callable, ClassVar, Iterator, Literal, Self, Sequence, final, overload
+from pathlib import Path
+from typing import Any, Callable, ClassVar, Iterator, Literal, Protocol, Self, Sequence, final, overload
 
 _Path = str | PathLike[str]
 _HandleOptions = Literal["r", "w", "rw"]
+
+class _Writable(Protocol):
+    def write(self, data: Any, /) -> Any: ...
+
+_Sink = Literal["python", "inherit", "discard", "capture"] | _Writable
+
+@final
+class World:
+    """
+    The interface of the simulation with the outside world including:
+    - Standard input (`stdio`), output (`stdout`) and error (`stderr`) streams
+    - Resolving files from paths
+
+    An output stream can be:
+    - `"python"`: Use the standard python `sys.stdout` or `sys.stderr`. This
+      requires locking the Global Interpreter Lock (GIL) for each write.
+    - `"inherit"`: Use the process `STDOUT` or `STDERR`, which may not work well
+      with python tools like Jupyter and Marimo.
+    - `"discard"`: All data is discarded into the void.
+    - `"capture"`: Save all output data.
+    - a custom Python object with a `write` method.
+
+    For any call that requires access to the `World`, the World is used is
+    decided in in this order:
+    1. The `world` keyword argument if it is not `None`
+    2. The `World` active in the context by calling `with vg.World`
+    3. The global world overwritten using `vg.set_world`.
+    """
+
+    def __init__(
+        self, *, stdout: _Sink = "python", stderr: _Sink = "python", cwd: _Path | None = None
+    ) -> None: ...
+    @staticmethod
+    def quiet(*, cwd: _Path | None = None) -> World:
+        """A world that discards the standard output and error."""
+
+    @staticmethod
+    def capture(*, cwd: _Path | None = None) -> World:
+        """A world that captures the standard output and error."""
+
+    @property
+    def stdout(self) -> bytes | None:
+        """Everything captured on the standard output so far, or `None` if it is not captured."""
+
+    @property
+    def stderr(self) -> bytes | None:
+        """Everything captured on the standard error so far, or `None` if it is not captured."""
+
+    def take_stdout(self) -> bytes | None:
+        """Take the captured standard output, leaving the capture empty."""
+
+    def take_stderr(self) -> bytes | None:
+        """Take the captured standard error, leaving the capture empty."""
+
+    @property
+    def cwd(self) -> Path | None:
+        """The directory relative paths are resolved against, or `None` for the process's own."""
+
+    def __enter__(self) -> Self: ...
+    def __exit__(self, *args: object) -> bool: ...
+
+def set_world(world: World | None) -> None:
+    """Make `world` the world of calls given none, outside any `with` block, in every thread."""
+
+def get_world() -> World:
+    """The world a call given no `world` argument would use here."""
 
 @final
 class DesignBuilder:
@@ -19,11 +86,12 @@ class DesignBuilder:
         *,
         defines: Sequence[str] = ...,
         include_dirs: Sequence[_Path] = ...,
+        world: World | None = None,
     ) -> None: ...
-    def add_source(self, path: _Path) -> Self:
+    def add_source(self, path: _Path, *, world: World | None = None) -> Self:
         """Add the Verilog source file at `path`."""
 
-    def add_source_str(self, source: str) -> Self:
+    def add_source_str(self, source: str, *, world: World | None = None) -> Self:
         """Add Verilog source code that is given as a string."""
 
     def define(self, name: str) -> Self:
@@ -142,10 +210,10 @@ class Design:
     def signals(self) -> DesignSignals:
         """Read and write the signals resolved on the `ElaboratedDesign`."""
 
-    def run_for(self, state: State, duration: int) -> None:
+    def run_for(self, state: State, duration: int, *, world: World | None = None) -> None:
         """Run `state` for `duration` past its current time."""
 
-    def run_until(self, state: State, time: int) -> None:
+    def run_until(self, state: State, time: int, *, world: World | None = None) -> None:
         """Run `state` until the absolute `time`."""
 
     def start_trace(self, state: State, trace: HammingDistanceTrace) -> None:

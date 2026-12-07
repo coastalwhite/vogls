@@ -877,6 +877,9 @@ impl ClifDesign {
                 if return_value.should_exit() {
                     return return_value;
                 }
+                if cldctx.error.is_some() {
+                    return ReturnValue::ERROR;
+                }
 
                 for i in 0..self.num_regions as usize {
                     let region = unsafe { schedule.regions.add(i).as_mut() }.unwrap();
@@ -1042,15 +1045,15 @@ extern "C" fn fmt(mut cldctx: NonNull<ColdContextT>, fmt_index: i64, bits: *cons
             )
         }
     });
-    let mut stdout = cldctx.world.stdout();
-    dyn_fmt
-        .write_to(
-            &mut stdout,
-            args,
-            &cldctx.time_format,
-            cldctx.time_resolution,
-        )
-        .unwrap();
+    let mut buf = Vec::new();
+    let result = dyn_fmt
+        .write_to(&mut buf, args, &cldctx.time_format, cldctx.time_resolution)
+        .and_then(|()| cldctx.world.stdout().write_all(&buf));
+    if let Err(err) = result
+        && cldctx.error.is_none()
+    {
+        cldctx.error = Some(err.into());
+    }
 }
 
 mod random_shims {

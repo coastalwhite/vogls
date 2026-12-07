@@ -9,6 +9,9 @@ import vogls.vogls as vgr
 
 __all__ = [
     # simulation
+    "World",
+    "set_world",
+    "get_world",
     "DesignBuilder",
     "ElaboratedDesign",
     "LoweredDesign",
@@ -34,6 +37,10 @@ HammingDistanceTrace = vgr.HammingDistanceTrace
 
 HandleOptions = Literal["r", "w", "rw"]
 """What a `SignalHandle` can do: read (`"r"`), write (`"w"`) or both (`"rw"`)."""
+
+World = vgr.World
+set_world = vgr.set_world
+get_world = vgr.get_world
 
 DesignBuilder = vgr.DesignBuilder
 ElaboratedDesign = vgr.ElaboratedDesign

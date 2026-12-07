@@ -44,6 +44,7 @@ mod array;
 mod buffer;
 mod numpy;
 mod ops;
+mod world;
 
 pub struct Wrap<T>(T);
 
@@ -74,11 +75,13 @@ mod vogls {
     use pyo3::exceptions::{PyException, PyIndexError, PyTypeError, PyValueError};
     use pyo3::types::{PyDict, PyList};
     use pyo3::{IntoPyObjectExt, PyAny, PyResult, prelude::*};
-    use vogls::{BitsFormatOptions, HandleOptions, StdWorld, VectorSize};
+    use vogls::{BitsFormatOptions, HandleOptions, VectorSize};
 
     use super::Wrap;
     use crate::array::{Array, DataType, UIntArray, UIntType, UIntValue, Value};
     use crate::buffer::Buffer;
+    #[pymodule_export]
+    use crate::world::{World, get_world, set_world};
 
     /// A bit vector, possibly with `x` and `z` bits. `int(bits)` gives its value.
     #[pyo3::pyclass(frozen)]
@@ -144,12 +147,13 @@ mod vogls {
     #[pymethods]
     impl DesignBuilder {
         #[new]
-        #[pyo3(signature = (sources = OneOrMany(Vec::new()), *, defines = Vec::new(), include_dirs = Vec::new()))]
+        #[pyo3(signature = (sources = OneOrMany(Vec::new()), *, defines = Vec::new(), include_dirs = Vec::new(), world = None))]
         fn new(
             py: Python<'_>,
             sources: OneOrMany<PathBuf>,
             defines: Vec<String>,
             include_dirs: Vec<PathBuf>,
+            world: Option<Py<World>>,
         ) -> PyResult<Self> {
             let mut builder = DesignBuilder {
                 inner: ::vogls::DesignBuilder::new(),
@@ -162,31 +166,44 @@ mod vogls {
             for include_dir in include_dirs {
                 builder.inner.push_include_dir(include_dir);
             }
-            for source in sources.0 {
-                builder.add_source_path(py, source)?;
+            if !sources.0.is_empty() {
+                let mut world = crate::world::instantiate(py, world)?;
+                for source in sources.0 {
+                    builder.add_source_path(py, &mut world, source)?;
+                }
             }
             Ok(builder)
         }
 
         /// Add the Verilog source file at `path`.
+        #[pyo3(signature = (path, *, world = None))]
         fn add_source<'py>(
             mut slf: PyRefMut<'py, Self>,
             py: Python<'py>,
             path: PathBuf,
+            world: Option<Py<World>>,
         ) -> PyResult<PyRefMut<'py, Self>> {
-            slf.add_source_path(py, path)?;
+            let mut world = crate::world::instantiate(py, world)?;
+            slf.add_source_path(py, &mut world, path)?;
             Ok(slf)
         }
 
         /// Add Verilog source code that is given as a string.
+        #[pyo3(signature = (source, *, world = None))]
         fn add_source_str<'py>(
             mut slf: PyRefMut<'py, Self>,
             py: Python<'_>,
             source: String,
+            world: Option<Py<World>>,
         ) -> PyResult<PyRefMut<'py, Self>> {
+            let mut world = crate::world::instantiate(py, world)?;
             let inner = &mut slf.inner;
-            py.detach(|| inner.add_source_str(source).map(|_| ()))
-                .map_err(|_| PyValueError::new_err("failed to tokenize"))?;
+            py.detach(|| {
+                inner
+                    .add_source_str_in_world(&mut world, source)
+                    .map(|_| ())
+            })
+            .map_err(|_| PyValueError::new_err("failed to tokenize"))?;
             Ok(slf)
         }
 
@@ -239,9 +256,14 @@ mod vogls {
     }
 
     impl DesignBuilder {
-        fn add_source_path(&mut self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        fn add_source_path(
+            &mut self,
+            py: Python<'_>,
+            world: &mut crate::world::PythonWorld,
+            path: PathBuf,
+        ) -> PyResult<()> {
             let inner = &mut self.inner;
-            py.detach(|| inner.add_source(&path).map(|_| ()))
+            py.detach(|| inner.add_source_in_world(world, &path).map(|_| ()))
                 .map_err(|_| PyValueError::new_err(format!("failed to read {}", path.display())))
         }
 
@@ -536,27 +558,32 @@ mod vogls {
         }
 
         /// Run `state` until the absolute `time`.
+        #[pyo3(signature = (state, time, *, world = None))]
         pub fn run_until(
             &self,
             py: Python<'_>,
             mut state: PyRefMut<State>,
             time: u64,
+            world: Option<Py<World>>,
         ) -> PyResult<()> {
+            let mut world = crate::world::instantiate(py, world)?;
             let state = &mut state.inner;
             py.detach(|| {
                 self.inner
-                    .run(state, &mut StdWorld::new(), time)
+                    .run(state, &mut world, time)
                     .map_err(|e| PyException::new_err(e.to_string()))
             })
         }
 
         /// Run `state` for `duration`, in the precision of the design's timescale, past its
         /// current time.
+        #[pyo3(signature = (state, duration, *, world = None))]
         pub fn run_for(
             &self,
             py: Python<'_>,
             state: PyRefMut<State>,
             duration: u64,
+            world: Option<Py<World>>,
         ) -> PyResult<()> {
             let time = state
                 .inner
@@ -564,7 +591,7 @@ mod vogls {
                 .time
                 .checked_add(duration)
                 .ok_or_else(|| PyValueError::new_err("simulation time overflows"))?;
-            self.run_until(py, state, time)
+            self.run_until(py, state, time, world)
         }
 
         /// Start recording `trace` in `state` from its current time, with the current signal

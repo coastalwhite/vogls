@@ -12,6 +12,7 @@ doc = false
 pyo3.workspace = true
 vogls = { workspace = true, features = ["random", "unstable", "stdworld"] }
 vogls-trace.workspace = true
+vogls-world = { workspace = true, features = ["std"] }
 rand = { workspace = true, features = ["chacha"] }
 
 [features]

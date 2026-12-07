@@ -1496,10 +1496,7 @@ pub fn read_to_string_with_include_dirs(
     })?;
 
     fn try_next_include_dir(err: &WorldError) -> bool {
-        let WorldError::Io(err) = err else {
-            return false;
-        };
-
+        let WorldError::Io(err) = err;
         matches!(err.kind(), std::io::ErrorKind::NotFound)
     }
 

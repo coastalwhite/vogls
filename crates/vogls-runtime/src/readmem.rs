@@ -370,8 +370,8 @@ mod tests {
     use vogls_bits::arithmetic::FvLogicValue;
     use vogls_codegen::{Heap, HeapBuilder};
     use vogls_ir::{Bits, LogicMode, SignalKey, VectorSize};
-    use vogls_world::WorldResult;
-    use vogls_world::file::{FileId, FileOpenOptions};
+    use vogls_world::file::FileOpenOptions;
+    use vogls_world::{WorldFile, WorldResult};
 
     use super::*;
 
@@ -403,16 +403,7 @@ mod tests {
         fn stdin(&mut self) -> Box<dyn io::Read> {
             Box::new(io::empty())
         }
-        fn file_open(&mut self, _: &Path, _: FileOpenOptions) -> WorldResult<FileId> {
-            unreachable!("only `read` is used")
-        }
-        fn file_close(&mut self, _: FileId) -> WorldResult<()> {
-            unreachable!("only `read` is used")
-        }
-        fn file_write(&mut self, _: FileId) -> Option<&mut dyn io::Write> {
-            unreachable!("only `read` is used")
-        }
-        fn file_read(&mut self, _: FileId) -> Option<&mut dyn io::Read> {
+        fn file_open(&mut self, _: &Path, _: FileOpenOptions) -> WorldResult<Box<dyn WorldFile>> {
             unreachable!("only `read` is used")
         }
         fn read(&mut self, _: &Path) -> WorldResult<Vec<u8>> {
