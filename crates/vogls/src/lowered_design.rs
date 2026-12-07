@@ -180,6 +180,7 @@ impl LoweredDesign {
             emit: self.emit_vm,
             has_plugins: !plugins.is_empty(),
             collect_debug: self.profile.is_some(),
+            stats: self.stats,
         };
         let mut debug_info = self
             .profile
@@ -333,6 +334,7 @@ impl LoweredDesign {
             info,
             &mut heap_builder,
             num_plugins,
+            self.stats,
             self.emit_clif,
             self.emit_disassembly,
         )?;

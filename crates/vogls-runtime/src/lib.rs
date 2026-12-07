@@ -69,13 +69,22 @@ impl RtSignalKey {
     }
 }
 
+/// Counters collected during simulation.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeStatistics {
+    /// The number of executed VIR instructions.
+    pub vir_instructions: u64,
+    /// The number of events taken from the active region and executed.
+    pub events: u64,
+}
+
 #[derive(Clone)]
 pub struct RuntimeState {
     pub heap: Heap,
     pub time: u64,
     pub last_active_time: Vec<u64>,
-    pub event_count: u64,
-    pub instruction_count: u64,
+    pub stats: RuntimeStatistics,
     pub time_format: TimeFormat,
 }
 
@@ -89,16 +98,23 @@ impl RuntimeState {
             heap,
             time: 0,
             last_active_time,
-            event_count: 0,
-            instruction_count: 0,
+            stats: RuntimeStatistics::default(),
             time_format,
         }
     }
 
     pub fn dump_stats(&self, f: &mut impl io::Write) -> io::Result<()> {
         writeln!(f, "Stats:",).unwrap();
-        writeln!(f, "  # Instructions: {}", self.instruction_count).unwrap();
-        writeln!(f, "  # Events:       {}", self.event_count).unwrap();
+        let RuntimeStatistics {
+            vir_instructions,
+            events,
+        } = self.stats;
+        writeln!(f, "  # VIR Instructions: {vir_instructions}")?;
+        writeln!(f, "  # Events:           {events}")?;
+        if events > 0 {
+            let per_event = vir_instructions as f64 / events as f64;
+            writeln!(f, "  # VIR / Event:      {per_event:.2}")?;
+        }
         Ok(())
     }
 }

@@ -205,6 +205,14 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
         for &k in &self.order {
             self.b.switch_to_block(self.blocks[&k]);
             let bb = &self.compiler.gl.bbs[k];
+            if self.compiler.stats {
+                self.compiler.emit_stats_add(
+                    &mut self.b,
+                    self.params.cldctx,
+                    layout::CTX_STATS_VIR_INSTRUCTIONS,
+                    bb.num_nonphi_instructions(),
+                );
+            }
             for instr in &bb.instrs {
                 if matches!(instr, Instruction::Phi(..)) {
                     continue;

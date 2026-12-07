@@ -11,7 +11,7 @@ use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::{Bits, GlobalContext, Mode, ReadMem, VectorSize};
 use vogls_runtime::plugins::RuntimePluginState;
 use vogls_runtime::transactions::Transactions;
-use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
+use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
 use vogls_utils::SyncWrapper;
 use vogls_world::World;
 
@@ -49,7 +49,10 @@ pub mod layout {
     pub const CTX_HEAP_LEN: usize = offset_of!(ColdContextT, heap_len);
     pub const CTX_READMEMS: usize = offset_of!(ColdContextT, readmems);
     pub const CTX_READMEM: usize = offset_of!(ColdContextT, readmem);
-    pub const CTX_ICOUNT: usize = offset_of!(ColdContextT, icount);
+    pub const CTX_STATS_VIR_INSTRUCTIONS: usize = offset_of!(ColdContextT, stats)
+        + offset_of!(vogls_runtime::RuntimeStatistics, vir_instructions);
+    pub const CTX_STATS_EVENTS: usize =
+        offset_of!(ColdContextT, stats) + offset_of!(vogls_runtime::RuntimeStatistics, events);
     pub const CTX_PENDING_EVENT: usize = offset_of!(ColdContextT, pending_event);
     pub const CTX_PENDING_REGION: usize = offset_of!(ColdContextT, pending_region);
     pub const CTX_PENDING_TIME: usize = offset_of!(ColdContextT, pending_time);
@@ -512,7 +515,7 @@ pub struct ColdContextT<'a> {
 
     pub heap_wide_ptr: *mut u64,
 
-    icount: u64,
+    stats: RuntimeStatistics,
 
     // Scratch slots for grow region / schedule. `pending_region` is the
     // `WaitRegion` region number (1-based, as in the IR) whose vector the event
@@ -809,7 +812,7 @@ impl ClifDesign {
             time_fmts: &self.time_fmts,
             heap_wide_ptr,
             readmem: read_mem,
-            icount: state.runtime.instruction_count,
+            stats: state.runtime.stats,
             pending_event: EventT::from_ptr(std::ptr::null()),
             pending_time: 0,
             pending_region: 0,
@@ -909,7 +912,7 @@ impl ClifDesign {
         });
 
         state.runtime.time_format = cldctx.time_format;
-        state.runtime.instruction_count = cldctx.icount;
+        state.runtime.stats = cldctx.stats;
         state.txs = Transactions::from_inner(cldctx.txs.into(), cldctx.txs_checkpoint);
         let error = cldctx.error;
         let txs = state.txs.flush_as_slice();

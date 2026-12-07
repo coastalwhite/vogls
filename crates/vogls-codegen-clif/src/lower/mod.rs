@@ -352,6 +352,8 @@ struct Compiler<'a> {
     /// Base u64-word offset into the runtime heap of the wide-value scratch
     /// region (for vars above `WIDE_HEAP_THRESHOLD_WORDS`).
     scratch_base: u32,
+    /// Instrument the code to collect [`vogls_runtime::RuntimeStatistics`].
+    stats: bool,
 
     gl: &'a GlobalContext,
     info: SignalInfo<'a>,
@@ -406,12 +408,21 @@ impl<'a> Compiler<'a> {
             standing_procs: vogls_utils::VgHashSet::default(),
             standing_arm_offsets: Vec::new(),
             scratch_base: 0,
+            stats: false,
             gl,
             info,
             heap_builder,
             emit_clif,
             emit_disassembly,
         }
+    }
+
+    /// Add `n` to the runtime statistics counter at `offset` in the cold context.
+    fn emit_stats_add(&self, b: &mut FunctionBuilder, cldctx: Value, offset: usize, n: u64) {
+        debug_assert!(self.stats);
+        let count = b.ins().load(I64, mem(), cldctx, offset as i32);
+        let count = b.ins().iadd_imm_u(count, n as i64);
+        b.ins().store(mem(), count, cldctx, offset as i32);
     }
 
     fn declare(&mut self, name: &str, sig: &Signature) -> FuncId {
@@ -1161,6 +1172,9 @@ impl<'a> Compiler<'a> {
         b.ins().brif(active_len, blk_pop, &[], blk_return, &[]);
 
         b.switch_to_block(blk_pop);
+        if self.stats {
+            self.emit_stats_add(b, params.cldctx, layout::CTX_STATS_EVENTS, 1);
+        }
         // active.length -= 1;
         let new_active_len = b.ins().iadd_imm_s(active_len, -1);
         b.ins().store(
@@ -1640,6 +1654,7 @@ pub fn compile<'a>(
     info: SignalInfo<'a>,
     heap_builder: &'a mut HeapBuilder,
     num_plugins: usize,
+    stats: bool,
     emit_clif: Option<Arc<Mutex<dyn io::Write + Send + Sync>>>,
     emit_disassembly: Option<Arc<Mutex<dyn io::Write + Send + Sync>>>,
 ) -> Result<Compiled, String> {
@@ -1654,6 +1669,7 @@ pub fn compile<'a>(
         emit_clif,
         emit_disassembly,
     );
+    c.stats = stats;
     // drive_fn ids, filled below.
     let mut fb = FunctionBuilderContext::new();
 
