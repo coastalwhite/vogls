@@ -282,3 +282,158 @@ impl<T> Drop for FfiBoxSlice<T> {
         _ = unsafe { Box::from_raw(slice) };
     }
 }
+
+/// An FFI safe, fixed-capacity FIFO ring buffer with a power-of-two capacity.
+///
+/// `head` and `tail` are free-running counters: an element lives at slot `counter & mask`, the
+/// queue is empty when `head == tail` and holds `tail - head` elements. The ring never grows.
+/// Users must guarantee that it never holds more than `capacity` elements.
+#[repr(C)]
+pub struct FfiRing<T: Copy> {
+    ptr: *mut T,
+    head: u64,
+    tail: u64,
+    mask: u64,
+}
+
+// SAFETY: `FfiRing` owns its elements just like `Vec`.
+unsafe impl<T: Copy + Send> Send for FfiRing<T> {}
+// SAFETY: `FfiRing` owns its elements just like `Vec`.
+unsafe impl<T: Copy + Sync> Sync for FfiRing<T> {}
+
+impl<T: Copy> FfiRing<T> {
+    pub const PTR_OFFSET: usize = offset_of!(Self, ptr);
+    pub const HEAD_OFFSET: usize = offset_of!(Self, head);
+    pub const TAIL_OFFSET: usize = offset_of!(Self, tail);
+    pub const MASK_OFFSET: usize = offset_of!(Self, mask);
+
+    /// The capacity of a ring that holds at least `min_capacity` elements.
+    pub const fn capacity_for(min_capacity: usize) -> usize {
+        if min_capacity <= 1 {
+            1
+        } else {
+            min_capacity.next_power_of_two()
+        }
+    }
+
+    /// Create an empty ring with room for at least `min_capacity` elements.
+    pub fn with_capacity(min_capacity: usize) -> Self {
+        let capacity = Self::capacity_for(min_capacity);
+        let slots = Box::<[T]>::new_uninit_slice(capacity);
+        Self {
+            ptr: Box::into_raw(slots).cast::<T>(),
+            head: 0,
+            tail: 0,
+            mask: capacity as u64 - 1,
+        }
+    }
+
+    #[inline(always)]
+    pub fn capacity(&self) -> usize {
+        self.mask as usize + 1
+    }
+
+    #[inline(always)]
+    pub fn mask(&self) -> u64 {
+        self.mask
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.tail.wrapping_sub(self.head) as usize
+    }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.head == self.tail
+    }
+
+    /// Append `value` at the back.
+    #[inline(always)]
+    pub fn push(&mut self, value: T) {
+        debug_assert!(self.len() < self.capacity(), "FfiRing overflow");
+        // SAFETY: The masked index is within the capacity.
+        unsafe { self.ptr.add((self.tail & self.mask) as usize).write(value) };
+        self.tail = self.tail.wrapping_add(1);
+    }
+
+    /// Remove the element at the front.
+    #[inline(always)]
+    pub fn pop(&mut self) -> Option<T> {
+        if self.head == self.tail {
+            return None;
+        }
+        // SAFETY: The masked index is within the capacity, and the slot between `head` and
+        // `tail` is initialized.
+        let value = unsafe { self.ptr.add((self.head & self.mask) as usize).read() };
+        self.head = self.head.wrapping_add(1);
+        Some(value)
+    }
+
+    /// The start of the slot buffer.
+    #[inline(always)]
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.ptr
+    }
+
+    /// Make the ring hold exactly slots `0..len` of the buffer, in order.
+    ///
+    /// # Safety
+    ///
+    /// `len` must not exceed the capacity, and slots `0..len` must be initialized.
+    #[inline(always)]
+    pub unsafe fn set_linear(&mut self, len: usize) {
+        debug_assert!(len <= self.capacity());
+        self.head = 0;
+        self.tail = len as u64;
+    }
+
+    pub fn replace_with_slice(&mut self, slice: &[T]) {
+        const { assert!(!std::mem::needs_drop::<T>()) };
+        assert!(slice.len() <= self.capacity());
+
+        // SAFETY:
+        // - T is copy
+        //   => We do not need to drop existing elements.
+        //   => We can safely copy over elements from the slice
+        // - We just asserted that the number of elements fits
+        unsafe {
+            std::ptr::copy_nonoverlapping(slice.as_ptr(), self.as_mut_ptr(), slice.len());
+            self.set_linear(slice.len());
+        }
+    }
+}
+
+impl<T: Copy> Clone for FfiRing<T> {
+    fn clone(&self) -> Self {
+        let capacity = self.capacity();
+        let mut slots = Box::<[T]>::new_uninit_slice(capacity);
+        // SAFETY: Both buffers have `capacity` slots. The slots are copied as `MaybeUninit`, so
+        // uninitialized slots are fine.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.ptr.cast::<std::mem::MaybeUninit<T>>(),
+                slots.as_mut_ptr(),
+                capacity,
+            );
+        }
+        Self {
+            ptr: Box::into_raw(slots).cast::<T>(),
+            head: self.head,
+            tail: self.tail,
+            mask: self.mask,
+        }
+    }
+}
+
+impl<T: Copy> Drop for FfiRing<T> {
+    fn drop(&mut self) {
+        let slots = std::ptr::slice_from_raw_parts_mut(
+            self.ptr.cast::<std::mem::MaybeUninit<T>>(),
+            self.capacity(),
+        );
+        // SAFETY: `ptr` and the capacity come from `Box::into_raw` in `with_capacity` or `clone`.
+        // `T: Copy`, so no element needs dropping.
+        _ = unsafe { Box::from_raw(slots) };
+    }
+}

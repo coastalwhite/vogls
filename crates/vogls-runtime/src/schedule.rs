@@ -1,25 +1,50 @@
-//! The event schedule shared by the bytecode VM and the Cranelift JIT.
-//!
-//! The JIT reads and writes the schedule directly by field offset, so every type here is
-//! `repr(C)` and built from FFI safe containers.
-//!
-//! # Capacity invariant
-//!
-//! A suspended process sits in exactly one place: the active region, one of the other regions,
-//! the future events, or a listener. So no queue ever holds more than one event per process.
-//! The active region is preallocated with room for all processes plus one and is never replaced,
-//! so:
-//!
-//! - pushing to the active region never needs to grow (the JIT relies on this and skips the
-//!   capacity check),
-//! - [`Schedule::advance`] can copy a region into the active region without a capacity check,
-//! - [`Schedule::advance`] can blindly write one element past the last taken future event.
+use vogls_utils::{FfiBoxSlice, FfiRing, FfiVec};
 
-use vogls_utils::{FfiBoxSlice, FfiVec};
-
+/// The event schedule shared by the bytecode and CLIF backends.
+///
+/// This is a stratisfied event queue with several regions for the current timestep. The next event
+/// is always taken from the `active` queue. If it is empty, the following steps are taken to refill
+/// it:
+/// 1. If there is a non-empty region in `regions, all the events in the first non-empty region are
+///    moved into the `active` queue.
+/// 2. If the `future` is non-empty, all the events with the `time` equal to `next_time` are moved
+///    into the `active` queue.
+/// 3. Otherwise, there are no new events.
+///
+/// The [`Schedule`] and the data structures it uses are highly important for the runtime
+/// performance. It is a balance between the event insertion, the event extraction and finding an
+/// efficient event scheduling order. The general philosophy here is to:
+/// - Keep datastructures flat
+/// - Maximize cache efficiency
+/// - Sacrifice a small amount of event efficiency for faster insertion and extraction speed
+///
+/// # Active
+///
+/// For the active queue, we utilize a _First-In-First-Out_ (FIFO) queue which performs quite well
+/// for most logic including large combinational cones. This is implemented efficiently using a
+/// Ring-Buffer of the size `next_power_of_two(#Processes + 1)`.
+///
+/// Originally, this was a _Last-In-First-Out_ (LIFO) stack as that is more efficient to insert and
+/// extract, but it is exponential for large combinational cones. This lead to order of magnitude
+/// slower simulation time on such RTL designs.
+///
+/// More efficiently, you can do an explicit rank-ordering, but I am not aware of a way to implement
+/// this with efficient insertion and extraction.
+///
+/// # Future
+///
+/// The literature has quite a bit on datastructure for the future queue. Having looked at these
+/// designs, they seems to not perform that well on modern computers which value cache efficiency.
+/// Therefore, the "simple" solution of keeping a list of all future events with their time performs
+/// very well. I haven't seen it be a significant factor in profiles yet.
+///
+/// We do one small optimization over a plain list. Namely, we keep track of the minimum time
+/// currently in the future queue. This allows us do a single scan over all the future events to
+/// find the set of next events. During this scan, we can then also find the 2nd minimum timestamp.
 #[repr(C)]
-pub struct Schedule<E> {
-    pub active: FfiVec<E>,
+pub struct Schedule<E: Copy> {
+    /// Currently active queue in FIFO order.
+    pub active: FfiRing<E>,
     pub regions: FfiBoxSlice<FfiVec<E>>,
     pub future: FfiVec<Timed<E>>,
     /// The minimum time in `future`. `u64::MAX` if `future` is empty.
@@ -50,7 +75,6 @@ pub enum Advance {
 
 impl<E: Copy> Clone for Schedule<E> {
     fn clone(&self) -> Self {
-        // `FfiVec::clone` keeps the capacity, which preserves the capacity invariant.
         Self {
             active: self.active.clone(),
             regions: self.regions.clone(),
@@ -60,11 +84,16 @@ impl<E: Copy> Clone for Schedule<E> {
     }
 }
 
-impl<E> Schedule<E> {
+impl<E: Copy> Schedule<E> {
+    /// The capacity of the active ring for a design with `num_processes` processes.
+    pub const fn active_capacity(num_processes: usize) -> usize {
+        FfiRing::<E>::capacity_for(num_processes + 1)
+    }
+
     pub fn new(num_processes: usize, num_regions: usize) -> Self {
         Self {
             // See the capacity invariant in the module documentation.
-            active: FfiVec::with_capacity(num_processes + 1),
+            active: FfiRing::with_capacity(Self::active_capacity(num_processes)),
             regions: (0..num_regions).map(|_| FfiVec::new()).collect(),
             future: FfiVec::default(),
             next_time: u64::MAX,
@@ -72,17 +101,15 @@ impl<E> Schedule<E> {
     }
 
     pub fn extend_active(&mut self, iter: impl Iterator<Item = E>) {
-        let prev_capacity = self.active.capacity();
-        let mut active = std::mem::take(&mut self.active).into_vec();
-        active.extend(iter);
-        self.active = FfiVec::from_vec(active);
-
-        // Should not grow.
-        assert_eq!(self.active.capacity(), prev_capacity);
+        for e in iter {
+            assert!(
+                self.active.len() < self.active.capacity(),
+                "active region overflow"
+            );
+            self.active.push(e);
+        }
     }
-}
 
-impl<E: Copy> Schedule<E> {
     #[inline(always)]
     pub fn push_active(&mut self, e: E) {
         self.active.push(e);
@@ -105,9 +132,8 @@ impl<E: Copy> Schedule<E> {
 
         for region in self.regions.iter_mut() {
             if !region.is_empty() {
-                // SAFETY: A region holds at most one event per process, and the active region
-                // has room for all of them (see the capacity invariant).
-                unsafe { self.active.extend_from_slice_unchecked(region.as_slice()) };
+                let events = region.as_slice();
+                self.active.replace_with_slice(events);
                 region.clear();
                 return Advance::Region;
             }
@@ -139,12 +165,12 @@ impl<E: Copy> Schedule<E> {
         let base = self.future.as_mut_ptr();
         let mut src = base;
         let mut dst = base;
-        let mut act = self.active.as_mut_ptr();
+        // The ring is empty, so it restarts at slot 0 and is filled linearly.
+        let act_base = self.active.as_mut_ptr();
+        let mut act = act_base;
 
         for _ in 0..self.future.len() {
-            debug_assert!(
-                unsafe { act.offset_from(self.active.as_ptr()) as usize } < self.active.capacity()
-            );
+            debug_assert!(unsafe { act.offset_from(act_base) as usize } < self.active.capacity());
 
             // SAFETY: `src` stays within the `future.len()` initialized elements, and `dst` never
             // passes `src`. `act` stays within the capacity of `active` (see the capacity
@@ -165,8 +191,7 @@ impl<E: Copy> Schedule<E> {
 
         // SAFETY: Exactly these prefixes were written above.
         unsafe {
-            self.active
-                .set_len(act.offset_from(self.active.as_ptr()) as usize);
+            self.active.set_linear(act.offset_from(act_base) as usize);
             self.future.set_len(dst.offset_from(base) as usize);
         }
         self.next_time = next_time;

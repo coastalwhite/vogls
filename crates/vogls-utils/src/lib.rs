@@ -16,7 +16,7 @@ mod timer_stack;
 mod word_bitset;
 
 pub use bitset::Bitset;
-pub use ffi::{FfiBoxSlice, FfiVec};
+pub use ffi::{FfiBoxSlice, FfiRing, FfiVec};
 pub use index_map::{Entry, IndexMap, IndexSet};
 pub use iter_slice_contiguous::IterSliceContinguous;
 pub use non_max_int::{NonMaxU8, NonMaxU16, NonMaxU32, NonMaxU64, NonMaxUsize};

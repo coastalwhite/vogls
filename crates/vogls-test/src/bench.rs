@@ -80,7 +80,10 @@ impl BenchArgs {
 /// Measure all configurations of one test. Returns the NDJSON line and whether any
 /// configuration failed.
 fn bench_test(test: &CollectedTest, workspace: &Path, runs: u64) -> (String, bool) {
-    let path = test.test_toml.strip_prefix(workspace).unwrap_or(&test.test_toml);
+    let path = test
+        .test_toml
+        .strip_prefix(workspace)
+        .unwrap_or(&test.test_toml);
 
     let mut line = String::new();
     line.push_str("{\"name\":");
@@ -178,7 +181,12 @@ impl ConfigResult {
             Some(RuntimeStatistics {
                 vir_instructions,
                 events,
-            }) => _ = write!(out, ",\"vir_instructions\":{vir_instructions},\"events\":{events}"),
+            }) => {
+                _ = write!(
+                    out,
+                    ",\"vir_instructions\":{vir_instructions},\"events\":{events}"
+                )
+            }
             None => out.push_str(",\"vir_instructions\":null,\"events\":null"),
         }
         out.push_str(",\"error\":");

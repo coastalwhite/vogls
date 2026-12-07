@@ -30,6 +30,8 @@ type LastActiveTime = Option<NonNull<u64>>;
 pub mod layout {
     use vogls_runtime::schedule::Timed;
 
+    use vogls_utils::FfiRing;
+
     use super::{ColdContextT, EventT, FnTable, Schedule};
     use std::mem::{offset_of, size_of};
 
@@ -42,6 +44,9 @@ pub mod layout {
     pub const TIMED_EVENT_TIME: usize = offset_of!(Timed::<EventT>, time);
 
     pub const SCHED_ACTIVE: usize = offset_of!(Schedule, active);
+    pub const SCHED_ACTIVE_PTR: usize = SCHED_ACTIVE + FfiRing::<EventT>::PTR_OFFSET;
+    pub const SCHED_ACTIVE_HEAD: usize = SCHED_ACTIVE + FfiRing::<EventT>::HEAD_OFFSET;
+    pub const SCHED_ACTIVE_TAIL: usize = SCHED_ACTIVE + FfiRing::<EventT>::TAIL_OFFSET;
     pub const SCHED_REGIONS: usize = offset_of!(Schedule, regions);
     pub const SCHED_FUTURE: usize = offset_of!(Schedule, future);
     pub const SCHED_NEXT_TIME: usize = offset_of!(Schedule, next_time);
@@ -710,11 +715,13 @@ impl ClifDesign {
         world: &mut dyn World,
         max_time: u64,
     ) -> Result<(), RuntimeError> {
-        // The active regions is assumed to be preallocated. This leads to UB if violated.
-        assert!(
-            state.schedule.active.capacity() > self.procs.len(),
-            "active region must be pre-sized to the process count: capacity {} < {} processes",
+        // The generated code bakes the active ring's mask in and never checks for overflow, so
+        // the ring must have exactly the capacity it was compiled for. This leads to UB if
+        // violated.
+        assert_eq!(
             state.schedule.active.capacity(),
+            Schedule::active_capacity(self.procs.len()),
+            "active ring must be sized for the {} processes it was compiled for",
             self.procs.len(),
         );
 

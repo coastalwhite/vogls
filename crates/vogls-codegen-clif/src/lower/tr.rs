@@ -5823,18 +5823,20 @@ fn clif_conditional_wake_listeners(
 
     b.switch_to_block(wake_bb);
 
-    const ACTIVE_PTR_OFFSET: i32 =
-        (offset_of!(Schedule, active) + FfiVec::<EventT>::PTR_OFFSET) as i32;
-    const ACTIVE_LEN_OFFSET: i32 =
-        (offset_of!(Schedule, active) + FfiVec::<EventT>::LEN_OFFSET) as i32;
-
     // log2(size_of(ptr))
     let ptr_shift = compiler.ptr.bytes().trailing_zeros() as i64;
+    let mask = compiler.active_mask();
 
-    let active_ptr = b.ins().load(I64, mem(), params.schedule, ACTIVE_PTR_OFFSET);
-    let active_length = b.ins().load(I64, mem(), params.schedule, ACTIVE_LEN_OFFSET);
-    let active_offset = b.ins().ishl_imm_u(active_length, ptr_shift);
-    let mut active_ptr = b.ins().iadd(active_ptr, active_offset);
+    // The active region is a FIFO ring, which requires us to push at the tail.
+    let active_ptr = b
+        .ins()
+        .load(I64, mem(), params.schedule, layout::SCHED_ACTIVE_PTR as i32);
+    let mut tail = b.ins().load(
+        I64,
+        mem(),
+        params.schedule,
+        layout::SCHED_ACTIVE_TAIL as i32,
+    );
 
     while let Some((condition, idx)) = watchers.get(*condition_idx)
         && *condition == cur_condition
@@ -5865,21 +5867,22 @@ fn clif_conditional_wake_listeners(
             .store(mem(), cleared, params.listening, (woff * 8) as i32);
         let fr = compiler.module.declare_func_in_func(target, b.func);
         let ta = b.ins().func_addr(compiler.ptr, fr);
-        b.ins().store(mem(), ta, active_ptr, 0);
+        let slot = b.ins().band_imm_u(tail, mask);
+        let slot_offset = b.ins().ishl_imm_u(slot, ptr_shift);
+        let slot_ptr = b.ins().iadd(active_ptr, slot_offset);
+        b.ins().store(mem(), ta, slot_ptr, 0);
 
-        let ptr_increment = b.ins().ishl_imm_u(is_listening, ptr_shift);
-        active_ptr = b.ins().iadd(active_ptr, ptr_increment);
+        tail = b.ins().iadd(tail, is_listening);
 
         *condition_idx += 1;
     }
 
-    let active_base_ptr = b.ins().load(I64, mem(), params.schedule, ACTIVE_PTR_OFFSET);
-
-    // new_length = (offset_ptr - base_ptr) / size_of::<ptr>();
-    let new_length = b.ins().isub(active_ptr, active_base_ptr);
-    let new_length = b.ins().ushr_imm_u(new_length, ptr_shift);
-    b.ins()
-        .store(mem(), new_length, params.schedule, ACTIVE_LEN_OFFSET);
+    b.ins().store(
+        mem(),
+        tail,
+        params.schedule,
+        layout::SCHED_ACTIVE_TAIL as i32,
+    );
 
     b.ins().jump(post_bb, &[]);
     b.switch_to_block(post_bb);
