@@ -155,6 +155,16 @@ pub struct BasicBlock {
     pub terminator: BasicBlockTerminator,
 }
 impl BasicBlock {
+    /// The number of non-PHI instructions.
+    pub fn num_nonphi_instructions(&self) -> u64 {
+        let phis = self
+            .instrs
+            .iter()
+            .filter(|i| matches!(i, Instruction::Phi(..)))
+            .count();
+        (self.instrs.len() - phis + 1) as u64
+    }
+
     pub fn map_temporal_bbs(&mut self, mut f: impl FnMut(BasicBlockKey) -> BasicBlockKey) {
         for i in self.instrs.iter_mut() {
             i.map_bb(&mut f);

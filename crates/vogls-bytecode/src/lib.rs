@@ -25,6 +25,7 @@ mod rtype_binary;
 mod rtype_unary;
 mod set;
 mod stack;
+mod stats;
 #[cfg(all(nightly, feature = "tailcall"))]
 mod tailcall;
 mod temporal;
@@ -37,7 +38,7 @@ use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, LogicMode, VSIZE_64, VectorSize};
 use vogls_runtime::plugins::{RuntimePlugin, RuntimePluginState};
 use vogls_runtime::transactions::Transactions;
-use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
+use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
 use vogls_utils::{IndexSet, NonMaxU32};
 
 pub use control_flow::*;
@@ -55,6 +56,7 @@ pub use rtype_binary::*;
 pub use rtype_unary::*;
 pub use set::*;
 pub use stack::*;
+pub use stats::*;
 pub use temporal::*;
 use vogls_world::World;
 pub use watch::*;
@@ -121,6 +123,9 @@ pub struct ColdContext<'a> {
     /// The error that ended the simulation.
     error: Option<RuntimeError>,
     time_resolution: TimeResolution,
+
+    /// Runtime statistics. Loaded from and stored back into [`RuntimeState::stats`] around a run.
+    stats: RuntimeStatistics,
 }
 
 impl<'a> ColdContext<'a> {
@@ -143,6 +148,7 @@ impl<'a> ColdContext<'a> {
             txs,
             error: None,
             time_resolution,
+            stats: RuntimeStatistics::default(),
         }
     }
 }
@@ -519,6 +525,7 @@ opcodes![
     SetLastUpdateTime,
     PushTransaction,
     PushTransactionSlot,
+    Stats,
 ];
 
 #[derive(Clone)]
@@ -791,6 +798,7 @@ impl Schedule {
         cldctx: &mut ColdContext,
     ) -> Option<InstructionPtr> {
         if let Some(pc) = self.active.pop() {
+            cldctx.stats.events += 1;
             return Some(pc);
         }
 
@@ -838,7 +846,9 @@ impl Schedule {
             self.next_time = next_time;
         };
 
-        self.active.pop()
+        let pc = self.active.pop();
+        cldctx.stats.events += u64::from(pc.is_some());
+        pc
     }
 
     pub fn set_max_time(&mut self, time: u64) {
@@ -1164,6 +1174,7 @@ impl Design {
             &mut state.txs,
             self.time_resolution,
         );
+        cldctx.stats = state.runtime.stats;
         let Some(entry) = state.schedule.pop(&mut state.runtime, &mut cldctx) else {
             return Ok(());
         };
@@ -1230,6 +1241,8 @@ impl Design {
             cldctx.txs.clear();
         }
 
+        state.runtime.stats = cldctx.stats;
+
         match cldctx.error {
             None => Ok(()),
             Some(err) => Err(err),
@@ -1258,6 +1271,7 @@ impl Design {
                 &mut state.txs,
                 self.time_resolution,
             );
+            cldctx.stats = state.runtime.stats;
             let Some(entry) = state.schedule.pop(&mut state.runtime, &mut cldctx) else {
                 return Ok(());
             };
@@ -1287,6 +1301,8 @@ impl Design {
                 }
                 cldctx.txs.clear();
             }
+
+            state.runtime.stats = cldctx.stats;
 
             match cldctx.error {
                 None => Ok(()),

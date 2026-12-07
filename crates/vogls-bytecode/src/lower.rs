@@ -35,6 +35,8 @@ pub struct LowerBytecodeOptions {
     /// Collect a PC -> VIR -> temporal-region mapping into the `debug` argument
     /// of [`lower_process_to_bytecode`] for the sampling profiler.
     pub collect_debug: bool,
+    /// Instrument the code to collect [`vogls_runtime::RuntimeStatistics`].
+    pub stats: bool,
 }
 
 pub fn lower_process_to_bytecode(
@@ -159,6 +161,15 @@ pub fn lower_process_to_bytecode(
             bb_offsets.insert(bb_key, bytecode.data.len());
 
             let bb = &gl.bbs[bb_key];
+
+            if options.stats {
+                let offset = bytecode.data.len();
+                bytecode.stats_vir_instructions(bb.num_nonphi_instructions());
+                if options.emit {
+                    emit_sizes.push((bytecode.data.len() - offset) as u8);
+                }
+            }
+
             for i in &bb.instrs {
                 let offset = bytecode.data.len();
                 lower_instruction(
@@ -452,6 +463,10 @@ pub fn lower_process_to_bytecode(
                 };
                 let lbl = lbl.display(&ctx);
                 eprintln!("{lbl}:");
+
+                if options.stats {
+                    print_current_bytecode!();
+                }
 
                 for instr in &bb.instrs {
                     eprintln!("{}", instr.display(&ctx));
