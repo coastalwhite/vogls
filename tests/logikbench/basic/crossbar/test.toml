@@ -5,7 +5,6 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/basic/crossbar/testbench/test_crossbar_smoke.v",
 ]
 defines    = []
-skip       = "does not terminate within 15 minutes"
 output = """
 PASSED
 [FINISH]
