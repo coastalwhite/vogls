@@ -189,7 +189,7 @@ module tb;
             stim = stim + 8'h2b;
         end
         @(negedge clk);
-        $finish;
+        #0 $finish;
     end
 endmodule
 """
