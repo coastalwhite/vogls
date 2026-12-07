@@ -46,6 +46,7 @@ impl<'a> VirDesignBuilder<'a> {
             itrace: false,
             emit_vm: false,
             stats: false,
+            opcode_histogram: false,
             debug_symbols: false,
             output_source: None,
             print_vm_map: false,

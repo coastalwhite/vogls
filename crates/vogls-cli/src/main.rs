@@ -360,6 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     lowered.itrace = itrace;
     lowered.emit_vm = emit_vm;
     lowered.stats = stats;
+    lowered.opcode_histogram = stats;
     lowered.debug_symbols = debug_symbols;
     lowered.output_source = output_source.clone();
     lowered.print_vm_map = print_vm_map;

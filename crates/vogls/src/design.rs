@@ -115,7 +115,7 @@ impl Design {
                         time,
                         world,
                     )
-                } else if design.stats {
+                } else if design.opcode_histogram {
                     design.execute_with_tracer(
                         &mut vogls_bytecode::ICountTracer::default(),
                         state,
