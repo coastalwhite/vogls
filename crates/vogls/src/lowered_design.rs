@@ -172,7 +172,7 @@ impl LoweredDesign {
 
         let mut stack_tracker = StackTracker::default();
         let mut bytecode = BytecodeEncoder::default();
-        let mut schedule = Schedule::new(NUM_REGIONS);
+        let mut schedule = Schedule::new(self.gl.processes.len(), NUM_REGIONS as usize);
         let watch_map = WatchMap::new(&self.gl.bbs);
         let mut listeners = BytecodeListeners::new(watch_map.num_watches());
         let mut num_stack_words = 0;
@@ -371,7 +371,7 @@ impl LoweredDesign {
 
         let time_format = vogls_ir::time::TimeFormat::new(self.time_resolution);
         let runtime = vogls_runtime::RuntimeState::new(heap, &lupdt_updated, time_format);
-        let mut state = design.new_state(num_listening, NUM_REGIONS, runtime, &self.gl);
+        let mut state = design.new_state(num_listening, runtime, &self.gl);
         state.plugins = plugins;
         let state = DesignState::Cranelift(state);
 

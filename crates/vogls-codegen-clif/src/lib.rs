@@ -1,4 +1,3 @@
-pub mod ffi;
 pub mod lower;
 pub mod runtime;
 

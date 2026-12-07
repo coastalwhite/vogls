@@ -42,10 +42,9 @@ use vogls_ir::{
     VectorSize,
 };
 use vogls_runtime::RtSignalKey;
-use vogls_utils::VgHashMap;
+use vogls_utils::{FfiVec, VgHashMap};
 
-use crate::ffi::FfiVec;
-use crate::runtime::{ColdContextT, EventT, ScheduleT, layout};
+use crate::runtime::{ColdContextT, EventT, Schedule, layout};
 
 use self::tr::TrBuilder;
 
@@ -1156,12 +1155,7 @@ impl<'a> Compiler<'a> {
         let blk_return = b.create_block();
         b.set_cold_block(blk_return);
 
-        let active = ioff(
-            b,
-            self.ptr,
-            params.schedule,
-            offset_of!(ScheduleT, active_region),
-        );
+        let active = ioff(b, self.ptr, params.schedule, offset_of!(Schedule, active));
 
         // If active.len != 0
         //   true  -> blk_pop

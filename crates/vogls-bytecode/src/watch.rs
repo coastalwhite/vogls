@@ -37,7 +37,7 @@ pub fn wake_at_index(index: u64, schedule: &mut Schedule, listeners: &mut Byteco
     let is_listening = (listeners.active[index / 64] & bit) != 0;
     if is_listening {
         let offset = listeners.map[index];
-        schedule.active.push(offset);
+        schedule.push_active(offset);
         listeners.active[index / 64] ^= bit;
     }
 }

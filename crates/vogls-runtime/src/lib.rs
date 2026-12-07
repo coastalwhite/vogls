@@ -8,6 +8,7 @@ use vogls_world::WorldError;
 pub mod plugins;
 pub mod random;
 pub mod readmem;
+pub mod schedule;
 pub mod transactions;
 
 new_table_key! { pub struct RtSignalKey; }

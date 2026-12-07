@@ -37,6 +37,7 @@ use vogls_codegen::{Heap, HeapOffset, HeapRef};
 use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, LogicMode, VSIZE_64, VectorSize};
 use vogls_runtime::plugins::{RuntimePlugin, RuntimePluginState};
+use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
 use vogls_utils::{IndexSet, NonMaxU32};
@@ -86,6 +87,8 @@ pub struct State {
     pub listeners: BytecodeListeners,
 }
 
+pub type Schedule = vogls_runtime::schedule::Schedule<InstructionPtr>;
+
 impl Clone for State {
     fn clone(&self) -> Self {
         Self {
@@ -124,6 +127,8 @@ pub struct ColdContext<'a> {
     error: Option<RuntimeError>,
     time_resolution: TimeResolution,
 
+    max_time: u64,
+
     /// Runtime statistics. Loaded from and stored back into [`RuntimeState::stats`] around a run.
     stats: RuntimeStatistics,
 }
@@ -136,6 +141,7 @@ impl<'a> ColdContext<'a> {
         world: &'a mut dyn World,
         txs: &'a mut Transactions,
         time_resolution: TimeResolution,
+        max_time: u64,
     ) -> Self {
         Self {
             stack: Vec::new(),
@@ -148,6 +154,7 @@ impl<'a> ColdContext<'a> {
             txs,
             error: None,
             time_resolution,
+            max_time,
             stats: RuntimeStatistics::default(),
         }
     }
@@ -760,102 +767,6 @@ impl BytecodeListeners {
 #[derive(Clone, Copy)]
 pub struct InstructionPtr(pub u64);
 
-#[derive(Clone)]
-pub struct TimedEvent {
-    time: u64,
-    pc: InstructionPtr,
-}
-
-#[derive(Clone)]
-pub struct Schedule {
-    active: Vec<InstructionPtr>,
-    regions: Box<[Vec<InstructionPtr>]>,
-    future: Vec<TimedEvent>,
-    next_time: u64,
-    max_time: u64,
-}
-
-impl Schedule {
-    pub fn new(num_regions: u8) -> Self {
-        Self {
-            active: Vec::new(),
-            regions: vec![Vec::new(); num_regions as usize].into_boxed_slice(),
-            future: Vec::new(),
-            next_time: u64::MAX,
-            max_time: u64::MAX,
-        }
-    }
-
-    #[inline(always)]
-    pub fn push_active(&mut self, ptr: InstructionPtr) {
-        self.active.push(ptr);
-    }
-
-    #[inline(always)]
-    pub fn pop(
-        &mut self,
-        state: &mut RuntimeState,
-        cldctx: &mut ColdContext,
-    ) -> Option<InstructionPtr> {
-        if let Some(pc) = self.active.pop() {
-            cldctx.stats.events += 1;
-            return Some(pc);
-        }
-
-        'fill_active: {
-            for region in &mut self.regions {
-                if !region.is_empty() {
-                    std::mem::swap(&mut self.active, region);
-                    break 'fill_active;
-                }
-            }
-
-            if !cldctx.plugins.is_empty() {
-                let txs = cldctx.txs.flush_as_slice();
-                for plugin in cldctx.plugins.iter_mut() {
-                    plugin.timestep(state, txs);
-                }
-                cldctx.txs.clear();
-            }
-
-            // Stop if there are no more events.
-            if self.future.is_empty() {
-                break 'fill_active;
-            }
-
-            // Stop if we reach the maximum time.
-            if self.next_time > self.max_time {
-                state.time = self.max_time;
-                break 'fill_active;
-            }
-
-            // Take all the events with the next minimum time and find the new minimum.
-            state.time = self.next_time;
-            let mut next_time = u64::MAX;
-            self.active.extend(
-                self.future
-                    .extract_if(.., |te| {
-                        let is_next_timestep = te.time == self.next_time;
-                        if !is_next_timestep {
-                            next_time = te.time.min(next_time);
-                        }
-                        is_next_timestep
-                    })
-                    .map(|te| te.pc),
-            );
-            self.next_time = next_time;
-        };
-
-        let pc = self.active.pop();
-        cldctx.stats.events += u64::from(pc.is_some());
-        pc
-    }
-
-    pub fn set_max_time(&mut self, time: u64) {
-        self.max_time = time;
-    }
-}
-
 #[derive(Default)]
 pub struct BytecodeEncoder {
     pub data: Vec<Bytecode>,
@@ -1155,14 +1066,20 @@ impl Tracer for ICountTracer {
 }
 
 impl Design {
-    pub fn execute(&self, state: &mut State, world: &mut dyn World) -> Result<(), RuntimeError> {
-        self.execute_with_tracer(&mut (), state, world)
+    pub fn execute(
+        &self,
+        state: &mut State,
+        max_time: u64,
+        world: &mut dyn World,
+    ) -> Result<(), RuntimeError> {
+        self.execute_with_tracer(&mut (), state, max_time, world)
     }
 
     pub fn execute_with_tracer(
         &self,
         tracer: &mut impl Tracer,
         state: &mut State,
+        max_time: u64,
         world: &mut dyn World,
     ) -> Result<(), RuntimeError> {
         let code = &self.bytecode;
@@ -1173,10 +1090,18 @@ impl Design {
             world,
             &mut state.txs,
             self.time_resolution,
+            max_time,
         );
         cldctx.stats = state.runtime.stats;
-        let Some(entry) = state.schedule.pop(&mut state.runtime, &mut cldctx) else {
-            return Ok(());
+        let entry = match state.schedule.pop_active() {
+            Some(entry) => {
+                cldctx.stats.events += 1;
+                Some(entry)
+            }
+            None => schedule_advance(&mut state.schedule, &mut state.runtime, &mut cldctx),
+        };
+        let Some(entry) = entry else {
+            return cldctx.error.map_or(Ok(()), Err);
         };
 
         let mut pc = entry.0;
@@ -1253,11 +1178,12 @@ impl Design {
     pub fn execute_inner_tailcall(
         &self,
         state: &mut State,
+        max_time: u64,
         world: &mut dyn World,
     ) -> Result<(), RuntimeError> {
         #[cfg(not(nightly))]
         {
-            self.execute(state, world)
+            self.execute(state, max_time, world)
         }
 
         #[cfg(nightly)]
@@ -1270,10 +1196,18 @@ impl Design {
                 world,
                 &mut state.txs,
                 self.time_resolution,
+                max_time,
             );
             cldctx.stats = state.runtime.stats;
-            let Some(entry) = state.schedule.pop(&mut state.runtime, &mut cldctx) else {
-                return Ok(());
+            let entry = match state.schedule.pop_active() {
+                Some(entry) => {
+                    cldctx.stats.events += 1;
+                    Some(entry)
+                }
+                None => schedule_advance(&mut state.schedule, &mut state.runtime, &mut cldctx),
+            };
+            let Some(entry) = entry else {
+                return cldctx.error.map_or(Ok(()), Err);
             };
 
             let pc = entry.0;
@@ -1428,6 +1362,47 @@ pub fn encode_bytecode_u64(bce: &mut BytecodeEncoder, v: u64) {
 #[inline(always)]
 pub fn decode_bytecode_u64(slots: &[Bytecode]) -> u64 {
     u64::from(slots[0].0) | (u64::from(slots[1].0) << 32)
+}
+
+/// Refill the empty active region and take the next event from it. Callers first try
+/// [`Schedule::pop_active`] themselves and only call this when the active region is empty.
+#[cold]
+#[inline(never)]
+fn schedule_advance(
+    schedule: &mut Schedule,
+    state: &mut RuntimeState,
+    cldctx: &mut ColdContext<'_>,
+) -> Option<InstructionPtr> {
+    let max_time = cldctx.max_time;
+    let plugins = &mut *cldctx.plugins;
+    let txs = &mut *cldctx.txs;
+    let advance = schedule.advance(state.time, max_time, || {
+        if !plugins.is_empty() {
+            let txs_slice = txs.flush_as_slice();
+            for plugin in plugins.iter_mut() {
+                plugin.timestep(state, txs_slice);
+            }
+            txs.clear();
+        }
+    });
+
+    match advance {
+        Advance::Region => {}
+        Advance::Timestep(time) => state.time = time,
+        Advance::Done => return None,
+        Advance::MaxTime => {
+            state.time = max_time;
+            return None;
+        }
+        Advance::TimeOverflow => {
+            cldctx.error = Some(RuntimeError::TimeOverflow);
+            return None;
+        }
+    }
+
+    let next = schedule.pop_active();
+    cldctx.stats.events += u64::from(next.is_some());
+    next
 }
 
 #[cfg(test)]

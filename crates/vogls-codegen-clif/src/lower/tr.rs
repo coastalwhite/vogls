@@ -21,15 +21,14 @@ use vogls_ir::{
     WatchEdge,
 };
 use vogls_runtime::RtSignalKey;
-use vogls_utils::{VgHashMap, VgHashSet};
+use vogls_utils::{FfiVec, VgHashMap, VgHashSet};
 
-use crate::ffi::FfiVec;
 use crate::lower::drive::{load_bit, load_fv_bit, load_var_bit};
 use crate::lower::{
     F64, I64, Params, WIDE_HEAP_THRESHOLD_WORDS, WideLoc, cast, dyn_slice_read, fv_load, mask_of,
     maskv, maskvsbs, mem, nwords, var_words,
 };
-use crate::runtime::{ColdContextT, EventT, FnTable, ScheduleT, layout};
+use crate::runtime::{ColdContextT, EventT, FnTable, Schedule, layout};
 
 use super::{Compiler, WideMap, top_i64, wide_load, wide_store};
 
@@ -5317,7 +5316,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             self.compiler.ptr,
                             mem(),
                             params.schedule,
-                            offset_of!(ScheduleT, regions) as i32,
+                            offset_of!(Schedule, regions) as i32,
                         );
                         // region_vec = &schedule->regions[region - 1]
                         let region_vec = b.ins().iadd_imm_u(
@@ -5825,9 +5824,9 @@ fn clif_conditional_wake_listeners(
     b.switch_to_block(wake_bb);
 
     const ACTIVE_PTR_OFFSET: i32 =
-        (offset_of!(ScheduleT, active_region) + FfiVec::<EventT>::PTR_OFFSET) as i32;
+        (offset_of!(Schedule, active) + FfiVec::<EventT>::PTR_OFFSET) as i32;
     const ACTIVE_LEN_OFFSET: i32 =
-        (offset_of!(ScheduleT, active_region) + FfiVec::<EventT>::LEN_OFFSET) as i32;
+        (offset_of!(Schedule, active) + FfiVec::<EventT>::LEN_OFFSET) as i32;
 
     // log2(size_of(ptr))
     let ptr_shift = compiler.ptr.bytes().trailing_zeros() as i64;

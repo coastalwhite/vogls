@@ -2,6 +2,7 @@ pub type VgHashSet<K> = hashbrown::HashSet<K, foldhash::fast::RandomState>;
 pub type VgHashMap<K, V> = hashbrown::HashMap<K, V, foldhash::fast::RandomState>;
 
 mod bitset;
+mod ffi;
 mod index_map;
 mod iter_slice_contiguous;
 mod non_max_int;
@@ -15,6 +16,7 @@ mod timer_stack;
 mod word_bitset;
 
 pub use bitset::Bitset;
+pub use ffi::{FfiBoxSlice, FfiVec};
 pub use index_map::{Entry, IndexMap, IndexSet};
 pub use iter_slice_contiguous::IterSliceContinguous;
 pub use non_max_int::{NonMaxU8, NonMaxU16, NonMaxU32, NonMaxU64, NonMaxUsize};

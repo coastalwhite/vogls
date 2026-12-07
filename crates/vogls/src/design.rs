@@ -89,12 +89,10 @@ impl Design {
         let result = match (&self.backend, state) {
             #[cfg(feature = "tailcall")]
             (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
-                state.schedule.set_max_time(time);
-                design.execute_inner_tailcall(state, world)
+                design.execute_inner_tailcall(state, time, world)
             }
             #[cfg(not(feature = "tailcall"))]
             (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
-                state.schedule.set_max_time(time);
                 #[cfg(feature = "profile")]
                 if let Some(profile) = &design.profile {
                     return design
@@ -104,6 +102,7 @@ impl Design {
                                 profile.as_path(),
                             ),
                             state,
+                            time,
                             world,
                         )
                         .map_err(|err| report(world, err));
@@ -113,16 +112,18 @@ impl Design {
                     design.execute_with_tracer(
                         &mut vogls_bytecode::InstructionTracer::new_stderr(),
                         state,
+                        time,
                         world,
                     )
                 } else if design.stats {
                     design.execute_with_tracer(
                         &mut vogls_bytecode::ICountTracer::default(),
                         state,
+                        time,
                         world,
                     )
                 } else {
-                    design.execute(state, world)
+                    design.execute(state, time, world)
                 }
             }
             #[cfg(feature = "native")]

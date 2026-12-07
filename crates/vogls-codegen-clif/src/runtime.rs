@@ -3,17 +3,19 @@ use std::io::Write as _;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
-use crate::ffi::FfiVec;
 use cranelift_jit::JITModule;
 use vogls_codegen::HeapRef;
 use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::{Bits, GlobalContext, Mode, ReadMem, VectorSize};
 use vogls_runtime::plugins::RuntimePluginState;
+use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
-use vogls_utils::SyncWrapper;
+use vogls_utils::{FfiVec, SyncWrapper};
 use vogls_world::World;
+
+pub type Schedule = vogls_runtime::schedule::Schedule<EventT>;
 
 type Time = u64;
 type HeapPtr = Option<NonNull<u64>>;
@@ -26,21 +28,23 @@ type LastActiveTime = Option<NonNull<u64>>;
 /// can read the private fields of its ancestor module, so `offset_of!` works
 /// here even though the struct fields are private.
 pub mod layout {
-    use super::{ColdContextT, EventT, FnTable, ScheduleT, TimedEventT};
+    use vogls_runtime::schedule::Timed;
+
+    use super::{ColdContextT, EventT, FnTable, Schedule};
     use std::mem::{offset_of, size_of};
 
     /// Pointer / word size in bytes on the target (JIT == host == 64-bit here).
     pub const WORD: usize = size_of::<usize>();
 
     pub const EVENT_SIZE: usize = size_of::<EventT>();
-    pub const TIMED_EVENT_SIZE: usize = size_of::<TimedEventT>();
-    pub const TIMED_EVENT_EVENT: usize = offset_of!(TimedEventT, event);
-    pub const TIMED_EVENT_TIME: usize = offset_of!(TimedEventT, time);
+    pub const TIMED_EVENT_SIZE: usize = size_of::<Timed<EventT>>();
+    pub const TIMED_EVENT_EVENT: usize = offset_of!(Timed::<EventT>, event);
+    pub const TIMED_EVENT_TIME: usize = offset_of!(Timed::<EventT>, time);
 
-    pub const SCHED_ACTIVE: usize = offset_of!(ScheduleT, active_region);
-    pub const SCHED_REGIONS: usize = offset_of!(ScheduleT, regions);
-    pub const SCHED_FUTURE: usize = offset_of!(ScheduleT, future);
-    pub const SCHED_NEXT_TIME: usize = offset_of!(ScheduleT, next_time);
+    pub const SCHED_ACTIVE: usize = offset_of!(Schedule, active);
+    pub const SCHED_REGIONS: usize = offset_of!(Schedule, regions);
+    pub const SCHED_FUTURE: usize = offset_of!(Schedule, future);
+    pub const SCHED_NEXT_TIME: usize = offset_of!(Schedule, next_time);
 
     pub const CTX_FN_TABLE: usize = offset_of!(ColdContextT, fn_table);
     pub const CTX_FMT_STRS: usize = offset_of!(ColdContextT, fmt_strs);
@@ -112,7 +116,7 @@ impl ReturnValue {
 /// compiled code chains the rest itself via tail calls).
 pub type EmptyActiveEventQueueFn = extern "C" fn(
     HeapPtr,
-    NonNull<ScheduleT>,
+    NonNull<Schedule>,
     Time,
     Listening,
     LastActiveTime,
@@ -535,7 +539,7 @@ pub struct ColdContextT<'a> {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct EventT(*const c_void);
 
 unsafe impl Sync for EventT {}
@@ -545,69 +549,6 @@ impl EventT {
     /// Wrap a finalized JIT function pointer as a schedulable event.
     pub fn from_ptr(ptr: *const u8) -> Self {
         Self(ptr.cast())
-    }
-}
-
-#[repr(C)]
-#[derive(Debug, Clone)]
-pub struct TimedEventT {
-    event: EventT,
-    time: Time,
-}
-
-#[repr(C)]
-pub struct ScheduleT {
-    pub active_region: FfiVec<EventT>,
-    pub regions: *mut FfiVec<EventT>,
-    pub future: FfiVec<TimedEventT>,
-    pub next_time: Time,
-}
-
-pub struct Schedule {
-    active_region: Vec<EventT>,
-    regions: Box<[Vec<EventT>]>,
-    future: Vec<TimedEventT>,
-    next_time: Time,
-}
-
-impl Clone for Schedule {
-    fn clone(&self) -> Self {
-        // We need to keep the same capacity as rely on the invariant that `active_region.len() >=
-        // # Procs`.
-        let mut active_region = Vec::with_capacity(self.active_region.capacity());
-        active_region.extend_from_slice(&self.active_region);
-        Self {
-            active_region,
-            regions: self.regions.clone(),
-            future: self.future.clone(),
-            next_time: self.next_time,
-        }
-    }
-}
-
-impl Schedule {
-    fn with_t<T>(&mut self, mut f: impl FnMut(&mut ScheduleT) -> T) -> T {
-        let active_region = std::mem::take(&mut self.active_region);
-        let regions = std::mem::take(&mut self.regions);
-        let future = std::mem::take(&mut self.future);
-
-        let mut tregions = regions
-            .into_iter()
-            .map(|r| r.into())
-            .collect::<Vec<FfiVec<EventT>>>();
-
-        let mut t = ScheduleT {
-            active_region: active_region.into(),
-            regions: tregions.as_mut_ptr(),
-            future: future.into(),
-            next_time: self.next_time,
-        };
-        let result = f(&mut t);
-        self.active_region = t.active_region.into();
-        self.regions = tregions.into_iter().map(|r| r.into()).collect();
-        self.future = t.future.into();
-        self.next_time = t.next_time;
-        result
     }
 }
 
@@ -737,27 +678,16 @@ impl ClifDesign {
     pub fn new_state(
         &self,
         num_listening: usize,
-        num_regions: u8,
         runtime: RuntimeState,
         gl: &GlobalContext,
     ) -> ClifDesignState {
-        // Reserve one active slot per process up front: a process occupies the
-        // active region at most once at a time (its listener bit is cleared on
-        // wake before re-arming), so `num_processes` is a hard upper bound and
-        // the active region never needs to grow. The drain-based region advance
-        // in `run` preserves this reserved buffer.
-        let mut active_region = Vec::with_capacity(gl.processes.len() + 1);
-        active_region.extend(
+        let mut schedule = Schedule::new(gl.processes.len(), self.num_regions as usize);
+        schedule.extend_active(
             (0..gl.processes.len())
                 .filter(|i| !self.standing_procs.contains(i))
-                .map(|i| self.procs[i].clone()),
+                .map(|i| self.procs[i]),
         );
-        let schedule = Schedule {
-            active_region,
-            regions: std::iter::repeat_n(Vec::new(), num_regions.into()).collect(),
-            future: Vec::new(),
-            next_time: u64::MAX,
-        };
+
         // Standing processes are not seeded above; instead pre-arm their
         // listeners so their body runs only when a watched signal is poked.
         let mut listening = vec![0u64; num_listening.div_ceil(64)];
@@ -782,9 +712,9 @@ impl ClifDesign {
     ) -> Result<(), RuntimeError> {
         // The active regions is assumed to be preallocated. This leads to UB if violated.
         assert!(
-            state.schedule.active_region.capacity() > self.procs.len(),
+            state.schedule.active.capacity() > self.procs.len(),
             "active region must be pre-sized to the process count: capacity {} < {} processes",
-            state.schedule.active_region.capacity(),
+            state.schedule.active.capacity(),
             self.procs.len(),
         );
 
@@ -819,97 +749,61 @@ impl ClifDesign {
             world: Box::new(world),
             error: None,
         };
-        let return_value = state.schedule.with_t(|schedule| {
-            'main_loop: loop {
-                let return_value = empty_active_event_queue_fn(
-                    NonNull::new(state.runtime.heap.0.as_mut_ptr()),
-                    NonNull::new(schedule as *mut ScheduleT).unwrap(),
-                    state.runtime.time,
-                    NonNull::new(state.listening.as_mut_ptr()),
-                    NonNull::new(state.runtime.last_active_time.as_mut_ptr()),
-                    NonNull::new(&mut cldctx as *mut ColdContextT).unwrap(),
-                );
+        let return_value = loop {
+            let return_value = empty_active_event_queue_fn(
+                NonNull::new(state.runtime.heap.0.as_mut_ptr()),
+                NonNull::from(&mut state.schedule),
+                state.runtime.time,
+                NonNull::new(state.listening.as_mut_ptr()),
+                NonNull::new(state.runtime.last_active_time.as_mut_ptr()),
+                NonNull::from(&mut cldctx),
+            );
 
-                if return_value.should_exit() {
-                    return return_value;
+            if return_value.should_exit() {
+                break return_value;
+            }
+            if cldctx.error.is_some() {
+                break ReturnValue::ERROR;
+            }
+
+            let plugins = &mut state.plugins;
+            let runtime = &mut state.runtime;
+            let txs = &mut cldctx.txs;
+            let txs_checkpoint = &mut cldctx.txs_checkpoint;
+            let advance = state.schedule.advance(runtime.time, max_time, || {
+                if !plugins.is_empty() {
+                    let mut txs_vec =
+                        Transactions::from_inner(std::mem::take(txs).into(), *txs_checkpoint);
+                    let txs_slice = txs_vec.flush_as_slice();
+                    for plugin in plugins.iter_mut() {
+                        plugin.timestep(runtime, txs_slice);
+                    }
+                    txs_vec.clear();
+                    let (txs_inner, checkpoint) = txs_vec.into_inner();
+                    *txs = txs_inner.into();
+                    *txs_checkpoint = checkpoint;
                 }
-                if cldctx.error.is_some() {
-                    return ReturnValue::ERROR;
-                }
+            });
 
-                for i in 0..self.num_regions as usize {
-                    let region = unsafe { schedule.regions.add(i).as_mut() }.unwrap();
-                    if !region.is_empty() {
-                        let active = &mut schedule.active_region;
-                        debug_assert!(active.capacity() >= region.len());
-
-                        // SAFETY: It is an invariant that each region contains at most #Procs
-                        // events, and active preallocates that much capacity. Therefore, this is
-                        // safe.
-                        unsafe { active.extend_from_slice_unchecked(region.as_ref()) };
-                        region.clear();
-                        continue 'main_loop;
+            match advance {
+                Advance::Region => {}
+                Advance::Timestep(time) => {
+                    state.runtime.time = time;
+                    if state.schedule.active.is_empty() {
+                        break ReturnValue::CONTINUE;
                     }
                 }
-
-                if !state.plugins.is_empty() {
-                    let mut txs = Transactions::from_inner(
-                        std::mem::take(&mut cldctx.txs).into(),
-                        cldctx.txs_checkpoint,
-                    );
-                    let txss = txs.flush_as_slice();
-                    for plugin in state.plugins.iter_mut() {
-                        plugin.timestep(&mut state.runtime, txss);
-                    }
-                    txs.clear();
-                    let (txs, txs_checkpoint) = txs.into_inner();
-                    cldctx.txs = txs.into();
-                    cldctx.txs_checkpoint = txs_checkpoint;
-                }
-
-                if schedule.future.is_empty() {
-                    return ReturnValue::CONTINUE;
-                }
-
-                // Future events are scheduled at `time + delay` with a wrapping add, so an
-                // overflowing delay shows up as an event before the current time. An event at
-                // exactly `u64::MAX` is valid.
-                if schedule.next_time < state.runtime.time {
-                    cldctx.error = Some(RuntimeError::TimeOverflow);
-                    return ReturnValue::ERROR;
-                }
-
-                if schedule.next_time > max_time {
+                Advance::Done => break ReturnValue::CONTINUE,
+                Advance::MaxTime => {
                     state.runtime.time = max_time;
                     break ReturnValue::CONTINUE;
                 }
-
-                let mut active: Vec<_> = std::mem::take(&mut schedule.active_region).into();
-                let mut future: Vec<_> = std::mem::take(&mut schedule.future).into();
-
-                state.runtime.time = schedule.next_time;
-                let mut next_time = Time::MAX;
-                active.extend(
-                    future
-                        .extract_if(.., |te| {
-                            let is_next_timestep = te.time == schedule.next_time;
-                            if !is_next_timestep {
-                                next_time = te.time.min(next_time);
-                            }
-                            is_next_timestep
-                        })
-                        .map(|te| te.event),
-                );
-
-                schedule.active_region = active.into();
-                schedule.future = future.into();
-                schedule.next_time = next_time;
-
-                if schedule.active_region.is_empty() {
-                    break ReturnValue::CONTINUE;
+                Advance::TimeOverflow => {
+                    cldctx.error = Some(RuntimeError::TimeOverflow);
+                    break ReturnValue::ERROR;
                 }
             }
-        });
+        };
 
         state.runtime.time_format = cldctx.time_format;
         state.runtime.stats = cldctx.stats;
@@ -938,7 +832,7 @@ impl ClifDesign {
             let bit = 1u64 << (offset % 64);
             if state.listening[word] & bit != 0 {
                 state.listening[word] ^= bit;
-                state.schedule.active_region.push(target.clone());
+                state.schedule.push_active(*target);
             }
         }
         state.txs.push(signal);
