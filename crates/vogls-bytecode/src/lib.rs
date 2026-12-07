@@ -780,9 +780,9 @@ pub struct IntrinsicOpEqWrap(pub IntrinsicOp);
 
 impl std::hash::Hash for IntrinsicOpEqWrap {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(&self.0);
+        std::mem::discriminant(&self.0).hash(state);
         match &self.0 {
-            IntrinsicOp::Time | IntrinsicOp::Finish => {}
+            IntrinsicOp::Time | IntrinsicOp::Finish | IntrinsicOp::TestPlusargs => {}
             IntrinsicOp::Random(r) => r.hash(state),
             IntrinsicOp::Display(f) | IntrinsicOp::Assert(f) => f.hash(state),
             IntrinsicOp::VcdOpenFile(_) | IntrinsicOp::VcdAppendModule(_) => {}
@@ -797,7 +797,7 @@ impl PartialEq for IntrinsicOpEqWrap {
             return false;
         }
         match (&self.0, &other.0) {
-            (IntrinsicOp::Time | IntrinsicOp::Finish, _) => true,
+            (IntrinsicOp::Time | IntrinsicOp::Finish | IntrinsicOp::TestPlusargs, _) => true,
             (IntrinsicOp::Random(l), IntrinsicOp::Random(r)) => l == r,
             (IntrinsicOp::SetTimeFormat(l), IntrinsicOp::SetTimeFormat(r)) => l == r,
             (

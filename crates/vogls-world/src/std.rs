@@ -30,13 +30,18 @@ impl WorldFile for File {
 /// Representation of the [`World`] that dispatches to standard operating system primitives.
 #[derive(Default, Clone)]
 pub struct StdWorld {
+    pub plusargs: Vec<String>,
+
     /// Directory relative paths are resolved against, or the process's own when `None`.
     cwd: Option<PathBuf>,
 }
 
 impl StdWorld {
     pub const fn new() -> Self {
-        Self { cwd: None }
+        Self {
+            plusargs: Vec::new(),
+            cwd: None,
+        }
     }
 
     pub fn set_current_dir(&mut self, path: impl Into<PathBuf>) {
@@ -87,6 +92,10 @@ impl World for StdWorld {
 
     fn read(&mut self, path: &'_ Path) -> WorldResult<Vec<u8>> {
         Ok(std::fs::read(self.resolve(path))?)
+    }
+
+    fn plusargs(&self) -> &[String] {
+        self.plusargs.as_slice()
     }
 }
 
@@ -158,6 +167,11 @@ impl StdWorldCaptured {
     pub fn set_current_dir(&mut self, path: impl Into<PathBuf>) {
         self.inner.set_current_dir(path)
     }
+
+    /// Sets the plusargs, given without their leading `+`.
+    pub fn set_plusargs(&mut self, plusargs: Vec<String>) {
+        self.inner.plusargs = plusargs;
+    }
 }
 
 impl World for StdWorldCaptured {
@@ -187,5 +201,9 @@ impl World for StdWorldCaptured {
 
     fn read(&mut self, path: &'_ Path) -> WorldResult<Vec<u8>> {
         self.inner.read(path)
+    }
+
+    fn plusargs(&self) -> &[String] {
+        self.inner.plusargs()
     }
 }

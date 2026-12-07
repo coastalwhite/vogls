@@ -553,6 +553,7 @@ fn run_test(
     let mut world = StdWorldCaptured::default();
     // Files that the design opens are relative to the test.
     world.set_current_dir(path.parent().unwrap());
+    world.set_plusargs(test_information.plusargs.clone());
     let result: Result<Result<(), FailureInfo>, Box<dyn std::any::Any + Send + 'static>> =
         std::panic::catch_unwind(AssertUnwindSafe(|| {
             let arena = Arena::new();
@@ -805,6 +806,7 @@ fn run_test(
         });
         let mut world = StdWorldCaptured::default();
         world.set_current_dir(path.parent().unwrap());
+        world.set_plusargs(test_information.plusargs.clone());
         design
             .run(&mut state, &mut world, timeout)
             .expect("failed to execute");

@@ -381,6 +381,7 @@ impl<'a> DriverResolution<'a> {
                         | IntrinsicOp::VcdPause
                         | IntrinsicOp::BlackBox
                         | IntrinsicOp::VcdResume
+                        | IntrinsicOp::TestPlusargs
                         | IntrinsicOp::SetTimeFormat(_) => {}
 
                         IntrinsicOp::ReadMem(read_mem) => {

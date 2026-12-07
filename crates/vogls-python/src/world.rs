@@ -299,6 +299,10 @@ impl vogls_world::World for PythonWorld {
     fn read(&mut self, path: &'_ Path) -> WorldResult<Vec<u8>> {
         self.std.read(path)
     }
+
+    fn plusargs(&self) -> &[String] {
+        self.std.plusargs()
+    }
 }
 
 enum PyWriter {

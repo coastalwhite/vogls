@@ -1,8 +1,9 @@
 use std::fmt;
 use std::io::Write as _;
 
+use vogls_bits::BitsRef;
 use vogls_bits::arithmetic::FvLogicValue;
-use vogls_codegen::HeapOffset;
+use vogls_codegen::{Heap, HeapOffset};
 use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::TimeFormat;
 use vogls_ir::vcd::VcdVariableKey;
@@ -57,6 +58,7 @@ pub enum IntrinsicOp {
     ),
     VcdPause,
     VcdResume,
+    TestPlusargs,
     ReadMem(Box<ReadMem>),
     SetTimeFormat(TimeFormat),
 }
@@ -186,6 +188,36 @@ impl BytecodeInstruction for Intrinsic {
 
     fn source_operands(&self, _code: &[Bytecode], _pc: u64, _operands: &mut Vec<RegInfo>) {}
     fn dest_operands(&self, _code: &[Bytecode], _pc: u64, _operands: &mut Vec<RegInfo>) {}
+}
+
+/// Views the intrinsic argument of `size` and `mode` at `stack[*stack_offset..]` without copying
+/// it, and advances `stack_offset` past it.
+///
+/// An argument of at most 64 bits is on the stack: `[val]`, or `[spc, val]` for four-value. A
+/// wider one is a heap reference, which is word aligned (see [`value_to_heap_ref`]).
+fn load_stack_arg<'a>(
+    heap: &'a Heap,
+    stack: &'a [u64],
+    stack_offset: &mut usize,
+    size: VectorSize,
+    mode: LogicMode,
+) -> BitsRef<'a> {
+    let offset = *stack_offset;
+    let bits_mode = match mode {
+        LogicMode::TwoValue => Mode::TwoValue,
+        LogicMode::FourValue => Mode::FourValue,
+    };
+    let data = if size <= VSIZE_64 {
+        let nwords = bits_mode.mul_nwords(1);
+        *stack_offset += nwords;
+        &stack[offset..offset + nwords]
+    } else {
+        *stack_offset += 1;
+        let at = value_to_heap_ref(stack[offset], size, mode);
+        let nwords = bits_mode.mul_nwords(size.get().div_ceil(64) as usize);
+        heap.get_u64_slice(at.offset, nwords)
+    };
+    BitsRef::from_borrowed_slice(bits_mode, size, data)
 }
 
 #[inline(always)]
@@ -431,6 +463,12 @@ fn execute_intrinsic(
         O::VcdResume => {
             let vcd = vcd_output(cldctx.plugins);
             vcd.paused = false;
+        }
+        O::TestPlusargs => {
+            let (size, mode) = cldctx.stack_args[0];
+            let name = load_stack_arg(&state.heap, &cldctx.stack, &mut 0, size, mode);
+            let found = vogls_runtime::plusargs::test_plusargs(cldctx.world.plusargs(), name);
+            regs[rd] = u64::from(found);
         }
         O::ReadMem(readmem) => {
             let ReadMem {

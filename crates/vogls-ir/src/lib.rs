@@ -477,6 +477,8 @@ pub enum IntrinsicOp {
 
     SetTimeFormat(TimeFormat),
 
+    TestPlusargs,
+
     /// This is a no-op instruction that prevents optimization through it.
     BlackBox,
 
@@ -498,6 +500,7 @@ impl IntrinsicOp {
             | Self::VcdPause
             | Self::VcdResume
             | Self::SetTimeFormat(_)
+            | Self::TestPlusargs
             | Self::BlackBox => {}
             Self::ReadMem(read_mem) => f(read_mem.signal),
         }
@@ -517,6 +520,7 @@ impl IntrinsicOp {
             | Self::VcdResume
             | Self::SetTimeFormat(_)
             | Self::BlackBox
+            | Self::TestPlusargs
             | Self::ReadMem(_) => {}
             Self::VcdAppendModule(module) => {
                 for variable in module.table.values() {
