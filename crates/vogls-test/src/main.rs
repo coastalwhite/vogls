@@ -1,5 +1,6 @@
 use clap::Parser;
 
+use self::bench::BenchArgs;
 use self::integration::IntegrationArgs;
 use self::unit::UnitArgs;
 
@@ -7,6 +8,7 @@ static ANSI_RED: &str = "\x1b[31m";
 static ANSI_GREEN: &str = "\x1b[32m";
 static ANSI_END: &str = "\x1b[0m";
 
+mod bench;
 mod integration;
 mod unit;
 
@@ -20,11 +22,14 @@ pub enum Backend {
 enum Command {
     Unit(UnitArgs),
     Integration(IntegrationArgs),
+    /// Measure the integration tests and write one NDJSON line per test.
+    Bench(BenchArgs),
 }
 
 fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Send + Sync>> {
     match Command::parse() {
         Command::Unit(args) => args.run(),
         Command::Integration(args) => args.run(),
+        Command::Bench(args) => args.run(),
     }
 }

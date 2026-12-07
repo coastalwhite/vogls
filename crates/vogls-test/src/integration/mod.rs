@@ -4,20 +4,31 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use vogls::design::{Arena, Macro};
-use vogls::{DesignBuilder, LogicMode, OptFlags, Optimizations, StdWorldCaptured};
+use vogls::{Design, DesignBuilder, DesignState, LogicMode, OptFlags, Optimizations, StdWorldCaptured};
 
 use crate::{ANSI_END, ANSI_GREEN, ANSI_RED, Backend};
 
 #[derive(clap::Parser, Debug)]
 #[command(version, about, long_about = None)]
 pub struct IntegrationArgs {
+    #[command(flatten)]
+    selection: Selection,
+
+    #[arg(short = 'n', long, default_value_t = 0)]
+    num_threads: usize,
+
+    /// Dump a VCD trace of each run to this path.
+    #[arg(long)]
+    vcd: Option<String>,
+}
+
+/// Which integration tests and configurations to run.
+#[derive(clap::Args, Debug)]
+pub struct Selection {
     name: Option<String>,
 
     #[arg(short, long)]
     filter: Option<String>,
-
-    #[arg(short = 'n', long, default_value_t = 0)]
-    num_threads: usize,
 
     #[arg(short = 'B', long)]
     bytecode: bool,
@@ -31,10 +42,15 @@ pub struct IntegrationArgs {
 
     #[arg(short = 'O', long)]
     optimized: bool,
+}
 
-    /// Dump a VCD trace of each run to this path.
-    #[arg(long)]
-    vcd: Option<String>,
+/// One integration test (one `test.toml`) with its selected configurations.
+pub struct CollectedTest {
+    pub name: String,
+    pub test_toml: PathBuf,
+    /// The reason the test is skipped. A skipped test has no configurations.
+    pub skip: Option<String>,
+    pub configs: Vec<Test>,
 }
 
 #[derive(Deserialize)]
@@ -70,7 +86,7 @@ pub struct TestConfig {
     skip: Option<String>,
 }
 
-struct Test {
+pub struct Test {
     name: String,
     test_toml: PathBuf,
     top_module: String,
@@ -78,9 +94,9 @@ struct Test {
     defines: Vec<String>,
     include_dirs: Vec<String>,
     output: Option<String>,
-    optimizations: Optimizations,
-    mode: LogicMode,
-    backend: Backend,
+    pub optimizations: Optimizations,
+    pub mode: LogicMode,
+    pub backend: Backend,
 }
 
 impl Test {
@@ -127,11 +143,13 @@ fn collect_tests() -> Result<Vec<PathBuf>, Box<dyn Error + Send + Sync>> {
     Ok(tests)
 }
 
-impl IntegrationArgs {
-    pub fn run(&self) -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
-        let tests = collect_tests()?;
+impl Selection {
+    /// Collect every integration test that matches the selection, with its configurations, in
+    /// a stable order.
+    pub fn collect(&self) -> Result<Vec<CollectedTest>, Box<dyn Error + Send + Sync>> {
+        let mut tests = collect_tests()?;
+        tests.sort();
         let mut collected = Vec::new();
-        let mut skipped = Vec::new();
 
         for test in tests.iter() {
             let config = std::fs::read_to_string(test)?;
@@ -148,7 +166,12 @@ impl IntegrationArgs {
             }
 
             if let Some(reason) = config.skip {
-                skipped.push((config.name, reason));
+                collected.push(CollectedTest {
+                    name: config.name,
+                    test_toml: test.clone(),
+                    skip: Some(reason),
+                    configs: Vec::new(),
+                });
                 continue;
             }
 
@@ -181,10 +204,11 @@ impl IntegrationArgs {
                 });
             }
 
+            let mut configs = Vec::new();
             for &rounds in &opt_rounds {
                 for &mode in &modes {
                     for &backend in &backends {
-                        collected.push(Test {
+                        configs.push(Test {
                             name: config.name.clone(),
                             test_toml: test.clone(),
                             sources: config.sources.clone(),
@@ -202,6 +226,29 @@ impl IntegrationArgs {
                     }
                 }
             }
+            collected.push(CollectedTest {
+                name: config.name,
+                test_toml: test.clone(),
+                skip: None,
+                configs,
+            });
+        }
+
+        Ok(collected)
+    }
+}
+
+impl IntegrationArgs {
+    pub fn run(&self) -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
+        let tests = self.selection.collect()?;
+        let num_tests = tests.len();
+        let mut collected = Vec::new();
+        let mut skipped = Vec::new();
+        for test in tests {
+            match test.skip {
+                Some(reason) => skipped.push((test.name, reason)),
+                None => collected.extend(test.configs),
+            }
         }
 
         let max_name_length = collected
@@ -211,7 +258,6 @@ impl IntegrationArgs {
             .unwrap_or_default();
 
         let num_configurations = collected.len();
-        let num_tests = tests.len();
         println!(
             "Running {num_configurations} configurations across {num_tests} integration tests..."
         );
@@ -219,7 +265,7 @@ impl IntegrationArgs {
             println!("  skipping {name}: {reason}");
         }
 
-        let fails = if self.num_threads == 1 || self.name.is_some() {
+        let fails = if self.num_threads == 1 || self.selection.name.is_some() {
             let mut fails = Vec::new();
             for test in &collected {
                 let display_name = test.display_name();
@@ -285,6 +331,24 @@ impl IntegrationArgs {
 }
 
 fn run_test_direct(test: &Test, vcd: Option<&str>) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let mut compiled = compile_test(test, vcd, false)?;
+    run_compiled(test, &mut compiled)
+}
+
+/// A test compiled for one configuration, ready to run once.
+pub struct CompiledTest {
+    pub design: Design,
+    pub state: DesignState,
+    world: StdWorldCaptured,
+}
+
+/// Compile `test` from its sources down to its backend. With `stats`, the code is instrumented
+/// to collect [`vogls::runtime::RuntimeStatistics`].
+pub fn compile_test(
+    test: &Test,
+    vcd: Option<&str>,
+    stats: bool,
+) -> Result<CompiledTest, Box<dyn Error + Send + Sync>> {
     let root = test.test_toml.parent().unwrap();
 
     let mut builder = DesignBuilder::new();
@@ -321,14 +385,32 @@ fn run_test_direct(test: &Test, vcd: Option<&str>) -> Result<(), Box<dyn Error +
         Err(_) => return Err("lower failure".into()),
     };
     design.optimize(test.optimizations);
-    let (design, mut state) = match test.backend {
+    design.stats = stats;
+    let (design, state) = match test.backend {
         Backend::Bytecode => design.to_bytecode(),
         Backend::Cranelift => design.to_cranelift(),
     }
     .map_err(|_| <Box<dyn Error + Send + Sync>>::from("backend failure"))?;
 
+    Ok(CompiledTest {
+        design,
+        state,
+        world,
+    })
+}
+
+/// Run a compiled test to completion and check its output.
+pub fn run_compiled(
+    test: &Test,
+    compiled: &mut CompiledTest,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let CompiledTest {
+        design,
+        state,
+        world,
+    } = compiled;
     design
-        .run(&mut state, &mut world, u64::MAX)
+        .run(state, world, u64::MAX)
         .map_err(|_| <Box<dyn Error + Send + Sync>>::from("execution failure"))?;
 
     if let Some(output) = test.output.as_ref() {
