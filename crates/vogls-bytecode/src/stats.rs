@@ -20,7 +20,7 @@ pub enum StatsKind {
 
 impl StatsKind {
     fn from_bits(v: u32) -> Self {
-        match v & 0xFF {
+        match v & 0xF {
             0 => Self::VirInstructions,
             _ => unreachable!("invalid stats kind"),
         }
@@ -55,7 +55,7 @@ impl BytecodeInstruction for Stats {
     }
 
     fn num_additional_slots(&self) -> u8 {
-        if self.data.is_inline() { 0 } else { 1 }
+        if self.data.is_inline() { 0 } else { 2 }
     }
 
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -83,7 +83,7 @@ impl BytecodeInstruction for Stats {
         let data = self.data.get(&mut 0, &additional_slots[..]);
 
         match self.kind {
-            StatsKind::VirInstructions => cldctx.stats.vir_instructions += u64::from(data),
+            StatsKind::VirInstructions => cldctx.stats.vir_instructions += data,
         }
     }
 
@@ -92,16 +92,17 @@ impl BytecodeInstruction for Stats {
 }
 
 impl BytecodeEncoder {
-    fn stats(&mut self, kind: StatsKind, count: u32) {
-        let data = InlineIndex::new(count.into());
+    fn stats(&mut self, kind: StatsKind, count: u64) {
+        let data = InlineIndex::new(count);
         self.data.push(Stats { kind, data }.encode());
         if !data.is_inline() {
-            self.data.push(Bytecode(count));
+            // Same layout as `InlineIndex::get` reads: high word, then low word.
+            self.data.push(Bytecode((count >> 32) as u32));
+            self.data.push(Bytecode((count & 0xFFFF_FFFF) as u32));
         }
     }
 
     pub fn stats_vir_instructions(&mut self, count: u64) {
-        let count = u32::try_from(count).expect("basic block exceeds u32::MAX VIR instructions");
         if count > 0 {
             self.stats(StatsKind::VirInstructions, count);
         }
