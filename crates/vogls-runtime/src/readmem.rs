@@ -420,6 +420,9 @@ mod tests {
                 .clone()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into())
         }
+        fn plusargs(&self) -> &[String] {
+            &[]
+        }
     }
 
     #[derive(Debug, Clone)]

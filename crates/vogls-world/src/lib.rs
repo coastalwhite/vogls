@@ -84,6 +84,8 @@ pub trait World {
         stderr.write_all(b"WARNING: ")?;
         Ok(stderr)
     }
+
+    fn plusargs(&self) -> &[String];
 }
 
 /// An open file, handed out by [`World::file_open`].
@@ -121,6 +123,10 @@ impl World for NeverWorld {
         _options: FileOpenOptions,
     ) -> WorldResult<Box<dyn WorldFile>> {
         Err(WorldError::Io(io::Error::from(io::ErrorKind::NotFound)))
+    }
+
+    fn plusargs(&self) -> &[String] {
+        &[]
     }
 }
 

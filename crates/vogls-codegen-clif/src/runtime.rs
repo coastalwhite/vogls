@@ -4,6 +4,7 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
 use cranelift_jit::JITModule;
+use vogls_bits::BitsRef;
 use vogls_codegen::HeapRef;
 use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
@@ -164,6 +165,13 @@ pub struct FnTable {
     wide_drive: extern "C" fn(*mut u64, u32, *const u64, u32, u32, u32, u32) -> u64,
 
     pub set_time_format: extern "C" fn(cldctx: NonNull<ColdContextT>, idx: i64),
+
+    pub test_plusargs: extern "C" fn(
+        cldctx: NonNull<ColdContextT>,
+        name: NonNull<u64>,
+        size: i64,
+        four_value: i64,
+    ) -> i64,
 
     /// Deduplicate the transactions vector and make room for at least `additional` more pushes.
     txs_reserve: extern "C" fn(cldctx: NonNull<ColdContextT>, additional: u64),
@@ -460,6 +468,30 @@ extern "C" fn set_time_format(mut cldctx: NonNull<ColdContextT>, idx: i64) {
     cldctx.time_format = fmt;
 }
 
+/// `$test$plusargs`: `name` points to the name's words in heap layout (`[spc.., val..]` for a
+/// four-value name), as spilled by `value_words_ptr`.
+extern "C" fn test_plusargs(
+    cldctx: NonNull<ColdContextT>,
+    name: NonNull<u64>,
+    size: i64,
+    four_value: i64,
+) -> i64 {
+    let cldctx = unsafe { cldctx.as_ref() };
+    let size = VectorSize::new(size as u32).unwrap();
+    let mode = if four_value != 0 {
+        Mode::FourValue
+    } else {
+        Mode::TwoValue
+    };
+    let nwords = mode.mul_nwords(size.get().div_ceil(64) as usize);
+    let words = unsafe { std::slice::from_raw_parts(name.as_ptr(), nwords) };
+    let name = BitsRef::from_borrowed_slice(mode, size, words);
+    i64::from(vogls_runtime::plusargs::test_plusargs(
+        cldctx.world.plusargs(),
+        name,
+    ))
+}
+
 /// Cold path of the transaction pushes: called when the JIT-ed code cannot prove that `txs` has
 /// room for the pushes it is about to do unchecked.
 extern "C" fn txs_reserve(mut cldctx: NonNull<ColdContextT>, additional: u64) {
@@ -491,6 +523,7 @@ impl FnTable {
             wide_binop,
             wide_drive,
             set_time_format,
+            test_plusargs,
             txs_reserve,
         }
     }

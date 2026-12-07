@@ -3634,6 +3634,34 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 let z = b.ins().iconst(I64, 0);
                                 b.def_var(vmap[dst], z);
                             }
+
+                            IntrinsicOp::TestPlusargs => {
+                                let cldctx = params.cldctx;
+                                let name = items[0];
+                                let name_ptr = self
+                                    .compiler
+                                    .value_words_ptr(b, name, vmap, spc_map, wide_map, cldctx);
+                                let size = gl.vars.size(name).get();
+                                let size = b.ins().iconst(I64, i64::from(size));
+                                let four_value = b
+                                    .ins()
+                                    .iconst(I64, i64::from(name.mode() == LogicMode::FourValue));
+                                let off = offset_of!(ColdContextT, fn_table)
+                                    + offset_of!(FnTable, test_plusargs);
+                                let fn_ptr = b.ins().load(ptr, mem(), cldctx, off as i32);
+                                let mut sig = Signature::new(CallConv::SystemV);
+                                sig.params.extend([ptr, ptr, I64, I64].map(AbiParam::new));
+                                sig.returns.push(AbiParam::new(I64));
+                                let sr = b.import_signature(sig);
+                                let call = b.ins().call_indirect(
+                                    sr,
+                                    fn_ptr,
+                                    &[cldctx, name_ptr, size, four_value],
+                                );
+                                let found = b.inst_results(call)[0];
+                                b.def_var(vmap[dst], found);
+                            }
+
                             // VCD dump intrinsics ($dumpfile/$dumpvars/$dumpoff/$dumpon) are
                             // a bytecode-only feature; the compiled backends (this one and
                             // the C transpiler) do not emit VCD. Fail cleanly at compile

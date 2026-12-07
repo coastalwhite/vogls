@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::read_to_string;
 use std::io::{BufWriter, stdout};
 use std::path::PathBuf;
@@ -16,7 +17,8 @@ use vogls::{
 #[derive(clap::Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    path: Vec<PathBuf>,
+    #[arg(value_name = "FILE|+PLUSARG")]
+    inputs: Vec<OsString>,
 
     #[arg(long)]
     vir: bool,
@@ -150,7 +152,7 @@ fn parse_error_flag(reason: &ParseErrorReason) -> Option<&'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Args {
-        path,
+        inputs,
         vir,
         top_level_module,
         itrace,
@@ -196,8 +198,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         LogicMode::TwoValue
     };
 
+    let mut plusargs = Vec::new();
+    let mut path = Vec::new();
+    for input in inputs {
+        if input.as_encoded_bytes().first() == Some(&b'+') {
+            let mut s = input
+                .into_string()
+                .map_err(|s| format!("plusarg `{}` is not valid UTF-8", s.to_string_lossy()))?;
+            s.remove(0);
+            plusargs.push(s);
+        } else {
+            path.push(PathBuf::from(input));
+        }
+    }
+
     let mut timers = TimerStack::new(timings);
     let mut world = StdWorld::new();
+    world.plusargs = plusargs;
 
     let mut lowered = if vir {
         let content = read_to_string(&path[0])?;

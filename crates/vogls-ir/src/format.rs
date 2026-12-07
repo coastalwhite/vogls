@@ -369,6 +369,7 @@ impl IntrinsicOp {
             Self::VcdResume => "vcd.resume",
             Self::BlackBox => "vogls.black_box",
             Self::ReadMem(_) => "readmem",
+            Self::TestPlusargs => "test.plusargs",
             Self::SetTimeFormat(_) => "settimeformat",
         }
     }
@@ -562,6 +563,7 @@ impl ContextFormat for Instruction {
                     IntrinsicOp::VcdPause => {}
                     IntrinsicOp::VcdResume => {}
                     IntrinsicOp::BlackBox => {}
+                    IntrinsicOp::TestPlusargs => {}
                     IntrinsicOp::SetTimeFormat(fmt) => {
                         let TimeFormat {
                             time_unit,

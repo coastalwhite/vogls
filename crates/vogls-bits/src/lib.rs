@@ -1986,6 +1986,25 @@ impl<'a> BitsRef<'a> {
         }
     }
 
+    pub fn as_special_to_zero<'b>(&'b self) -> BitsRef<'b> {
+        match self.as_data_ref() {
+            BitsDataRef::InlineTv(_) | BitsDataRef::SeparateTv(_) => self.borrow(),
+            BitsDataRef::InlineFv(spc, val) => BitsRef::from_u64(self.size(), spc & val),
+            BitsDataRef::SeparateFv(v) if self.size() <= Mode::TwoValue.max_inline_size() => {
+                BitsRef::from_u64(self.size(), v[0] & v[1])
+            }
+            BitsDataRef::SeparateFv(v) => BitsRef::from_boxed_slice(
+                Mode::TwoValue,
+                self.size(),
+                v[..v.len() / 2]
+                    .iter()
+                    .zip(&v[v.len() / 2..])
+                    .map(|(spc, val)| spc & val)
+                    .collect(),
+            ),
+        }
+    }
+
     pub fn try_lower_mode(mut self) -> Bits {
         if matches!(self.mode, Mode::FourValue) && !self.contains_special() {
             self = self.clone_lowering_mode();

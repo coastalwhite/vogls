@@ -142,6 +142,8 @@ pub struct TestInfo {
     pub opt_flags: OptFlags,
     pub include_dirs: Vec<PathBuf>,
     pub parser_options: ParserOptions,
+    /// Plusargs passed to the simulation, without their leading `+`.
+    pub plusargs: Vec<String>,
 }
 
 fn parse_opts(s: &str) -> Option<OptFlags> {
@@ -176,6 +178,7 @@ impl TestInfo {
             opt_flags: OptFlags::ALL,
             include_dirs: Vec::new(),
             parser_options: ParserOptions::default(),
+            plusargs: Vec::new(),
         };
 
         for line in content.lines() {
@@ -263,6 +266,10 @@ impl TestInfo {
                             .unwrap()
                             .join(line["include-dir=".len()..].trim()),
                     );
+                }
+                _ if line.starts_with("plusarg=") => {
+                    info.plusargs
+                        .push(line["plusarg=".len()..].trim().to_string());
                 }
                 _ => return Err(format!("Invalid vogls test command '{line}'")),
             }

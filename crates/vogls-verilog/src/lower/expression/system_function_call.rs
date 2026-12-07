@@ -196,6 +196,23 @@ pub fn lower_system_function_call<'a, 'b>(
             Ok((e, VType::SignedNet(INTEGER_VSIZE)))
         }
 
+        "test$plusargs" => {
+            let (e, e_ty) = arguments[0].ok_or(())?;
+            let e = super::coerce_to(
+                mctx.gl(),
+                builder,
+                e,
+                e_ty,
+                VType::UnsignedNet(
+                    VectorSize::new(e_ty.bit_length().get().next_multiple_of(8)).unwrap(),
+                ),
+            );
+            Ok((
+                builder.intrinsic(mctx.gl(), IntrinsicOp::TestPlusargs, [e].into()),
+                VType::UnsignedNet(SCALAR_VSIZE),
+            ))
+        }
+
         // VoGLS specific system function calls
         "vogls_rawticks" => {
             ensure_num_args_equal!(0);
@@ -448,6 +465,11 @@ pub fn get_system_function_call_output_ty(
         "rtoi" => {
             ensure_num_args_equal!(1);
             Ok(VType::SignedNet(INTEGER_VSIZE))
+        }
+
+        "test$plusargs" => {
+            ensure_num_args_equal!(1);
+            Ok(VType::UnsignedNet(SCALAR_VSIZE))
         }
 
         // VoGLS specific system function calls
