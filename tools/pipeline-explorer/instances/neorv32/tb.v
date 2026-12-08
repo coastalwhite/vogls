@@ -74,6 +74,9 @@ module tb();
 
     // Wishbone B4 classic: stb pulses one cycle, ack+rdata registered the next.
     // Both xbus_rdata and xbus_ack are driven together so data is valid on ack.
+    // The memory writes are blocking: the read of each comes first in this
+    // block, so it still sees the old word, and vogls commits a nonblocking
+    // write to an array by merging the whole array.
     always @(posedge clk) begin
         xbus_ack   <= 0;
         xbus_rdata <= 32'h0;
@@ -82,18 +85,18 @@ module tb();
             if (xbus_adr < 1024) begin
                 xbus_rdata <= memory[xbus_adr >> 2];
                 if (xbus_we) begin
-                    if (xbus_sel[0]) memory[xbus_adr >> 2][ 7: 0] <= xbus_wdata[ 7: 0];
-                    if (xbus_sel[1]) memory[xbus_adr >> 2][15: 8] <= xbus_wdata[15: 8];
-                    if (xbus_sel[2]) memory[xbus_adr >> 2][23:16] <= xbus_wdata[23:16];
-                    if (xbus_sel[3]) memory[xbus_adr >> 2][31:24] <= xbus_wdata[31:24];
+                    if (xbus_sel[0]) memory[xbus_adr >> 2][ 7: 0] = xbus_wdata[ 7: 0];
+                    if (xbus_sel[1]) memory[xbus_adr >> 2][15: 8] = xbus_wdata[15: 8];
+                    if (xbus_sel[2]) memory[xbus_adr >> 2][23:16] = xbus_wdata[23:16];
+                    if (xbus_sel[3]) memory[xbus_adr >> 2][31:24] = xbus_wdata[31:24];
                 end
             end else begin
                 xbus_rdata <= primes[(xbus_adr - 1024) >> 2];
                 if (xbus_we) begin
-                    if (xbus_sel[0]) primes[(xbus_adr - 1024) >> 2][ 7: 0] <= xbus_wdata[ 7: 0];
-                    if (xbus_sel[1]) primes[(xbus_adr - 1024) >> 2][15: 8] <= xbus_wdata[15: 8];
-                    if (xbus_sel[2]) primes[(xbus_adr - 1024) >> 2][23:16] <= xbus_wdata[23:16];
-                    if (xbus_sel[3]) primes[(xbus_adr - 1024) >> 2][31:24] <= xbus_wdata[31:24];
+                    if (xbus_sel[0]) primes[(xbus_adr - 1024) >> 2][ 7: 0] = xbus_wdata[ 7: 0];
+                    if (xbus_sel[1]) primes[(xbus_adr - 1024) >> 2][15: 8] = xbus_wdata[15: 8];
+                    if (xbus_sel[2]) primes[(xbus_adr - 1024) >> 2][23:16] = xbus_wdata[23:16];
+                    if (xbus_sel[3]) primes[(xbus_adr - 1024) >> 2][31:24] = xbus_wdata[31:24];
                 end
             end
         end
