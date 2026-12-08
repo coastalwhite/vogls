@@ -50,11 +50,22 @@ function formatBytes(bytes: number): string {
     return `${value.toFixed(value < 10 ? 1 : 0)} ${unit}`;
 }
 
-/** A row of the bytes table: what is counted, how much, and of what. */
-function bytesRow(name: string, bytes: number, note: string, title: string): HTMLElement[] {
-    const label = el("span", "pool-viz__name", name);
-    label.title = title;
-    return [label, el("span", "pool-viz__num", formatBytes(bytes)), el("span", "pool-viz__note", note)];
+/**
+ * Sets the text of a node made by `el`, changing its text node in place
+ * rather than replacing it, and only when it differs. A redraw that changes
+ * nothing then touches nothing.
+ */
+function setText(node: HTMLElement, text: string) {
+    const first = node.firstChild;
+    if (first instanceof Text && first === node.lastChild) {
+        if (first.data !== text) first.data = text;
+    } else if (node.textContent !== text) {
+        node.textContent = text;
+    }
+}
+
+function setTitle(node: HTMLElement, title: string) {
+    if (node.title !== title) node.title = title;
 }
 
 function cell(state: CellState | "missing", title?: string): HTMLElement {
@@ -64,27 +75,83 @@ function cell(state: CellState | "missing", title?: string): HTMLElement {
     return node;
 }
 
-/** A side of the pool: its name, how full it is, and what it has counted. */
-function cacheRows(name: string, used: number, capacity: number | null, counters: string): HTMLElement[] {
-    const meter = el("div", "pool-viz__meter");
-    const fill = el("span");
-    fill.style.width = capacity === null ? "0" : `${Math.min(100, (used / capacity) * 100)}%`;
-    meter.append(fill);
-    return [
-        el("span", "pool-viz__name", name),
-        meter,
-        el("span", "pool-viz__num", capacity === null ? "–" : `${used}/${capacity}`),
-        el("span", "pool-viz__counters", counters),
-    ];
+/** A row of the bytes table: what is counted, how much, and of what. */
+class BytesRow {
+    readonly nodes: HTMLElement[];
+    private readonly num = el("span", "pool-viz__num", "");
+    private readonly note = el("span", "pool-viz__note", "");
+
+    constructor(name: string, title: string) {
+        const label = el("span", "pool-viz__name", name);
+        label.title = title;
+        this.nodes = [label, this.num, this.note];
+    }
+
+    update(bytes: number, note: string) {
+        setText(this.num, formatBytes(bytes));
+        setText(this.note, note);
+    }
+}
+
+/** The grid of one trace and kind, whose cells are kept from draw to draw. */
+class GroupBlock {
+    readonly root = el("div", "pool-viz__group");
+    private readonly name = el("span", "pool-viz__group-name", "");
+    private readonly count = el("span", "pool-viz__group-count", "");
+    private readonly grid = el("div", "pool-viz__grid");
+    private readonly cells: HTMLElement[] = [];
+
+    constructor(trace: number, kind: string) {
+        setText(this.name, `Trace ${trace} \u00b7 ${kind}`);
+        const head = el("div", "pool-viz__group-head");
+        head.append(this.name, this.count);
+        this.grid.style.gridTemplateColumns = `repeat(${COLUMNS}, 6px)`;
+        this.root.append(head, this.grid);
+    }
+
+    /** Fits the grid to `count` cells, adding or removing only the difference. */
+    resize(count: number) {
+        setText(this.count, `${count} page${count === 1 ? "" : "s"}`);
+        if (count > this.cells.length) {
+            const added: HTMLElement[] = [];
+            while (this.cells.length + added.length < count) added.push(cell("missing"));
+            this.cells.push(...added);
+            this.grid.append(...added);
+        } else {
+            for (const node of this.cells.splice(count)) node.remove();
+        }
+    }
+
+    set(index: number, state: CellState | "missing", title: string) {
+        const node = this.cells[index];
+        if (node.dataset.state !== state) node.dataset.state = state;
+        setTitle(node, title);
+    }
 }
 
 class PoolVisualizer {
     private readonly pool: PagePool;
     private readonly root: HTMLElement;
-    private readonly body: HTMLElement;
     private unobserve: (() => void) | null = null;
     private frame: number | null = null;
     private lastDraw = 0;
+
+    // Built once; `draw` only changes what differs.
+    private readonly meterFill = el("span");
+    private readonly mainNum = el("span", "pool-viz__num", "");
+    private readonly mainCounters = el("span", "pool-viz__counters", "");
+    private readonly bytes = el("div", "pool-viz__bytes");
+    private readonly uncompressed = new BytesRow("Uncompressed", "Every page stored, as it would take up decoded");
+    private readonly compressed = new BytesRow("Compressed", "The compressed forms the pool holds");
+    private readonly active = new BytesRow(
+        "Active",
+        "Held now: the compressed forms, the main thread's decoded pages, and pages the worker has yet to compress",
+    );
+    private readonly empty = el("div", "pool-viz__empty", "No pages yet.");
+    private readonly groupList = el("div", "pool-viz__groups");
+    /** Group blocks by `trace/kind`, and the order they are in now. */
+    private readonly groups = new Map<string, GroupBlock>();
+    private order: string[] = [];
 
     constructor(pool: PagePool) {
         this.pool = pool;
@@ -100,8 +167,24 @@ class PoolVisualizer {
         close.addEventListener("click", () => this.hide());
         chrome.append(el("span", "pool-viz__title", "Buffer pool"), close);
 
-        this.body = el("div", "pool-viz__body");
-        this.root.append(chrome, this.body);
+        const caches = el("div", "pool-viz__caches");
+        const meter = el("div", "pool-viz__meter");
+        meter.append(this.meterFill);
+        caches.append(el("span", "pool-viz__name", "Main"), meter, this.mainNum, this.mainCounters);
+
+        this.bytes.append(...this.uncompressed.nodes, ...this.compressed.nodes, ...this.active.nodes);
+        this.bytes.hidden = true;
+
+        const legend = el("div", "pool-viz__legend");
+        for (const [state, label] of Object.entries(STATES) as [CellState, string][]) {
+            const item = el("span");
+            item.append(cell(state), document.createTextNode(label));
+            legend.append(item);
+        }
+
+        const body = el("div", "pool-viz__body");
+        body.append(caches, this.bytes, legend, this.empty, this.groupList);
+        this.root.append(chrome, body);
     }
 
     get shown(): boolean {
@@ -146,18 +229,17 @@ class PoolVisualizer {
         const decompressing = new Set(worker?.decompressing ?? []);
         const clientRank = ranks(state.client);
 
-        const caches = el("div", "pool-viz__caches");
-        caches.append(
-            ...cacheRows(
-                "Main",
-                state.client.length,
-                state.clientCapacity,
-                `${state.clientHits} hits \u00b7 ${state.clientMisses} misses \u00b7 ${state.inflight.length} in flight`
-                    + (worker === null ? "" : ` \u00b7 ${worker.decompressions} decompressions`),
-            ),
+        const capacity = state.clientCapacity;
+        const width = capacity === null ? "0" : `${Math.min(100, (state.client.length / capacity) * 100)}%`;
+        if (this.meterFill.style.width !== width) this.meterFill.style.width = width;
+        setText(this.mainNum, capacity === null ? "\u2013" : `${state.client.length}/${capacity}`);
+        setText(
+            this.mainCounters,
+            `${state.clientHits} hits \u00b7 ${state.clientMisses} misses \u00b7 ${state.inflight.length} in flight`
+                + (worker === null ? "" : ` \u00b7 ${worker.decompressions} decompressions`),
         );
 
-        const bytes = el("div", "pool-viz__bytes");
+        if (this.bytes.hidden !== (worker === null)) this.bytes.hidden = worker === null;
         if (worker !== null) {
             const pages = (n: number) => `${n} page${n === 1 ? "" : "s"}`;
             const ratio = worker.compressedBytes === 0
@@ -167,71 +249,45 @@ class PoolVisualizer {
             const transient = worker.compressingBytes === 0
                 ? ""
                 : ` + ${formatBytes(worker.compressingBytes)} compressing`;
-            bytes.append(
-                ...bytesRow(
-                    "Uncompressed",
-                    worker.compressedRawBytes + worker.compressingBytes,
-                    pages(worker.stored.length),
-                    "Every page stored, as it would take up decoded",
-                ),
-                ...bytesRow(
-                    "Compressed",
-                    worker.compressedBytes,
-                    `${pages(worker.compressedPages)}${ratio}`,
-                    "The compressed forms the pool holds",
-                ),
-                ...bytesRow(
-                    "Active",
-                    worker.compressedBytes + decoded,
-                    `compressed + ${formatBytes(state.clientBytes)} main decoded${transient}`,
-                    "Held now: the compressed forms, the main thread's decoded pages, and pages the worker has yet to compress",
-                ),
+            this.uncompressed.update(worker.compressedRawBytes + worker.compressingBytes, pages(worker.stored.length));
+            this.compressed.update(worker.compressedBytes, `${pages(worker.compressedPages)}${ratio}`);
+            this.active.update(
+                worker.compressedBytes + decoded,
+                `compressed + ${formatBytes(state.clientBytes)} main decoded${transient}`,
             );
-        }
-
-        const legend = el("div", "pool-viz__legend");
-        for (const [state, label] of Object.entries(STATES) as [CellState, string][]) {
-            const item = el("span");
-            item.append(cell(state), document.createTextNode(label));
-            legend.append(item);
         }
 
         // Every page either side knows of, by trace and kind.
-        const groups = new Map<string, { trace: number; kind: string; pages: Map<number, string> }>();
+        const found = new Map<string, { trace: number; kind: string; pages: Map<number, string> }>();
         for (const key of new Set([...(worker?.stored ?? []), ...state.client, ...state.inflight])) {
             const { trace, kind, index } = parseKey(key);
             const name = `${trace}/${kind}`;
-            let group = groups.get(name);
+            let group = found.get(name);
             if (group === undefined) {
                 group = { trace, kind, pages: new Map() };
-                groups.set(name, group);
+                found.set(name, group);
             }
             group.pages.set(index, key);
         }
-
-        const children: HTMLElement[] = [caches];
-        if (worker !== null) children.push(bytes);
-        children.push(legend);
-        const sorted = [...groups.values()].sort((a, b) =>
+        const sorted = [...found.entries()].sort(([, a], [, b]) =>
             a.trace - b.trace || a.kind.localeCompare(b.kind)
         );
-        if (sorted.length === 0) children.push(el("div", "pool-viz__empty", "No pages yet."));
-        for (const group of sorted) {
+        if (this.empty.hidden !== (sorted.length > 0)) this.empty.hidden = sorted.length > 0;
+
+        for (const [name, group] of sorted) {
+            let block = this.groups.get(name);
+            if (block === undefined) {
+                block = new GroupBlock(group.trace, group.kind);
+                this.groups.set(name, block);
+            }
             const count = Math.max(...group.pages.keys()) + 1;
-            const block = el("div", "pool-viz__group");
-            const head = el("div", "pool-viz__group-head");
-            head.append(
-                el("span", "pool-viz__group-name", `Trace ${group.trace} \u00b7 ${group.kind}`),
-                el("span", "pool-viz__group-count", `${count} page${count === 1 ? "" : "s"}`),
-            );
-            const grid = el("div", "pool-viz__grid");
-            grid.style.gridTemplateColumns = `repeat(${COLUMNS}, 6px)`;
+            block.resize(count);
             for (let index = 0; index < count; index++) {
                 const key = group.pages.get(index);
                 const first = index * PAGE_CYCLES;
                 const what = `Page ${index}, cycles ${first}\u2013${first + PAGE_CYCLES - 1}`;
                 if (key === undefined) {
-                    grid.append(cell("missing", `${what}\nnot stored`));
+                    block.set(index, "missing", `${what}\nnot stored`);
                     continue;
                 }
                 const where: CellState = client.has(key)
@@ -246,12 +302,27 @@ class PoolVisualizer {
                 if (inflight.has(key)) notes.push("requested from the pool");
                 if (decompressing.has(key)) notes.push("being decompressed");
                 if (compressing.has(key)) notes.push("being compressed");
-                grid.append(cell(where, notes.join("\n")));
+                block.set(index, where, notes.join("\n"));
             }
-            block.append(head, grid);
-            children.push(block);
         }
-        this.body.replaceChildren(...children);
+
+        // Groups gone from the pool go; the rest are moved only if their order changed.
+        const order = sorted.map(([name]) => name);
+        for (const name of this.order) {
+            if (!found.has(name)) {
+                this.groups.get(name)!.root.remove();
+                this.groups.delete(name);
+            }
+        }
+        const kept = this.order.filter((name) => found.has(name));
+        const appended = order.length >= kept.length
+            && kept.every((name, i) => order[i] === name);
+        if (appended) {
+            for (const name of order.slice(kept.length)) this.groupList.append(this.groups.get(name)!.root);
+        } else {
+            this.groupList.replaceChildren(...order.map((name) => this.groups.get(name)!.root));
+        }
+        this.order = order;
     }
 }
 

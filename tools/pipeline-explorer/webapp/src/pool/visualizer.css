@@ -213,3 +213,14 @@
 .pool-viz__cell[data-state="stored"] { background: var(--pool-stored); }
 /* Not stored: never was, or its trace was dropped. */
 .pool-viz__cell[data-state="missing"] { box-shadow: inset 0 0 0 1px var(--border); }
+
+/* `display` above would otherwise override the `hidden` attribute. */
+.pool-viz [hidden] { display: none; }
+
+/* The groups, spaced as the body spaces its own children. */
+.pool-viz__groups {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+.pool-viz__groups:empty { display: none; }
