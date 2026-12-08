@@ -11,3 +11,13 @@ webapp-deps:
 
 build-site: wasm-release webapp-deps
     cd webapp && npm run build
+
+# The desktop app, which simulates natively with the Cranelift backend. Uses
+# the vite dev server, so run `npm run dev` in `webapp` alongside it.
+tauri-dev:
+    cd src-tauri && cargo run
+
+# The desktop app with the built webapp embedded.
+tauri: webapp-deps
+    cd webapp && npm run build
+    cd src-tauri && cargo build --release --features custom-protocol

@@ -29,7 +29,7 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_jit::{ArenaMemoryProvider, JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
 use vogls_bits::SixBitSize;
@@ -80,6 +80,10 @@ impl Params {
 
 const I64: Type = types::I64;
 const F64: Type = types::F64;
+
+/// Address space reserved for the code and data of one compiled design. Under
+/// 2 GiB, so every PC-relative reference within it stays in range.
+const JIT_ARENA_SIZE: usize = 1 << 30;
 
 fn mem() -> MemFlagsData {
     MemFlagsData::trusted()
@@ -390,7 +394,18 @@ impl<'a> Compiler<'a> {
             .expect("unsupported host")
             .finish(flags)
             .expect("failed to build ISA");
-        let module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+        let mut builder = JITBuilder::with_isa(isa, default_libcall_names());
+        // Functions of one module call each other with 32-bit PC-relative
+        // offsets. The default provider maps every function separately, and
+        // in a process with a crowded address space (a webview, say) two of
+        // those maps can land over 2 GiB apart, which panics while linking.
+        // One reserved region keeps all of the code and data within reach.
+        // Only address space is reserved; pages are committed as they fill.
+        builder.memory_provider(Box::new(
+            ArenaMemoryProvider::new_with_size(JIT_ARENA_SIZE)
+                .expect("failed to reserve address space for JIT code"),
+        ));
+        let module = JITModule::new(builder);
         let ptr = module.target_config().pointer_type();
         let fe = module.target_config();
         let sigs = Sigs::new(ptr);

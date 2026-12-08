@@ -1,0 +1,25 @@
+[package]
+name = "pipeline-explorer-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Kept out of the vogls workspace: Tauri pulls in a large dependency tree and
+# needs WebKitGTK on Linux, which the rest of the workspace does not.
+[workspace]
+
+[dependencies]
+pipeline-explorer = { path = "..", features = ["native"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Serve the built webapp from the binary rather than from the vite dev server.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+# The design compiles and runs inside this process, so debug builds are slow.
+opt-level = 3
