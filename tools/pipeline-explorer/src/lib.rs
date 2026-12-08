@@ -626,4 +626,3 @@ fn obj(entries: &[(&str, JsValue)]) -> Object {
 fn str_array(items: &[&str]) -> Array {
     items.iter().map(|s| JsValue::from_str(s)).collect()
 }
-
