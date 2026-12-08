@@ -1,4 +1,6 @@
+use std::any::Any;
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use js_sys::{Array, Object, Reflect};
 use trva::isa::{ExtensionSet, Isa};
@@ -272,6 +274,47 @@ fn take_page(builders: &mut [DataBuilder], start: u32, cycles: u32) -> DataPage 
     }
 }
 
+/// The design the last run compiled, so a run with the same core,
+/// configuration and data points skips compiling.
+static DESIGN: Mutex<Option<CachedDesign>> = Mutex::new(None);
+
+struct CachedDesign {
+    /// The `(C::Params, DataPoints)` the core `C` compiled it for.
+    key: Box<dyn Any + Send + Sync>,
+    /// An `(C::Design, C::State)`, the state as compiled: no run touches it,
+    /// each starts from a copy.
+    compiled: Arc<dyn Any + Send + Sync>,
+}
+
+/// [`Core::compile`], or the cached design if it was compiled for the same
+/// `params` and `points`. Otherwise the new design replaces it.
+fn compile_cached<C: Core>(
+    core: &C,
+    params: &C::Params,
+    points: DataPoints,
+) -> Result<Arc<(C::Design, C::State)>, TraceError> {
+    let key = (params.clone(), points);
+    let lock = || DESIGN.lock().unwrap_or_else(|err| err.into_inner());
+
+    if let Some(cached) = lock().as_ref()
+        // Every core has a design type of its own, so the type of `compiled`
+        // tells the cores apart where their parameters do not.
+        && cached.key.downcast_ref::<(C::Params, DataPoints)>() == Some(&key)
+        && let Ok(compiled) = Arc::clone(&cached.compiled).downcast()
+    {
+        return Ok(compiled);
+    }
+
+    // Not under the lock: compiling takes a while, and a run of the cached
+    // design need not wait for it.
+    let compiled = Arc::new(core.compile(params, points)?);
+    *lock() = Some(CachedDesign {
+        key: Box::new(key),
+        compiled: compiled.clone(),
+    });
+    Ok(compiled)
+}
+
 /// Runs `source` on `core` for up to `num_cycles` cycles, collecting
 /// `points`.
 ///
@@ -294,12 +337,14 @@ pub fn evaluate<C: Core>(
     let sections = program::assemble(source, RV32IM, &description.memory_map())?;
     let instructions = program::disassemble(&sections.text);
 
-    let (design, mut state) = core.compile(params, points)?;
-    core.prologue(&design, &mut state, &sections)?;
+    let compiled = compile_cached(core, params, points)?;
+    let (design, state) = &*compiled;
+    let mut state = state.clone();
+    core.prologue(design, &mut state, &sections)?;
 
     // A point is only collected when the caller asks for it and the design
     // can produce it.
-    let dynamic = points.intersection(core.points(&design));
+    let dynamic = points.intersection(core.points(design));
 
     let mut header = Vec::new();
     if dynamic.contains(DataPoints::PIPELINE) {
@@ -341,8 +386,8 @@ pub fn evaluate<C: Core>(
     let mut start = 0;
     let mut cycles = num_cycles;
     for i in 0..num_cycles {
-        core.iterate_cycle(&design, &mut state, &mut builders)?;
-        if core.is_trapped(&design, &state) {
+        core.iterate_cycle(design, &mut state, &mut builders)?;
+        if core.is_trapped(design, &state) {
             cycles = i;
             break;
         }
@@ -564,3 +609,4 @@ fn obj(entries: &[(&str, JsValue)]) -> Object {
 fn str_array(items: &[&str]) -> Array {
     items.iter().map(|s| JsValue::from_str(s)).collect()
 }
+

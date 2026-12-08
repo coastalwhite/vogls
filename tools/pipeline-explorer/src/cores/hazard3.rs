@@ -9,7 +9,7 @@ use crate::program::ProgramSections;
 
 const BOOT: u32 = 0x0000_0000;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hazard3Config {
     pub extension_m: bool,
     pub mul_fast: bool,
