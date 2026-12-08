@@ -1,4 +1,4 @@
-import { dataOf, registerAt } from "../types.ts";
+import { dataOf, registersAt } from "../types.ts";
 import type { Trace } from "../types.ts";
 import { Table } from "../table.ts";
 import type { Row as TableRow } from "../table.ts";
@@ -77,11 +77,14 @@ export class RegistersView implements ViewInstance {
         const { start, end } = this.cycles;
         const diff = end > start;
 
+        // One page for each end of the selection, read once for every register.
+        const toValues = registersAt(regs, end);
+        const fromValues = registersAt(regs, start);
         const rows: TableRow[] = [];
         let changed = 0;
         for (const [i, name] of regs.names.entries()) {
-            const to = registerAt(regs, i, end);
-            const from = registerAt(regs, i, start);
+            const to = toValues[i];
+            const from = fromValues[i];
             const moved = diff && from !== to;
             if (moved) changed += 1;
 

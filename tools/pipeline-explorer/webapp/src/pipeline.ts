@@ -1,6 +1,6 @@
 import { colors } from "./colors.ts";
 import type { PipelineData, Trace } from "./types.ts";
-import { EMPTY_PIPELINE, dataOf, slotAt } from "./types.ts";
+import { EMPTY_PIPELINE, dataOf, pipelinePages } from "./types.ts";
 import type { CycleRange } from "./layout/types.ts";
 
 /** Laid over the cycles a run in flight has yet to reach. */
@@ -662,18 +662,25 @@ export function renderPipeline(
     ctx.font = `${scale}rem monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    // Stage by stage, each over every page in view: cells of neighbouring
+    // cycles share an anti-aliased edge, and a later stage is drawn on top.
+    const pages = [...pipelinePages(pipeline, startCycle, endCycle)];
     for (let i = 0; i < numStages; i++) {
-        for (let c = Math.max(startCycle, 0); c < endCycle; c++) {
-            const value = slotAt(pipeline, i, c);
-            if (!value) continue;
-            const row = rowOf[value - 1];
-            if (row < 0) continue;
-            const y = (row + 1) * cellH - offsetY;
-            const x = c * cellW - offsetX + paddingX;
-            ctx.fillStyle = colors[i % colors.length];
-            ctx.fillRect(x, y, cellW, cellH);
-            ctx.fillStyle = "#000";
-            ctx.fillText(pipeline.keys[i], x + cellW / 2, y + cellH / 2);
+        for (const page of pages) {
+            const cells = page.stages[i];
+            for (let k = page.lo; k < page.hi; k++) {
+                const value = cells[k];
+                if (!value) continue;
+                // A slot past the program has no row.
+                const row = rowOf[value - 1] ?? -1;
+                if (row < 0) continue;
+                const y = (row + 1) * cellH - offsetY;
+                const x = (page.start + k) * cellW - offsetX + paddingX;
+                ctx.fillStyle = colors[i % colors.length];
+                ctx.fillRect(x, y, cellW, cellH);
+                ctx.fillStyle = "#000";
+                ctx.fillText(pipeline.keys[i], x + cellW / 2, y + cellH / 2);
+            }
         }
     }
 

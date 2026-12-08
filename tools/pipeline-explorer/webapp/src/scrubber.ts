@@ -1,6 +1,6 @@
 import { colors } from "./colors.ts";
 import type { PipelineData, Trace } from "./types.ts";
-import { EMPTY_PIPELINE, dataOf, slotAt } from "./types.ts";
+import { EMPTY_PIPELINE, PAGE_CYCLES, dataOf, pipelinePages } from "./types.ts";
 import type { CycleRange } from "./layout/types.ts";
 import { PENDING_FILL } from "./pipeline.ts";
 
@@ -63,15 +63,21 @@ export class ScrubberCanvas {
 
     /** The stage cells, painted once and copied onto the canvas each draw. */
     layer: HTMLCanvasElement | null = null;
-    /** The pixels of `layer`, kept so new cycles can be painted in. */
+    /** The pixels of `layer`, kept so new pages can be painted in. */
     layerImage: ImageData | null = null;
+    /**
+     * Per pixel of `layer`, one more than the stage it shows, or 0 when
+     * empty. A pixel shows the highest stage of any cell covering it, so
+     * pages can be painted in any order.
+     */
+    layerStages: Uint8Array | null = null;
     layerW: number = 0;
     layerH: number = 0;
     /** The trace and span `layer` was laid out for. */
     layerTrace: Trace | null = null;
     layerSpan: number = 0;
-    /** Cycles of `layerTrace` painted into `layer` so far. */
-    layerCycles: number = 0;
+    /** Pages of `layerTrace` painted into `layer` so far. */
+    layerPages: number = 0;
 
     /** What the pipeline canvas shows, or null before it has reported. */
     viewport: Viewport | null = null;
@@ -208,11 +214,13 @@ export class ScrubberCanvas {
 
     /**
      * Brings `layer` up to date: laid out afresh when the size, trace or span
-     * changed, and otherwise only the cycles that arrived since are painted.
+     * changed, and otherwise only the pages that arrived since are painted.
+     * A page arrives whole and never changes, so a painted one stays done.
      */
     private updateLayer(w: number, h: number, dpr: number) {
         const fresh = this.layer === null ||
             this.layerImage === null ||
+            this.layerStages === null ||
             this.layerW !== w ||
             this.layerH !== h ||
             this.layerTrace !== this.trace ||
@@ -223,72 +231,74 @@ export class ScrubberCanvas {
             layer.height = h;
             this.layer = layer;
             this.layerImage = layer.getContext("2d")!.createImageData(w, h);
+            this.layerStages = new Uint8Array(w * h);
             this.layerW = w;
             this.layerH = h;
             this.layerTrace = this.trace;
             this.layerSpan = this.trace.span;
-            this.layerCycles = 0;
+            this.layerPages = 0;
         }
-        const cycles = this.pipeline.cycles;
-        if (cycles <= this.layerCycles) return;
-        this.paintLayer(this.layerCycles, cycles, dpr);
-        this.layerCycles = cycles;
+        const pages = Math.ceil(this.pipeline.cycles / PAGE_CYCLES);
+        if (pages <= this.layerPages) return;
+        this.paintPages(this.layerPages * PAGE_CYCLES, this.pipeline.cycles, dpr);
+        this.layerPages = pages;
     }
 
     /**
-     * Paints cycles `from..to` into the layer, given that it holds every
-     * cycle before `from`.
+     * Paints the pages covering cycles `from..to` into the layer.
      *
      * A cell is drawn wider than its cycle where that is under a pixel, so
-     * the cells before `from` can spill into the columns the new ones start
-     * in. Those columns are repainted whole, from every cell that reaches
-     * them, which leaves them as a full repaint would.
+     * cells of neighbouring pages can land on the same pixel. Each pixel keeps
+     * the highest stage that reaches it, as painting every stage over the
+     * ones before it would, whatever order the pages come in.
      */
-    private paintLayer(from: number, to: number, dpr: number) {
+    private paintPages(from: number, to: number, dpr: number) {
         const image = this.layerImage!;
+        const stagesAt = this.layerStages!;
         const w = this.layerW;
         const h = this.layerH;
         const geom = this.geometry();
         if (geom === null) return;
         const { pad, cellW, cellH } = geom;
         const pixels = new Uint32Array(image.data.buffer);
+        const palette = this.pipeline.keys.map((_, i) => packColor(colors[i % colors.length]));
 
         // Cell size in CSS pixels, as the drawn size is rounded up there to
         // avoid sub-pixel gaps between neighbouring cells.
         const spanX = Math.max(1, Math.round(Math.ceil(cellW) * dpr));
         const spanY = Math.max(1, Math.round(Math.ceil(cellH) * dpr));
 
-        // The first pixel column the new cycles touch, and the first cycle
-        // whose cell reaches it; one cycle early covers rounding.
-        const minX = from === 0 ? 0 : Math.max(0, Math.floor((pad + from * cellW) * dpr));
-        const first = Math.max(
-            0,
-            Math.floor(((minX - spanX) / dpr - pad) / cellW) - 1,
-        );
-        if (minX >= w) return;
-        for (let y = 0; y < h; y++) pixels.fill(0, y * w + minX, y * w + w);
-
-        // Later stages paint over earlier ones, as the stage-by-stage fills
-        // they replace did.
-        for (let i = 0; i < this.pipeline.keys.length; i++) {
-            const color = packColor(colors[i % colors.length]);
-            for (let c = first; c < to; c++) {
-                const value = slotAt(this.pipeline, i, c);
-                if (value === 0) continue;
-                // Slots are 1-based instruction indices; row 0 is slot 1.
-                const x0 = Math.floor((pad + c * cellW) * dpr);
-                const y0 = Math.floor((pad + (value - 1) * cellH) * dpr);
-                const x1 = Math.min(w, x0 + spanX);
-                const y1 = Math.min(h, y0 + spanY);
-                for (let y = Math.max(0, y0); y < y1; y++) {
-                    const row = y * w;
-                    for (let x = Math.max(minX, x0); x < x1; x++) {
-                        pixels[row + x] = color;
+        // The columns painted, to copy only those onto the layer.
+        let minX = w;
+        let maxX = 0;
+        for (const page of pipelinePages(this.pipeline, from, to)) {
+            for (const [i, cells] of page.stages.entries()) {
+                const mark = i + 1;
+                const color = palette[i];
+                for (let k = page.lo; k < page.hi; k++) {
+                    const value = cells[k];
+                    if (value === 0) continue;
+                    // Slots are 1-based instruction indices; row 0 is slot 1.
+                    const x0 = Math.max(0, Math.floor((pad + (page.start + k) * cellW) * dpr));
+                    const y0 = Math.max(0, Math.floor((pad + (value - 1) * cellH) * dpr));
+                    const x1 = Math.min(w, x0 + spanX);
+                    const y1 = Math.min(h, y0 + spanY);
+                    if (x0 >= x1) continue;
+                    minX = Math.min(minX, x0);
+                    maxX = Math.max(maxX, x1);
+                    for (let y = y0; y < y1; y++) {
+                        const row = y * w;
+                        for (let x = x0; x < x1; x++) {
+                            if (stagesAt[row + x] >= mark) continue;
+                            stagesAt[row + x] = mark;
+                            pixels[row + x] = color;
+                        }
                     }
                 }
             }
         }
-        this.layer!.getContext("2d")!.putImageData(image, 0, 0, minX, 0, w - minX, h);
+        if (minX >= maxX) return;
+        this.layer!.getContext("2d")!.putImageData(image, 0, 0, minX, 0, maxX - minX, h);
     }
 
     /**

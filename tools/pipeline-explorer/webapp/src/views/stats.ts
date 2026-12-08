@@ -1,6 +1,6 @@
 import { colors } from "../colors.ts";
-import type { Trace } from "../types.ts";
-import { EMPTY_PIPELINE, dataOf, slotAt } from "../types.ts";
+import type { PipelineData, Trace } from "../types.ts";
+import { EMPTY_PIPELINE, dataOf, pipelinePages } from "../types.ts";
 import type {
     CycleRange,
     ViewContext,
@@ -9,17 +9,26 @@ import type {
 } from "../layout/types.ts";
 import { cycleCount } from "../layout/types.ts";
 
-/** Percentage of the selected cycles a stage held an instruction. */
-function occupancy(trace: Trace, stage: number, range: CycleRange): number {
-    const pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
+/**
+ * Per stage, the percentage of the cycles in `range` it held an instruction.
+ * One pass over the pages in range counts every stage.
+ */
+function occupancy(pipeline: PipelineData, range: CycleRange): number[] {
+    const busy = pipeline.keys.map(() => 0);
     const last = pipeline.cycles - 1;
+    if (last < 0) return busy;
     const from = Math.max(0, Math.min(range.start, last));
     const to = Math.max(from, Math.min(range.end, last));
-    let busy = 0;
-    for (let c = from; c <= to; c++) {
-        if (slotAt(pipeline, stage, c) !== 0) busy += 1;
+    for (const page of pipelinePages(pipeline, from, to + 1)) {
+        for (const [stage, cells] of page.stages.entries()) {
+            let n = 0;
+            for (let k = page.lo; k < page.hi; k++) {
+                if (cells[k] !== 0) n += 1;
+            }
+            busy[stage] += n;
+        }
     }
-    return Math.round((busy / (to - from + 1)) * 10000) / 100;
+    return busy.map((n) => Math.round((n / (to - from + 1)) * 10000) / 100);
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -160,14 +169,16 @@ export class StatsView implements ViewInstance {
         }
 
         const rows: HTMLElement[] = [];
-        for (const [i, key] of (dataOf(this.trace, "pipeline") ?? EMPTY_PIPELINE).keys.entries()) {
+        const pipeline = dataOf(this.trace, "pipeline") ?? EMPTY_PIPELINE;
+        const percent = occupancy(pipeline, over);
+        for (const [i, key] of pipeline.keys.entries()) {
             const row = el("div", "ws-stats__stage");
             const swatch = el("span", "ws-stats__swatch");
             swatch.style.backgroundColor = colors[i];
             const name = el("span", "ws-stats__name");
             name.textContent = key;
             const pct = el("span", "ws-stats__pct");
-            pct.textContent = `${occupancy(this.trace, i, over)}%`;
+            pct.textContent = `${percent[i]}%`;
             row.append(swatch, name, pct);
             rows.push(row);
         }

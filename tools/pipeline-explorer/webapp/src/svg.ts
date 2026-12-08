@@ -1,5 +1,5 @@
 import type { Trace } from "./types.ts";
-import { EMPTY_PIPELINE, dataOf, slotAt } from "./types.ts";
+import { EMPTY_PIPELINE, dataOf, pipelinePages } from "./types.ts";
 import {
     type Ctx2D,
     measureRows,
@@ -105,12 +105,15 @@ function fontPx(font: string): number {
 
 /** Instruction indices that occupy any stage in cycles [start, end]. */
 function usedInstructions(trace: Trace, start: number, end: number): number[] {
+    // Slots past the program count too: a fetch running off the end keeps
+    // the last instructions in view.
     const used = new Set<number>();
     const pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
-    for (let stage = 0; stage < pipeline.keys.length; stage++) {
-        for (let c = start; c <= end && c < pipeline.cycles; c++) {
-            const slot = slotAt(pipeline, stage, c);
-            if (slot) used.add(slot - 1);
+    for (const page of pipelinePages(pipeline, start, end + 1)) {
+        for (const cells of page.stages) {
+            for (let k = page.lo; k < page.hi; k++) {
+                if (cells[k]) used.add(cells[k] - 1);
+            }
         }
     }
     return [...used].sort((a, b) => a - b);

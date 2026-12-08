@@ -1,4 +1,4 @@
-import { EMPTY_PIPELINE, dataOf, slotAt } from "../types.ts";
+import { EMPTY_PIPELINE, dataOf, pipelinePages } from "../types.ts";
 import type { PipelineData, SymbolsData, Trace } from "../types.ts";
 import { Table } from "../table.ts";
 import type { Column, Row as TableRow } from "../table.ts";
@@ -55,32 +55,48 @@ function regionsOf(syms: SymbolsData, textEnd: number): Region[] {
     return regions;
 }
 
-/** Per-region, per-stage cycle counts over `range`. */
+/**
+ * The region each slot's instruction falls in, or -1, for slots
+ * `0..numInstructions`. Slot 0, an idle stage, is in none.
+ */
+function regionOfSlots(
+    pipeline: PipelineData,
+    regions: Region[],
+    numInstructions: number,
+): Int32Array {
+    const table = new Int32Array(numInstructions + 1).fill(-1);
+    // Regions are contiguous and sorted, so the slots walk through them in
+    // order.
+    let r = -1;
+    for (let slot = 1; slot <= numInstructions; slot++) {
+        const addr = pipeline.textAddr + 4 * (slot - 1);
+        while (r + 1 < regions.length && addr >= regions[r + 1].from) r += 1;
+        if (r >= 0 && addr < regions[r].to) table[slot] = r;
+    }
+    return table;
+}
+
+/** Per-region, per-stage cycle counts over `range`, page by page. */
 function tally(
     pipeline: PipelineData,
     regions: Region[],
+    numInstructions: number,
     range: CycleRange,
 ): number[][] {
     const counts = regions.map(() => pipeline.keys.map(() => 0));
-    if (regions.length === 0) return counts;
+    if (regions.length === 0 || pipeline.cycles === 0) return counts;
 
     const last = pipeline.cycles - 1;
     const from = Math.max(0, Math.min(range.start, last));
     const to = Math.max(from, Math.min(range.end, last));
+    const regionOf = regionOfSlots(pipeline, regions, numInstructions);
 
-    for (let stage = 0; stage < pipeline.keys.length; stage++) {
-        for (let c = from; c <= to; c++) {
-            const slot = slotAt(pipeline, stage, c);
-            // Slot 0 means the stage was idle this cycle.
-            if (slot === 0) continue;
-            const addr = pipeline.textAddr + 4 * (slot - 1);
-            // Regions are contiguous and sorted, so a scan from the back finds
-            // the owner without a per-cycle search over all of them.
-            for (let r = regions.length - 1; r >= 0; r--) {
-                if (addr >= regions[r].from) {
-                    if (addr < regions[r].to) counts[r][stage] += 1;
-                    break;
-                }
+    for (const page of pipelinePages(pipeline, from, to + 1)) {
+        for (const [stage, cells] of page.stages.entries()) {
+            for (let k = page.lo; k < page.hi; k++) {
+                // Slots past the program belong to no region, like idle ones.
+                const r = regionOf[cells[k]] ?? -1;
+                if (r >= 0) counts[r][stage] += 1;
             }
         }
     }
@@ -157,7 +173,7 @@ export class ProfileView implements ViewInstance {
         const from = whole ? 0 : Math.max(0, Math.min(this.cycles.start, last));
         const to = whole ? last : Math.max(from, Math.min(this.cycles.end, last));
         const span = to - from + 1;
-        const counts = tally(pipeline, regions, { start: from, end: to });
+        const counts = tally(pipeline, regions, instructions, { start: from, end: to });
 
         this.caption.textContent = whole
             ? `Whole program \u2014 ${span} cycle${span === 1 ? "" : "s"}${
