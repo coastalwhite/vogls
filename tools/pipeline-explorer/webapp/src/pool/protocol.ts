@@ -17,6 +17,11 @@ export function keyString(key: PageKey): string {
     return `${key.trace}/${key.kind}/${key.index}`;
 }
 
+/** The kind of data a key string names. */
+export function kindOfKey(key: string): PageKind {
+    return key.split("/")[1] as PageKind;
+}
+
 /** The trace a key string belongs to. */
 export function traceOfKey(key: string): number {
     return Number(key.slice(0, key.indexOf("/")));
@@ -37,12 +42,19 @@ export type PoolRequest =
 export type PoolWorkerState = {
     /** Keys of every page stored. */
     stored: string[];
-    /** Keys of the decoded pages, least recently used first. */
-    decoded: string[];
-    capacity: number;
-    /** `get`s answered from the decoded pages, and those that decoded. */
-    hits: number;
-    misses: number;
+    /** Keys of pages stored and not compressed yet: held decoded meanwhile. */
+    compressing: string[];
+    /** Keys of pages being decompressed for the main thread. */
+    decompressing: string[];
+    /** `get`s that decompressed a page. */
+    decompressions: number;
+    /** Pages compressed; what their compressed forms take up, and what those
+     *  pages take up decoded. */
+    compressedPages: number;
+    compressedBytes: number;
+    compressedRawBytes: number;
+    /** What the pages compressing take up decoded. */
+    compressingBytes: number;
 };
 
 export type PoolReply =

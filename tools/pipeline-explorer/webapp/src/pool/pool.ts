@@ -1,9 +1,10 @@
 /**
  * The main thread's side of the page buffer pool.
  *
- * Pages live in the pool worker; every view gets them from here. A few pages
- * handed out recently are kept on this side as well, so drawing a frame can
- * read the pages in view without waiting on the worker.
+ * Pages live in the pool worker, compressed; every view gets them from here.
+ * The pages handed out recently are kept here decoded, and this is the only
+ * place they are: the worker hands a page over and keeps none itself. A page
+ * that leaves this LRU is simply let go, as the worker has it compressed.
  */
 import { Lru } from "./lru.ts";
 import type {
@@ -14,9 +15,10 @@ import type {
     PoolRequest,
     PoolWorkerState,
 } from "./protocol.ts";
-import { keyString, traceOfKey } from "./protocol.ts";
+import { keyString, kindOfKey, traceOfKey } from "./protocol.ts";
+import { pageBytes } from "./codec.ts";
 
-/** Pages kept on this side of the pool. */
+/** Decoded pages kept, at most. */
 export const CLIENT_PAGES = 16;
 
 /** A page asked of a trace that has since been dropped, or never stored. */
@@ -39,6 +41,8 @@ export type PoolState = {
     /** Reads answered from this side, and those that were not. */
     clientHits: number;
     clientMisses: number;
+    /** What the decoded pages on this side take up. */
+    clientBytes: number;
 };
 
 export class PagePool {
@@ -75,8 +79,9 @@ export class PagePool {
     }
 
     /**
-     * Hands a page of a trace to the pool. It is copied, and kept on this side
-     * too: a page that just arrived is usually the next one drawn.
+     * Hands a page of a trace to the pool. The worker gets a copy to compress,
+     * and this side keeps it decoded: a page that just arrived is usually the
+     * next one drawn.
      */
     store<K extends PageKind>(key: PageKey & { kind: K }, page: Page<K>) {
         const k = keyString(key);
@@ -176,6 +181,11 @@ export class PagePool {
             inflight: [...this.inflight.keys()],
             clientHits: this.clientHits,
             clientMisses: this.clientMisses,
+            clientBytes: this.cache.keys().reduce(
+                // Peeked at, so as not to count as a use and reorder the LRU.
+                (sum, key) => sum + pageBytes(kindOfKey(key), this.cache.peek(key)!),
+                0,
+            ),
         };
     }
 
