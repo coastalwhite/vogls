@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
 use js_sys::{Array, Object, Reflect};
@@ -117,11 +118,14 @@ pub struct RegistersPage {
 }
 
 /// Where a run puts what it produces, as soon as it has it.
+///
+/// Either call can cancel the run by returning [`ControlFlow::Break`]: the
+/// run then stops there, without simulating the cycles left.
 pub trait TraceSink {
     /// Called once, before any page.
-    fn header(&mut self, header: Header);
+    fn header(&mut self, header: Header) -> ControlFlow<()>;
     /// Called for each page, in order.
-    fn page(&mut self, page: DataPage);
+    fn page(&mut self, page: DataPage) -> ControlFlow<()>;
 }
 
 /// A [`TraceSink`] that keeps everything, for when the whole run is wanted at
@@ -133,11 +137,13 @@ pub struct Collected {
 }
 
 impl TraceSink for Collected {
-    fn header(&mut self, header: Header) {
+    fn header(&mut self, header: Header) -> ControlFlow<()> {
         self.header = Some(header);
+        ControlFlow::Continue(())
     }
-    fn page(&mut self, page: DataPage) {
+    fn page(&mut self, page: DataPage) -> ControlFlow<()> {
         self.pages.push(page);
+        ControlFlow::Continue(())
     }
 }
 
@@ -320,7 +326,8 @@ fn compile_cached<C: Core>(
 ///
 /// `sink` gets the [`Header`] once the design is built, then a [`DataPage`] every
 /// [`PAGE_CYCLES`] cycles and one with whatever is left at the end. A run that
-/// traps stops there: the cycle that trapped is not part of the trace.
+/// traps stops there: the cycle that trapped is not part of the trace. A run
+/// that `sink` cancels stops at once, covering only what it was sent.
 ///
 /// Returns the number of cycles the run covered.
 pub fn evaluate<C: Core>(
@@ -371,10 +378,15 @@ pub fn evaluate<C: Core>(
                 .collect(),
         }));
     }
-    sink.header(Header {
-        instructions,
-        data: header,
-    });
+    if sink
+        .header(Header {
+            instructions,
+            data: header,
+        })
+        .is_break()
+    {
+        return Ok(0);
+    }
 
     let mut builders = DataBuilder::for_points(
         dynamic,
@@ -392,12 +404,16 @@ pub fn evaluate<C: Core>(
             break;
         }
         if i + 1 - start == PAGE_CYCLES {
-            sink.page(take_page(&mut builders, start, PAGE_CYCLES));
             start = i + 1;
+            let page = take_page(&mut builders, start - PAGE_CYCLES, PAGE_CYCLES);
+            if sink.page(page).is_break() {
+                return Ok(start);
+            }
         }
     }
     if cycles > start {
-        sink.page(take_page(&mut builders, start, cycles - start));
+        // Cancelling on the last page changes nothing: the run is over.
+        let _ = sink.page(take_page(&mut builders, start, cycles - start));
     }
     Ok(cycles)
 }
@@ -458,29 +474,30 @@ pub fn elf_to_js_assembly(bytes: &[u8], proc: &str, config: Object) -> Result<St
 struct JsSink<'a> {
     on_header: &'a js_sys::Function,
     on_page: &'a js_sys::Function,
-    /// The first exception a callback threw. It ends the run.
+    /// The exception a callback threw. It cancels the run.
     error: Option<JsValue>,
 }
 
 impl JsSink<'_> {
-    fn call(&mut self, f: &js_sys::Function, value: Object) {
-        if self.error.is_some() {
-            return;
-        }
-        if let Err(err) = f.call1(&JsValue::NULL, &value) {
-            self.error = Some(err);
+    fn call(&mut self, f: &js_sys::Function, value: Object) -> ControlFlow<()> {
+        match f.call1(&JsValue::NULL, &value) {
+            Ok(_) => ControlFlow::Continue(()),
+            Err(err) => {
+                self.error = Some(err);
+                ControlFlow::Break(())
+            }
         }
     }
 }
 
 impl TraceSink for JsSink<'_> {
-    fn header(&mut self, header: Header) {
+    fn header(&mut self, header: Header) -> ControlFlow<()> {
         let f = self.on_header;
-        self.call(f, header.into_object());
+        self.call(f, header.into_object())
     }
-    fn page(&mut self, page: DataPage) {
+    fn page(&mut self, page: DataPage) -> ControlFlow<()> {
         let f = self.on_page;
-        self.call(f, page.into_object());
+        self.call(f, page.into_object())
     }
 }
 
