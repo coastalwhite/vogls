@@ -198,19 +198,22 @@ module tb();
             data_rdata = imem[data_addr_q[30:2]];
     end
 
-    // Writes happen on the rvalid cycle from latched signals
+    // Writes happen on the rvalid cycle from latched signals. Blocking: the
+    // reads above are combinational and settle to the same value, and vogls
+    // commits a nonblocking write to an array by merging the whole array,
+    // which for memories this size costs more than the rest of the core.
     always @(posedge clk) begin
         if (data_rvalid && data_we_q) begin
             if (data_addr_q[31]) begin
-                if (data_be_q[0]) dmem[data_addr_q[30:2]][ 7: 0] <= data_wdata_q[ 7: 0];
-                if (data_be_q[1]) dmem[data_addr_q[30:2]][15: 8] <= data_wdata_q[15: 8];
-                if (data_be_q[2]) dmem[data_addr_q[30:2]][23:16] <= data_wdata_q[23:16];
-                if (data_be_q[3]) dmem[data_addr_q[30:2]][31:24] <= data_wdata_q[31:24];
+                if (data_be_q[0]) dmem[data_addr_q[30:2]][ 7: 0] = data_wdata_q[ 7: 0];
+                if (data_be_q[1]) dmem[data_addr_q[30:2]][15: 8] = data_wdata_q[15: 8];
+                if (data_be_q[2]) dmem[data_addr_q[30:2]][23:16] = data_wdata_q[23:16];
+                if (data_be_q[3]) dmem[data_addr_q[30:2]][31:24] = data_wdata_q[31:24];
             end else begin
-                if (data_be_q[0]) imem[data_addr_q[30:2]][ 7: 0] <= data_wdata_q[ 7: 0];
-                if (data_be_q[1]) imem[data_addr_q[30:2]][15: 8] <= data_wdata_q[15: 8];
-                if (data_be_q[2]) imem[data_addr_q[30:2]][23:16] <= data_wdata_q[23:16];
-                if (data_be_q[3]) imem[data_addr_q[30:2]][31:24] <= data_wdata_q[31:24];
+                if (data_be_q[0]) imem[data_addr_q[30:2]][ 7: 0] = data_wdata_q[ 7: 0];
+                if (data_be_q[1]) imem[data_addr_q[30:2]][15: 8] = data_wdata_q[15: 8];
+                if (data_be_q[2]) imem[data_addr_q[30:2]][23:16] = data_wdata_q[23:16];
+                if (data_be_q[3]) imem[data_addr_q[30:2]][31:24] = data_wdata_q[31:24];
             end
         end
     end

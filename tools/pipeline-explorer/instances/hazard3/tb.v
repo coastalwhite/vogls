@@ -210,18 +210,21 @@ module tb();
         endcase
     end
 
+    // Blocking: the reads above are combinational and settle to the same
+    // value, and vogls commits a nonblocking write to an array by merging the
+    // whole array, which costs more than the write itself.
     always @(posedge clk) begin
         if (active_dph && write_dph) begin
             if (addr_dph < 1024) begin
-                if (wstrb[0]) memory[addr_dph[9:2]][ 7: 0] <= hwdata[ 7: 0];
-                if (wstrb[1]) memory[addr_dph[9:2]][15: 8] <= hwdata[15: 8];
-                if (wstrb[2]) memory[addr_dph[9:2]][23:16] <= hwdata[23:16];
-                if (wstrb[3]) memory[addr_dph[9:2]][31:24] <= hwdata[31:24];
+                if (wstrb[0]) memory[addr_dph[9:2]][ 7: 0] = hwdata[ 7: 0];
+                if (wstrb[1]) memory[addr_dph[9:2]][15: 8] = hwdata[15: 8];
+                if (wstrb[2]) memory[addr_dph[9:2]][23:16] = hwdata[23:16];
+                if (wstrb[3]) memory[addr_dph[9:2]][31:24] = hwdata[31:24];
             end else begin
-                if (wstrb[0]) data_mem[(addr_dph - 1024) >> 2][ 7: 0] <= hwdata[ 7: 0];
-                if (wstrb[1]) data_mem[(addr_dph - 1024) >> 2][15: 8] <= hwdata[15: 8];
-                if (wstrb[2]) data_mem[(addr_dph - 1024) >> 2][23:16] <= hwdata[23:16];
-                if (wstrb[3]) data_mem[(addr_dph - 1024) >> 2][31:24] <= hwdata[31:24];
+                if (wstrb[0]) data_mem[(addr_dph - 1024) >> 2][ 7: 0] = hwdata[ 7: 0];
+                if (wstrb[1]) data_mem[(addr_dph - 1024) >> 2][15: 8] = hwdata[15: 8];
+                if (wstrb[2]) data_mem[(addr_dph - 1024) >> 2][23:16] = hwdata[23:16];
+                if (wstrb[3]) data_mem[(addr_dph - 1024) >> 2][31:24] = hwdata[31:24];
             end
         end
     end

@@ -102,6 +102,68 @@ describe("register pages", () => {
         expect(() => encodeRegisters(page)).toThrow(/starts at cycle 4097/);
     });
 
+    it("round-trip values worked out every way a change can be written", () => {
+        // Register 0 holds 0; 1 and 2 hold operands; 3 takes each result in turn.
+        const a = 0x9e3779b9, b = 0x7f4a7c15;
+        const results = [
+            0x12345678, // far from everything: written wide
+            (0x12345678 + 3) >>> 0, // a small step
+            (a + b) >>> 0, (a - b) >>> 0, (b - a) >>> 0, (a ^ b) >>> 0, (a & b) >>> 0, (a | b) >>> 0,
+            Math.imul(a, b) >>> 0, (a << (b & 31)) >>> 0, (a >>> (b & 31)) >>> 0,
+            (a << 13) >>> 0, a >>> 17, (b >> 5) >>> 0, (0x80000001 >> 3) >>> 0,
+            a, // a copy of another register
+            0,
+        ];
+        const page: RegistersPage = {
+            changeCycles: [Uint32Array.of(100), Uint32Array.of(100), Uint32Array.of(100), Uint32Array.from([100, ...results.map((_, i) => 101 + i)])],
+            values: [Uint32Array.of(0), Uint32Array.of(a), Uint32Array.of(b), Uint32Array.from([0x80000001, ...results])],
+        };
+        expect(decodeRegisters(encodeRegisters(page))).toEqual(page);
+    });
+
+    it("round-trip registers that change at random to random values", () => {
+        let seed = 0x2545f491;
+        const random = () => {
+            seed ^= seed << 13;
+            seed ^= seed >>> 17;
+            seed ^= seed << 5;
+            return seed >>> 0;
+        };
+        const changeCycles: number[][] = Array.from({ length: 32 }, () => [0]);
+        const values: number[][] = Array.from({ length: 32 }, () => [random()]);
+        const file = values.map((v) => v[0]);
+        for (let c = 1; c < 4096; c++) {
+            const reg = random() % 32;
+            const pick = random() % 4;
+            // Random, a step, or something worked out from the file.
+            const value = pick === 0 ? random() : pick === 1 ? (file[reg] + (random() % 300) - 150) >>> 0
+                : pick === 2 ? (file[random() % 32] ^ file[random() % 32]) >>> 0 : (file[random() % 32] << (random() % 32)) >>> 0;
+            file[reg] = value;
+            changeCycles[reg].push(c);
+            values[reg].push(value);
+        }
+        const page: RegistersPage = { changeCycles: changeCycles.map((a) => Uint32Array.from(a)), values: values.map((a) => Uint32Array.from(a)) };
+        expect(decodeRegisters(encodeRegisters(page))).toEqual(page);
+    });
+
+    it("refuse an unknown value kind or operands out of range", () => {
+        const page: RegistersPage = {
+            changeCycles: [Uint32Array.of(0), Uint32Array.of(0, 1)],
+            // Too far from 7 for a step, but register 0's value plus register 1's.
+            values: [Uint32Array.of(0x10000000), Uint32Array.of(7, 0x10000007)],
+        };
+        const bytes = encodeRegisters(page);
+        // start, registers, count, two snapshots, a gap, a register, then the kind.
+        const kindAt = 3 + 8 + 2;
+        expect(bytes[kindAt]).toBe(1);
+        const unknown = bytes.slice();
+        unknown[kindAt] = 0xff;
+        expect(() => decodeRegisters(unknown)).toThrow(/unknown value kind/);
+        const outOfRange = bytes.slice();
+        outOfRange[kindAt + 1] = 2;
+        expect(() => decodeRegisters(outOfRange)).toThrow(/out of range/);
+    });
+
     it("refuse data with bytes left over", () => {
         const bytes = encodeRegisters(registersPage(0, 64));
         const longer = new Uint8Array(bytes.length + 1);
@@ -125,6 +187,30 @@ describe("compressed pages", () => {
         );
         const packed = await compressPage("pipeline", steps);
         expect(pageBytes("pipeline", steps) / packed.length).toBeGreaterThan(500);
+    });
+
+    it("shrink registers a loop works out from each other far below their size", async () => {
+        // xorshift32, as the core would step it: three shifts into a
+        // temporary and three xors back, one register write a cycle.
+        const changeCycles: number[][] = Array.from({ length: 32 }, () => [0]);
+        const values: number[][] = Array.from({ length: 32 }, () => [0]);
+        values[8][0] = 0x12345678;
+        let s = 0x12345678;
+        let c = 1;
+        const write = (reg: number, value: number) => {
+            changeCycles[reg].push(c++);
+            values[reg].push(value >>> 0);
+        };
+        while (c < 4090) {
+            write(5, s << 13); s = (s ^ (s << 13)) >>> 0; write(8, s);
+            write(5, s >>> 17); s = (s ^ (s >>> 17)) >>> 0; write(8, s);
+            write(5, s << 5); s = (s ^ (s << 5)) >>> 0; write(8, s);
+        }
+        const page: RegistersPage = { changeCycles: changeCycles.map((a) => Uint32Array.from(a)), values: values.map((a) => Uint32Array.from(a)) };
+        const packed = await compressPage("registers", page);
+        expect(await decompressPage("registers", packed)).toEqual(page);
+        // Its steps alone would take about four bytes a change.
+        expect(packed.length / 4089).toBeLessThan(0.25);
     });
 
     it("refuse what is not deflate data", async () => {
