@@ -8,70 +8,25 @@ export const DATA_POINTS = {
 export const ALL_DATA_POINTS =
 	DATA_POINTS.pipeline | DATA_POINTS.registers | DATA_POINTS.symbols;
 
+import { pagePool } from "./pool/pool.ts";
+
 /** Mirrors `PAGE_CYCLES` in the Rust: cycles in every page but the last. */
 export const PAGE_CYCLES = 4096;
-const PAGE_SHIFT = 12;
+export const PAGE_SHIFT = 12;
 
+/**
+ * The pipeline over the cycles received so far. The cycles themselves are in
+ * the page pool, under `trace`; read them through `pages.ts`.
+ */
 export type PipelineData = {
 	kind: "pipeline";
-	/**
-	 * Per page, one array per stage with one slot per cycle of the page.
-	 * Read through `pipelinePages`.
-	 */
-	pages: Uint32Array[][];
+	/** The `id` of the trace this belongs to, which names its pages. */
+	trace: number;
 	keys: string[];
 	cycles: number;
 	/** Address of slot 1, so a slot maps back to a symbol's address. */
 	textAddr: number;
 };
-
-/**
- * One page of pipeline data, cut down to the cycles a caller asked for.
- * Entries `lo..hi` of every stage array are in range; entry `k` is cycle
- * `start + k`.
- */
-export type PipelinePageSlice = {
-	/** Which page this is. */
-	index: number;
-	/** The cycle of entry 0. */
-	start: number;
-	lo: number;
-	hi: number;
-	/**
-	 * One array per stage. An entry is the slot the stage held: `0` when
-	 * idle, `n` for instruction `n - 1`.
-	 */
-	stages: Uint32Array[];
-};
-
-/**
- * The pages of `pipeline` covering cycles `from..to` (half-open), in order,
- * each cut to the part in range. Cycles outside the trace have no page.
- *
- * This is the only way views read pipeline data, so where pages come from
- * can change without touching them.
- */
-export function* pipelinePages(
-	pipeline: PipelineData,
-	from: number,
-	to: number,
-): Generator<PipelinePageSlice> {
-	const lo = Math.max(0, Math.floor(from));
-	const hi = Math.min(pipeline.cycles, Math.ceil(to));
-	if (lo >= hi) return;
-	for (let index = lo >>> PAGE_SHIFT; index <= (hi - 1) >>> PAGE_SHIFT; index++) {
-		const stages = pipeline.pages[index];
-		if (stages === undefined) continue;
-		const start = index << PAGE_SHIFT;
-		yield {
-			index,
-			start,
-			lo: Math.max(lo, start) - start,
-			hi: Math.min(hi, start + PAGE_CYCLES) - start,
-			stages,
-		};
-	}
-}
 
 /** The register file over the cycles of one page. */
 export type RegistersPage = {
@@ -83,44 +38,13 @@ export type RegistersPage = {
 	values: Uint32Array[];
 };
 
+/** The register file over the cycles received so far; see `PipelineData`. */
 export type RegistersData = {
 	kind: "registers";
-	pages: RegistersPage[];
+	trace: number;
 	names: string[];
 	cycles: number;
 };
-
-/**
- * The value of every register at `cycle`, in register order: one page is
- * looked up, and each register found in it by a binary search over its
- * change list. Past the end of the trace the registers keep their last
- * values; with no pages at all they read zero.
- */
-export function registersAt(regs: RegistersData, cycle: number): Uint32Array {
-	const out = new Uint32Array(regs.names.length);
-	if (regs.pages.length === 0) return out;
-	const want = Math.max(0, Math.floor(cycle));
-	const page = regs.pages[Math.min(want >>> PAGE_SHIFT, regs.pages.length - 1)];
-	for (let reg = 0; reg < out.length; reg++) {
-		const at = page.changeCycles[reg];
-		const values = page.values[reg];
-		if (at === undefined || values === undefined) continue;
-		let lo = 0;
-		let hi = at.length - 1;
-		let found = -1;
-		while (lo <= hi) {
-			const mid = (lo + hi) >>> 1;
-			if (at[mid] <= want) {
-				found = mid;
-				lo = mid + 1;
-			} else {
-				hi = mid - 1;
-			}
-		}
-		if (found >= 0) out[reg] = values[found];
-	}
-	return out;
-}
 
 /** Where the assembler put every label. Parallel arrays, sorted by address. */
 export type SymbolsData = {
@@ -135,6 +59,8 @@ export type SymbolsData = {
 export type ReturnData = PipelineData | RegistersData | SymbolsData;
 
 export type Trace = {
+	/** Unique to this run; its pages are kept in the pool under it. */
+	id: number;
 	instructions: string[];
 	/**
 	 * The cycles the run covers once finished: what was asked for while it
@@ -165,7 +91,7 @@ export function dataOf<K extends ReturnData["kind"]>(
 /** Stands in for absent pipeline data, so drawing code renders nothing. */
 export const EMPTY_PIPELINE: PipelineData = {
 	kind: "pipeline",
-	pages: [],
+	trace: -1,
 	keys: [],
 	cycles: 0,
 	textAddr: 0,
@@ -197,12 +123,16 @@ export type DataPage = {
 	)[];
 };
 
+let nextTraceId = 0;
+
 /**
  * An empty trace of a run asked to cover `span` cycles, to which its pages
  * are appended.
  */
 export function traceFromHeader(header: TraceHeader, span: number): Trace {
+	const id = nextTraceId++;
 	return {
+		id,
 		instructions: header.instructions,
 		span,
 		done: false,
@@ -210,9 +140,9 @@ export function traceFromHeader(header: TraceHeader, span: number): Trace {
 		data: header.data.map((d): ReturnData => {
 			switch (d.kind) {
 				case "pipeline":
-					return { ...d, pages: [], cycles: 0 };
+					return { ...d, trace: id, cycles: 0 };
 				case "registers":
-					return { ...d, pages: [], cycles: 0 };
+					return { ...d, trace: id, cycles: 0 };
 				case "symbols":
 					return d;
 			}
@@ -227,8 +157,8 @@ export function finishTrace(trace: Trace) {
 }
 
 /**
- * Adds the next page of the run to `trace`, in place. A page that does not
- * fit leaves `trace` as it was.
+ * Adds the next page of the run to `trace`, in place, and hands its data to
+ * the page pool. A page that does not fit leaves both as they were.
  */
 export function appendPage(trace: Trace, page: DataPage) {
 	if (trace.done) throw new Error("page for a finished trace");
@@ -242,14 +172,14 @@ export function appendPage(trace: Trace, page: DataPage) {
 			`page at cycle ${page.start} out of order: expected cycle ${trace.cycles}`,
 		);
 	}
+	const index = page.start >>> PAGE_SHIFT;
 	for (const part of page.data) {
-		const entry = dataOf(trace, part.kind)!;
 		switch (part.kind) {
 			case "pipeline":
-				(entry as PipelineData).pages.push(part.traces);
+				pagePool.store({ trace: trace.id, kind: "pipeline", index }, part.traces);
 				break;
 			case "registers":
-				(entry as RegistersData).pages.push({
+				pagePool.store({ trace: trace.id, kind: "registers", index }, {
 					changeCycles: part.changeCycles,
 					values: part.values,
 				});

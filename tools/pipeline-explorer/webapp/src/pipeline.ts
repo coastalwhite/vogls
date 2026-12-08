@@ -1,6 +1,9 @@
 import { colors } from "./colors.ts";
 import type { PipelineData, Trace } from "./types.ts";
-import { EMPTY_PIPELINE, dataOf, pipelinePages } from "./types.ts";
+import { EMPTY_PIPELINE, dataOf } from "./types.ts";
+import type { PipelinePageSlice } from "./pages.ts";
+import { peekPipelinePages } from "./pages.ts";
+import { pagePool } from "./pool/pool.ts";
 import type { CycleRange } from "./layout/types.ts";
 
 /** Laid over the cycles a run in flight has yet to reach. */
@@ -79,12 +82,20 @@ export class PipelineCanvas {
     /** Told after every redraw, so a minimap can follow the viewport. */
     onScroll: (() => void) | null = null;
 
+    /** A redraw already scheduled for the next frame, if any. */
+    private frame: number | null = null;
+    /** Stops hearing about pages arriving from the pool. */
+    private readonly unsubscribe: () => void;
+
     constructor(
         elem: HTMLElement,
         trace: Trace,
         selection: CycleRange,
         onSelect: (range: CycleRange) => void,
     ) {
+        // A page that was not at hand when a frame was drawn is drawn once
+        // it comes in.
+        this.unsubscribe = pagePool.subscribe(() => this.schedule());
         this.trace = trace;
         this.pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
 
@@ -220,8 +231,11 @@ export class PipelineCanvas {
         const cellW = this.cell();
         const startX = Math.floor(this.offsetX / cellW) - 1;
         const endX = Math.ceil(startX + this.width / cellW) + 2;
+        // Pages still on their way are left out of this frame.
+        const { pages } = peekPipelinePages(this.pipeline, startX, endX);
 
         renderPipeline(ctx, this.trace, {
+            pages,
             rows: this.rows,
             rowOf: this.rowOf,
             startCycle: startX,
@@ -237,6 +251,24 @@ export class PipelineCanvas {
         });
 
         this.onScroll?.();
+    }
+
+    /** Draws on the next frame, once however many times it is asked. */
+    schedule() {
+        if (this.frame !== null) return;
+        this.frame = requestAnimationFrame(() => {
+            this.frame = null;
+            this.draw();
+        });
+    }
+
+    /** Cancels a pending redraw and stops observing. */
+    destroy() {
+        if (this.frame !== null) cancelAnimationFrame(this.frame);
+        this.frame = null;
+        this.unsubscribe();
+        this.ro.disconnect();
+        this.onScroll = null;
     }
 
     /** The cycles currently (at least partially) on screen. */
@@ -539,6 +571,9 @@ export class PipelineCanvas {
 export type Row = number | null;
 
 export type PipelineLayout = {
+    /** The pipeline pages to draw, from the pool. Cycles of no page are
+     *  drawn empty. */
+    pages: PipelinePageSlice[];
     rows: Row[];
     rowOf?: Int32Array;
     /** Cells are drawn for cycles in [startCycle, endCycle). */
@@ -664,11 +699,13 @@ export function renderPipeline(
     ctx.textBaseline = "middle";
     // Stage by stage, each over every page in view: cells of neighbouring
     // cycles share an anti-aliased edge, and a later stage is drawn on top.
-    const pages = [...pipelinePages(pipeline, startCycle, endCycle)];
     for (let i = 0; i < numStages; i++) {
-        for (const page of pages) {
+        for (const page of layout.pages) {
+            // Cut to the cycles asked for: a page can reach past them.
+            const lo = Math.max(page.lo, startCycle - page.start);
+            const hi = Math.min(page.hi, endCycle - page.start);
             const cells = page.stages[i];
-            for (let k = page.lo; k < page.hi; k++) {
+            for (let k = lo; k < hi; k++) {
                 const value = cells[k];
                 if (!value) continue;
                 // A slot past the program has no row.

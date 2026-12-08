@@ -1,4 +1,6 @@
-import { dataOf, registersAt } from "../types.ts";
+import { dataOf } from "../types.ts";
+import type { RegistersData } from "../types.ts";
+import { onPageError, registersAt } from "../pages.ts";
 import type { Trace } from "../types.ts";
 import { Table } from "../table.ts";
 import type { Row as TableRow } from "../table.ts";
@@ -36,6 +38,8 @@ export class RegistersView implements ViewInstance {
 
     private trace: Trace | null = null;
     private cycles: CycleRange;
+    /** Counts renders, so a slow one cannot show over a newer one. */
+    private ticket = 0;
 
     constructor(ctx: ViewContext) {
         this.cycles = ctx.cycles;
@@ -65,6 +69,8 @@ export class RegistersView implements ViewInstance {
     }
 
     private render(): void {
+        // Whatever an earlier render is still waiting for is no longer wanted.
+        const ticket = ++this.ticket;
         const regs = dataOf(this.trace, "registers");
         if (regs === null) {
             this.caption.textContent = this.trace === null
@@ -74,12 +80,25 @@ export class RegistersView implements ViewInstance {
             return;
         }
 
+        // One page for each end of the selection, read once for every
+        // register. Until they come in, the values shown before stay up.
         const { start, end } = this.cycles;
-        const diff = end > start;
+        Promise.all([registersAt(regs, end), registersAt(regs, start)]).then(
+            ([toValues, fromValues]) => {
+                if (ticket === this.ticket) this.show(regs, start, end, toValues, fromValues);
+            },
+            onPageError,
+        );
+    }
 
-        // One page for each end of the selection, read once for every register.
-        const toValues = registersAt(regs, end);
-        const fromValues = registersAt(regs, start);
+    private show(
+        regs: RegistersData,
+        start: number,
+        end: number,
+        toValues: Uint32Array,
+        fromValues: Uint32Array,
+    ): void {
+        const diff = end > start;
         const rows: TableRow[] = [];
         let changed = 0;
         for (const [i, name] of regs.names.entries()) {

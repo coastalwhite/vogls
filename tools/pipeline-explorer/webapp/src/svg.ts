@@ -1,5 +1,7 @@
 import type { Trace } from "./types.ts";
-import { EMPTY_PIPELINE, dataOf, pipelinePages } from "./types.ts";
+import { EMPTY_PIPELINE, dataOf } from "./types.ts";
+import type { PipelinePageSlice } from "./pages.ts";
+import { fetchPipelinePages } from "./pages.ts";
 import {
     type Ctx2D,
     measureRows,
@@ -103,13 +105,12 @@ function fontPx(font: string): number {
         : v;
 }
 
-/** Instruction indices that occupy any stage in cycles [start, end]. */
-function usedInstructions(trace: Trace, start: number, end: number): number[] {
+/** Instruction indices that occupy any stage in `pages`. */
+function usedInstructions(pages: PipelinePageSlice[]): number[] {
     // Slots past the program count too: a fetch running off the end keeps
     // the last instructions in view.
     const used = new Set<number>();
-    const pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
-    for (const page of pipelinePages(pipeline, start, end + 1)) {
+    for (const page of pages) {
         for (const cells of page.stages) {
             for (let k = page.lo; k < page.hi; k++) {
                 if (cells[k]) used.add(cells[k] - 1);
@@ -124,13 +125,12 @@ function usedInstructions(trace: Trace, start: number, end: number): number[] {
  *  unless it is a single instruction, which takes up the same space anyway. */
 export function limitedRows(
     trace: Trace,
-    start: number,
-    end: number,
+    pages: PipelinePageSlice[],
     spacing: number,
 ): Row[] {
     const total = trace.instructions.length;
     const keep = new Uint8Array(total);
-    for (const i of usedInstructions(trace, start, end)) {
+    for (const i of usedInstructions(pages)) {
         const lo = Math.max(0, i - spacing);
         const hi = Math.min(total - 1, i + spacing);
         for (let j = lo; j <= hi; j++) keep[j] = 1;
@@ -159,11 +159,15 @@ export type SvgOptions = {
     spacing: number | null;
 };
 
-export function pipelineSvg(trace: Trace, opts: SvgOptions): string {
+/** The pipeline over cycles `start..end` as an SVG document, once every page
+ *  in range has been fetched from the pool. */
+export async function pipelineSvg(trace: Trace, opts: SvgOptions): Promise<string> {
     const { start, end } = opts;
+    const pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
+    const pages = await fetchPipelinePages(pipeline, start, end + 1);
     const rows: Row[] = opts.spacing === null
         ? trace.instructions.map((_, i) => i)
-        : limitedRows(trace, start, end, opts.spacing);
+        : limitedRows(trace, pages, opts.spacing);
 
     const cell = pipelineCellSize();
     const maxTextWidth = measureRows(trace, rows);
@@ -173,6 +177,7 @@ export function pipelineSvg(trace: Trace, opts: SvgOptions): string {
 
     const ctx = new SvgContext();
     renderPipeline(ctx, trace, {
+        pages,
         rows,
         startCycle: start,
         endCycle: end + 1,

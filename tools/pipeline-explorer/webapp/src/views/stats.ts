@@ -1,6 +1,8 @@
 import { colors } from "../colors.ts";
 import type { PipelineData, Trace } from "../types.ts";
-import { EMPTY_PIPELINE, dataOf, pipelinePages } from "../types.ts";
+import { EMPTY_PIPELINE, dataOf } from "../types.ts";
+import type { PageMemo } from "../pages.ts";
+import { foldPipelinePages, onPageError, pageMemo } from "../pages.ts";
 import type {
     CycleRange,
     ViewContext,
@@ -11,22 +13,30 @@ import { cycleCount } from "../layout/types.ts";
 
 /**
  * Per stage, the percentage of the cycles in `range` it held an instruction.
- * One pass over the pages in range counts every stage.
+ * Each page in range is counted once for every stage; `memo` keeps the
+ * counts of whole pages.
  */
-function occupancy(pipeline: PipelineData, range: CycleRange): number[] {
+async function occupancy(
+    pipeline: PipelineData,
+    range: CycleRange,
+    memo: PageMemo<number[]>,
+): Promise<number[]> {
     const busy = pipeline.keys.map(() => 0);
     const last = pipeline.cycles - 1;
     if (last < 0) return busy;
     const from = Math.max(0, Math.min(range.start, last));
     const to = Math.max(from, Math.min(range.end, last));
-    for (const page of pipelinePages(pipeline, from, to + 1)) {
-        for (const [stage, cells] of page.stages.entries()) {
+    const perPage = await foldPipelinePages(pipeline, from, to + 1, memo, (page) =>
+        page.stages.map((cells) => {
             let n = 0;
             for (let k = page.lo; k < page.hi; k++) {
                 if (cells[k] !== 0) n += 1;
             }
-            busy[stage] += n;
-        }
+            return n;
+        })
+    );
+    for (const counts of perPage) {
+        for (const [stage, n] of counts.entries()) busy[stage] += n;
     }
     return busy.map((n) => Math.round((n / (to - from + 1)) * 10000) / 100);
 }
@@ -54,6 +64,10 @@ export class StatsView implements ViewInstance {
     private readonly stages: HTMLElement;
 
     private trace: Trace | null = null;
+    /** Counts renders, so a slow one cannot show over a newer one. */
+    private ticket = 0;
+    /** Per-page stage counts of whole pages, kept across renders. */
+    private readonly memo = pageMemo<number[]>();
     private cycles: CycleRange;
 
     constructor(ctx: ViewContext) {
@@ -161,6 +175,7 @@ export class StatsView implements ViewInstance {
             }`;
         this.span.hidden = this.span.textContent === "";
 
+        const ticket = ++this.ticket;
         if (this.trace === null) {
             const hint = el("p", "ws-stats__hint");
             hint.textContent = "No trace yet.";
@@ -168,9 +183,19 @@ export class StatsView implements ViewInstance {
             return;
         }
 
-        const rows: HTMLElement[] = [];
+        // The pages come from the pool; until they have, the numbers shown
+        // before stay up rather than blinking out.
         const pipeline = dataOf(this.trace, "pipeline") ?? EMPTY_PIPELINE;
-        const percent = occupancy(pipeline, over);
+        occupancy(pipeline, over, this.memo).then(
+            (percent) => {
+                if (ticket === this.ticket) this.showStages(pipeline, percent);
+            },
+            onPageError,
+        );
+    }
+
+    private showStages(pipeline: PipelineData, percent: number[]) {
+        const rows: HTMLElement[] = [];
         for (const [i, key] of pipeline.keys.entries()) {
             const row = el("div", "ws-stats__stage");
             const swatch = el("span", "ws-stats__swatch");
