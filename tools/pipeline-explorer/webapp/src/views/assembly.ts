@@ -1,3 +1,25 @@
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import {
+    defaultKeymap,
+    history,
+    historyKeymap,
+    indentLess,
+    indentMore,
+    toggleLineComment,
+} from "@codemirror/commands";
+import {
+    HighlightStyle,
+    indentUnit,
+    StreamLanguage,
+    syntaxHighlighting,
+} from "@codemirror/language";
+import type { StringStream } from "@codemirror/language";
+import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import { Annotation, EditorSelection, EditorState, Text, Transaction } from "@codemirror/state";
+import type { StateCommand } from "@codemirror/state";
+import { drawSelection, EditorView, keymap } from "@codemirror/view";
+import type { ViewUpdate } from "@codemirror/view";
+import { Tag } from "@lezer/highlight";
 import { openMenu } from "../menu.ts";
 import type { MenuItem } from "../menu.ts";
 import type {
@@ -59,98 +81,169 @@ const INSTR: string[] = `
   mret sret wfi sfence.vma
 `.trim().split(/\s+/).sort((x, y) => y.length - x.length); // fence.i before fence
 
-/* ---------- highlighting ---------- */
+/* ---------- highlighting ----------
+   A stream tokenizer, run by CodeMirror line by line from the last change and
+   only as far as the viewport (the rest in idle time). The editor draws only
+   the lines in view, each as its own element with a span per token, so
+   neither the page's size nor the cost of an edit grows with the program. */
 
-const reEsc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const REG_SET = new Set(REGS);
+const INSTR_SET = new Set(INSTR);
 
-const RULES = new RegExp(
-    String.raw`(#[^\n]*|\/\/[^\n]*|\/\*[\s\S]*?\*\/)` // 1 comment
-    + String.raw`|("(?:[^"\\\n]|\\.)*")` // 2 string
-    + String.raw`|((?:\d+|[.A-Za-z_$][\w$.]*):)` // 3 label
-    + String.raw`|(\.[A-Za-z_][\w.]*)` // 4 directive
-    + String.raw`|\b(` + REGS.map(reEsc).join("|") + String.raw`)\b` // 5 register
-    + String.raw`|\b(` + INSTR.map(reEsc).join("|") + String.raw`)\b` // 6 instruction
-    + String.raw`|\b(0[xX][0-9a-fA-F]+|\d+)\b`, // 7 number
-    "g",
-);
+/** One tag per token class; the colours are the `--syn-*` custom properties. */
+const SYN = {
+    comment: Tag.define(),
+    string: Tag.define(),
+    label: Tag.define(),
+    directive: Tag.define(),
+    reg: Tag.define(),
+    instr: Tag.define(),
+    number: Tag.define(),
+};
+type SynName = keyof typeof SYN;
 
-/**
- * Each token class and the custom property holding its colour, in the order
- * `RULES` captures them. The rules live here rather than in the stylesheet
- * because `::highlight()` is newer than the build's CSS minifier, which warns
- * on every selector it does not recognise.
- */
-const SYN_CLASSES = [
-    ["c", "--syn-comment"],
-    ["s", "--syn-string"],
-    ["l", "--syn-label"],
-    ["d", "--syn-directive"],
-    ["r", "--syn-reg"],
-    ["i", "--syn-instr"],
-    ["n", "--syn-number"],
-] as const;
-type SynClass = (typeof SYN_CLASSES)[number][0];
+const synStyle = HighlightStyle.define([
+    { tag: SYN.comment, color: "var(--syn-comment)" },
+    { tag: SYN.string, color: "var(--syn-string)" },
+    { tag: SYN.label, color: "var(--syn-label)" },
+    { tag: SYN.directive, color: "var(--syn-directive)" },
+    { tag: SYN.reg, color: "var(--syn-reg)" },
+    { tag: SYN.instr, color: "var(--syn-instr)" },
+    { tag: SYN.number, color: "var(--syn-number)" },
+]);
 
-/** The class for a `RULES` match, or `null` for a match with no class. */
-function classOf(m: RegExpMatchArray): SynClass | null {
-    for (const [i, [cls]] of SYN_CLASSES.entries()) {
-        if (m[i + 1] !== undefined) return cls;
-    }
-    return null;
+/** Whether the line so far is inside a block comment. */
+type AsmState = { inBlock: boolean };
+
+const WORD_RE = /^[.A-Za-z_$][\w$.]*/;
+const NUMBER_RE = /^(?:0[xX][0-9a-fA-F]+|\d+)$/;
+
+/** Reads the rest of a block comment, closing it if it ends on this line. */
+function blockComment(stream: StringStream, state: AsmState): SynName {
+    state.inBlock = !stream.skipTo("*/");
+    if (state.inBlock) stream.skipToEnd();
+    else stream.pos += 2;
+    return "comment";
 }
 
-/**
- * Highlighting paints ranges through `CSS.highlights`, which leaves the overlay
- * as a single text node. The span-per-token it replaces put tens of thousands
- * of nodes on the page for a large program, which cost seconds whenever
- * anything walked the DOM. Where the registry is missing the overlay still
- * shows the text, just in one colour.
- */
-const CAN_HIGHLIGHT = typeof CSS !== "undefined" && "highlights" in CSS;
-
-/** The ranges each live view wants painted, by token class. */
-const synRanges = new Map<AssemblyView, Map<SynClass, Range[]>>();
-
-if (CAN_HIGHLIGHT) {
-    const sheet = new CSSStyleSheet();
-    for (const [cls, color] of SYN_CLASSES) {
-        sheet.insertRule(`::highlight(syn-${cls}) { color: var(${color}) }`);
-    }
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-}
-
-/**
- * Republishes every live view's ranges. The registry is keyed by name rather
- * than by element, so all views share these seven entries and a change to one
- * view has to rewrite the union.
- */
-function publishHighlights(): void {
-    if (!CAN_HIGHLIGHT) return;
-    for (const [cls] of SYN_CLASSES) {
-        const name = `syn-${cls}`;
-        // `new Highlight(...ranges)` would spread tens of thousands of
-        // arguments onto the stack, so fill it a range at a time.
-        const highlight = new Highlight();
-        for (const perClass of synRanges.values()) {
-            for (const range of perClass.get(cls) ?? []) highlight.add(range);
+/** The same token classes the regex highlighter it replaces had. */
+const asmLanguage = StreamLanguage.define<AsmState>({
+    name: "riscv-asm",
+    startState: () => ({ inBlock: false }),
+    copyState: (state) => ({ ...state }),
+    token(stream, state): SynName | null {
+        if (state.inBlock) return blockComment(stream, state);
+        if (stream.eatSpace()) return null;
+        if (stream.match("#") || stream.match("//")) {
+            stream.skipToEnd();
+            return "comment";
         }
-        if (highlight.size === 0) CSS.highlights.delete(name);
-        else CSS.highlights.set(name, highlight);
-    }
-}
+        if (stream.match("/*")) return blockComment(stream, state);
+        if (stream.match(/^"(?:[^"\\]|\\.)*"?/)) return "string";
+        const word = stream.match(WORD_RE) as RegExpMatchArray | null;
+        if (word) {
+            if (stream.eat(":")) return "label";
+            if (word[0].startsWith(".")) return /^\.[A-Za-z_]/.test(word[0]) ? "directive" : null;
+            if (REG_SET.has(word[0])) return "reg";
+            if (INSTR_SET.has(word[0])) return "instr";
+            return null;
+        }
+        // Numbers, and numeric local labels (`1:`) and their references (`1f`).
+        const digits = stream.match(/^\d\w*/) as RegExpMatchArray | null;
+        if (digits) {
+            if (/^\d+$/.test(digits[0]) && stream.eat(":")) return "label";
+            return NUMBER_RE.test(digits[0]) ? "number" : null;
+        }
+        stream.next();
+        return null;
+    },
+    tokenTable: SYN,
+    languageData: {
+        commentTokens: { line: "#", block: { open: "/*", close: "*/" } },
+        // Quotes for .string / .asciz, parentheses for memory operands like 0(sp).
+        closeBrackets: { brackets: ["(", '"'] },
+    },
+});
+
+/* ---------- editing commands ---------- */
+
+/** Tab: indents the lines of a multi-line selection, else types an indent. */
+const tabCommand: StateCommand = ({ state, dispatch }) => {
+    const multiline = state.selection.ranges.some(
+        (r) => state.doc.lineAt(r.from).number !== state.doc.lineAt(r.to).number,
+    );
+    if (multiline) return indentMore({ state, dispatch });
+    dispatch(state.update(state.replaceSelection(INDENT), { scrollIntoView: true, userEvent: "input" }));
+    return true;
+};
+
+/** Enter: keeps the line's indentation, and adds a level after a label. */
+const enterCommand: StateCommand = ({ state, dispatch }) => {
+    const changes = state.changeByRange((range) => {
+        const line = state.doc.lineAt(range.from);
+        const before = line.text.slice(0, range.from - line.from);
+        const indent = indentOf(before) + (/:$/.test(before.trimEnd()) ? INDENT : "");
+        const insert = "\n" + indent;
+        return {
+            changes: { from: range.from, to: range.to, insert },
+            range: EditorSelection.cursor(range.from + insert.length),
+        };
+    });
+    dispatch(state.update(changes, { scrollIntoView: true, userEvent: "input" }));
+    return true;
+};
+
+/** The look; the palette comes from the page's `--ed-*` custom properties. */
+const editorTheme = EditorView.theme({
+    "&": { height: "100%", color: "var(--ed-text)", backgroundColor: "transparent" },
+    "&.cm-focused": { outline: "none" },
+    ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit" },
+    ".cm-content": { padding: "12px 0", caretColor: "var(--ed-caret)" },
+    ".cm-line": { padding: "0 14px" },
+    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--ed-caret)" },
+    ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection":
+        { backgroundColor: "var(--ed-sel)" },
+    ".cm-selectionMatch": { backgroundColor: "var(--ed-sel)" },
+});
+
+/** Everything an editor has, but the document. */
+const extensions = [
+    history(),
+    drawSelection(),
+    EditorState.allowMultipleSelections.of(true),
+    EditorState.tabSize.of(4),
+    indentUnit.of(INDENT),
+    EditorView.lineWrapping,
+    asmLanguage,
+    syntaxHighlighting(synStyle),
+    closeBrackets(),
+    search({ top: true }),
+    highlightSelectionMatches(),
+    keymap.of([
+        { key: "Mod-/", run: toggleLineComment },
+        { key: "Tab", run: tabCommand, shift: indentLess },
+        { key: "Enter", run: enterCommand },
+        ...closeBracketsKeymap,
+        ...searchKeymap,
+        ...historyKeymap,
+        ...defaultKeymap,
+    ]),
+    editorTheme,
+    EditorView.contentAttributes.of({
+        "aria-label": "RISC-V assembly editor",
+        spellcheck: "false",
+        autocapitalize: "off",
+        autocorrect: "off",
+    }),
+];
 
 /* ---------- line helpers ---------- */
-
-const lineStartAt = (v: string, i: number): number => v.lastIndexOf("\n", i - 1) + 1;
-const lineEndAt = (v: string, i: number): number => (v.indexOf("\n", i) + 1 || v.length + 1) - 1;
 
 /** The leading run of spaces and tabs. Empty when the line has none. */
 function indentOf(line: string): string {
     const m = /^[ \t]*/.exec(line);
     return m ? m[0] : "";
 }
-
-const OUTDENT_RE = new RegExp("^(\\t| {1," + INDENT.length + "})");
 
 /* ---------- module state ---------- */
 
@@ -159,23 +252,30 @@ type ElfOpener = (name: string, bytes: Uint8Array) => void;
 const instances = new Set<AssemblyView>();
 
 /**
- * The program itself, held here rather than in any one view's textarea: views
- * come and go, and the program has to outlive them. Every view renders this
- * string, and editing one writes back to it.
+ * The program itself, held here rather than in any one view: views come and
+ * go, and the program has to outlive them. Kept as the editor's own document,
+ * so an edit costs no more than the lines it touches; the string is made only
+ * when someone asks for it.
  */
-let program = "";
+let programDoc: Text = Text.of([""]);
+let programText: string | null = "";
 
 /** What the simulation runs. Valid with no assembly view open at all. */
 export function assemblyText(): string {
-    return program;
+    programText ??= programDoc.toString();
+    return programText;
 }
 
 /** Replaces the program and re-renders every open assembly view. */
 export function setAssemblyText(text: string): void {
-    if (text === program) return;
-    program = text;
+    if (text === assemblyText()) return;
+    programDoc = Text.of(text.split(/\r\n?|\n/));
+    programText = text;
     for (const instance of instances) instance.showProgram();
 }
+
+/** Marks an edit copied from the view that made it, so it is not copied back. */
+const mirrored = Annotation.define<boolean>();
 
 let elfOpener: ElfOpener | null = null;
 
@@ -189,9 +289,9 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 /**
- * The assembly editor: a transparent-text `<textarea>` over a `<pre><code>`
- * highlight overlay. Instantiable more than once; every instance edits the
- * one shared program, so an edit in any of them re-runs the simulation.
+ * The assembly editor, a CodeMirror view of the shared program. Instantiable
+ * more than once; every instance edits the one program, so an edit in any of
+ * them shows in the others and re-runs the simulation.
  */
 export class AssemblyView implements ViewInstance {
     readonly root: HTMLElement;
@@ -199,35 +299,16 @@ export class AssemblyView implements ViewInstance {
     readonly primary: boolean;
 
     private readonly ctx: ViewContext;
-    private readonly textarea: HTMLTextAreaElement;
-    private readonly overlay: HTMLElement;
+    private readonly editor: EditorView;
     private readonly menuButtons: HTMLButtonElement[] = [];
     private readonly fileInput: HTMLInputElement;
-
-    private synNode: ChildNode | null = null;
-    private synProbe: Range | null = null;
 
     constructor(view: Extract<View, { type: "assembly" }>, ctx: ViewContext) {
         this.ctx = ctx;
         this.primary = view.primary;
 
         this.root = el("div", "ws-assembly");
-
         const editor = el("div", "editor");
-        const inner = el("div", "editor-inner");
-        const pre = el("pre");
-        pre.setAttribute("aria-hidden", "true");
-        this.overlay = el("code");
-        pre.append(this.overlay);
-
-        this.textarea = el("textarea");
-        this.textarea.spellcheck = false;
-        this.textarea.setAttribute("autocapitalize", "off");
-        this.textarea.setAttribute("autocomplete", "off");
-        this.textarea.setAttribute("aria-label", "RISC-V assembly editor");
-
-        inner.append(pre, this.textarea);
-        editor.append(inner);
 
         const bar = el("div", "ws-assembly__menubar");
         bar.setAttribute("role", "menubar");
@@ -254,256 +335,57 @@ export class AssemblyView implements ViewInstance {
         bar.append(this.fileInput);
 
         this.root.append(bar, editor);
-
-        this.textarea.addEventListener("input", this.onInput);
-        this.textarea.addEventListener("keydown", this.onKeyDown);
         this.fileInput.addEventListener("change", this.onElfChange);
 
+        this.editor = new EditorView({
+            state: this.freshState(),
+            parent: editor,
+        });
         instances.add(this);
-        this.textarea.value = program;
-        this.highlight();
     }
 
+    /** A state on the current program, with no history behind it. */
+    private freshState(): EditorState {
+        return EditorState.create({
+            doc: programDoc,
+            extensions: [...extensions, EditorView.updateListener.of(this.onUpdate)],
+        });
+    }
 
     onRemount(): void {
-        if (!CAN_HIGHLIGHT) return;
-        const node = this.overlay.firstChild;
-        if (node === null) return;
-        if (
-            this.synNode === node &&
-            (this.synProbe === null || this.synProbe.startContainer === node)
-        ) {
-            return;
-        }
-        this.highlight();
+        // Re-parenting can change the size the editor has to fill.
+        this.editor.requestMeasure();
     }
 
     /** Pulls this view back in line with the shared program. */
     showProgram(): void {
-        if (this.textarea.value === program) return;
-        this.textarea.value = program;
-        this.textarea.scrollTop = 0;
-        this.highlight();
+        if (this.editor.state.doc.eq(programDoc)) return;
+        this.editor.setState(this.freshState());
+        this.editor.scrollDOM.scrollTop = 0;
     }
 
     destroy(): void {
-        this.textarea.removeEventListener("input", this.onInput);
-        this.textarea.removeEventListener("keydown", this.onKeyDown);
         this.fileInput.removeEventListener("change", this.onElfChange);
         instances.delete(this);
-        synRanges.delete(this);
-        this.synNode = null;
-        this.synProbe = null;
-        publishHighlights();
+        this.editor.destroy();
         this.root.remove();
     }
 
-    private highlight(): void {
-        // trailing newline so the last empty line still has height
-        const text = this.textarea.value + "\n";
-        this.overlay.textContent = text;
-        if (!CAN_HIGHLIGHT) return;
-
-        const node = this.overlay.firstChild;
-        const perClass = new Map<SynClass, Range[]>();
-        if (node !== null) {
-            for (const m of text.matchAll(RULES)) {
-                const cls = classOf(m);
-                if (cls === null || m.index === undefined) continue;
-                const range = new Range();
-                range.setStart(node, m.index);
-                range.setEnd(node, m.index + m[0].length);
-                let list = perClass.get(cls);
-                if (list === undefined) {
-                    list = [];
-                    perClass.set(cls, list);
-                }
-                list.push(range);
-            }
-        }
-        this.synNode = node;
-        this.synProbe = perClass.values().next().value?.[0] ?? null;
-        synRanges.set(this, perClass);
-        publishHighlights();
-    }
-
-    /* ---------- editing primitives ---------- */
-
-    // Insert via execCommand so the browser's native undo stack survives.
-    private insert(text: string): void {
-        if (!document.execCommand("insertText", false, text)) {
-            const ta = this.textarea;
-            const { selectionStart: a, selectionEnd: b, value: v } = ta;
-            ta.value = v.slice(0, a) + text + v.slice(b);
-            ta.selectionStart = ta.selectionEnd = a + text.length;
-            ta.dispatchEvent(new Event("input"));
-        }
-    }
-
-    // One replacement = one undo step. Selection is restored afterwards.
-    private replaceRange(
-        from: number,
-        to: number,
-        text: string,
-        selA?: number,
-        selB?: number,
-    ): void {
-        this.textarea.setSelectionRange(from, to);
-        this.insert(text);
-        if (selA !== undefined) this.textarea.setSelectionRange(selA, selB ?? selA);
-    }
-
-    /* ---------- block indent / outdent ---------- */
-
-    private shiftLines(dir: number): void {
-        const ta = this.textarea;
-        const v = ta.value;
-        const a = ta.selectionStart;
-        const selEnd = ta.selectionEnd;
-        let b = selEnd;
-        if (b > a && v[b - 1] === "\n") b--; // don't drag in the line after the selection
-
-        const from = lineStartAt(v, a);
-        const to = lineEndAt(v, b);
-        const lines = v.slice(from, to).split("\n");
-
-        let firstDelta = 0;
-        let total = 0;
-        const shifted = lines.map((line: string, i: number): string => {
-            let delta = 0;
-            if (dir > 0) {
-                if (line.length || lines.length === 1) {
-                    line = INDENT + line;
-                    delta = INDENT.length;
-                }
-            } else {
-                const m = OUTDENT_RE.exec(line);
-                if (m) {
-                    line = line.slice(m[0].length);
-                    delta = -m[0].length;
-                }
-            }
-            if (i === 0) firstDelta = delta;
-            total += delta;
-            return line;
-        });
-
-        if (!total) return;
-        const newA = Math.max(from, a + firstDelta);
-        const newB = Math.max(newA, selEnd + total);
-        this.replaceRange(from, to, shifted.join("\n"), newA, newB);
-    }
-
-    /* ---------- line-comment toggle (Ctrl/Cmd + /) ---------- */
-
-    private toggleComment(): void {
-        const ta = this.textarea;
-        const v = ta.value;
-        const a = ta.selectionStart;
-        let b = ta.selectionEnd;
-        if (b > a && v[b - 1] === "\n") b--;
-
-        const from = lineStartAt(v, a);
-        const to = lineEndAt(v, b);
-        const lines = v.slice(from, to).split("\n");
-        const code = lines.filter((l: string): boolean => l.trim() !== "");
-        const off = code.length > 0 && code.every((l: string): boolean => /^\s*#/.test(l));
-
-        const next = lines.map((l: string): string => {
-            if (!l.trim()) return l;
-            if (off) return l.replace(/^(\s*)#\s?/, "$1");
-            const pad = indentOf(l);
-            return pad + "# " + l.slice(pad.length);
-        }).join("\n");
-
-        this.replaceRange(from, to, next, from, from + next.length);
-    }
-
-    /* ---------- listeners ---------- */
-
-    private readonly onInput = (): void => {
-        this.highlight();
-        program = this.textarea.value;
-        // Every view shows the same program, but not this one: rewriting the
-        // textarea the user is typing in would drop the caret.
+    /** Copies this view's edits to the program and to every other view. */
+    private readonly onUpdate = (update: ViewUpdate): void => {
+        if (!update.docChanged) return;
+        if (update.transactions.some((tr) => tr.annotation(mirrored))) return;
+        programDoc = update.state.doc;
+        programText = null;
         for (const other of instances) {
-            if (other !== this) other.showProgram();
+            if (other === this) continue;
+            // Each view keeps its own undo history, of its own edits.
+            other.editor.dispatch({
+                changes: update.changes,
+                annotations: [mirrored.of(true), Transaction.addToHistory.of(false)],
+            });
         }
         this.ctx.requestRun(false);
-    };
-
-    private readonly onKeyDown = (e: KeyboardEvent): void => {
-        const ta = this.textarea;
-        const { selectionStart: a, selectionEnd: b, value: v } = ta;
-        const collapsed = a === b;
-        const from = lineStartAt(v, a);
-        const beforeCare = v.slice(from, a);
-        const next: string | undefined = v[a];
-
-        /* Ctrl/Cmd + /  — toggle line comment */
-        if ((e.ctrlKey || e.metaKey) && e.key === "/") {
-            e.preventDefault();
-            this.toggleComment();
-            return;
-        }
-
-        /* Tab / Shift+Tab */
-        if (e.key === "Tab") {
-            e.preventDefault();
-            const multiline = v.slice(a, b).includes("\n");
-            if (e.shiftKey || multiline) this.shiftLines(e.shiftKey ? -1 : 1);
-            else this.insert(INDENT);
-            return;
-        }
-
-        /* Enter: keep indentation; add a level after a label line */
-        if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            const indent = indentOf(beforeCare);
-            const label = /:$/.test(beforeCare.trimEnd());
-            this.insert("\n" + indent + (label ? INDENT : ""));
-            return;
-        }
-
-        /* Quotes (for .string / .asciz): open a pair or step over the closer */
-        if (collapsed && e.key === '"') {
-            e.preventDefault();
-            if (next === '"') {
-                ta.setSelectionRange(a + 1, a + 1);
-            } else {
-                this.insert('""');
-                ta.setSelectionRange(a + 1, a + 1);
-            }
-            return;
-        }
-
-        /* Parentheses for memory operands like 0(sp) */
-        if (collapsed && e.key === "(" && !/[\w$]/.test(next ?? "")) {
-            e.preventDefault();
-            this.insert("()");
-            ta.setSelectionRange(a + 1, a + 1);
-            return;
-        }
-        if (collapsed && e.key === ")" && next === ")") {
-            e.preventDefault();
-            ta.setSelectionRange(a + 1, a + 1);
-            return;
-        }
-
-        /* Backspace: eat a whole indent unit, or an empty pair */
-        if (collapsed && e.key === "Backspace") {
-            if (beforeCare.length && /^[ \t]+$/.test(beforeCare)) {
-                e.preventDefault();
-                const n = beforeCare.length % INDENT.length || INDENT.length;
-                this.replaceRange(a - n, a, "");
-                return;
-            }
-            const prev: string | undefined = v[a - 1];
-            if ((prev === "(" && next === ")") || (prev === '"' && next === '"')) {
-                e.preventDefault();
-                this.replaceRange(a - 1, a + 1, "");
-            }
-        }
     };
 
     /** The menubar's fold-out menus. A new menu is one more entry here. */
