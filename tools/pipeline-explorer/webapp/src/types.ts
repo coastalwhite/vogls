@@ -11,13 +11,12 @@ export const ALL_DATA_POINTS =
 /** Mirrors `PAGE_CYCLES` in the Rust: cycles in every page but the last. */
 export const PAGE_CYCLES = 4096;
 const PAGE_SHIFT = 12;
-const PAGE_MASK = PAGE_CYCLES - 1;
 
 export type PipelineData = {
 	kind: "pipeline";
 	/**
 	 * Per page, one array per stage with one slot per cycle of the page.
-	 * Read a cell with `slotAt`.
+	 * Read through `pipelinePages`.
 	 */
 	pages: Uint32Array[][];
 	keys: string[];
@@ -27,17 +26,51 @@ export type PipelineData = {
 };
 
 /**
- * The slot `stage` held at `cycle`: `0` when idle, `n` for instruction
- * `n - 1`. Cycles outside the trace read as idle.
+ * One page of pipeline data, cut down to the cycles a caller asked for.
+ * Entries `lo..hi` of every stage array are in range; entry `k` is cycle
+ * `start + k`.
  */
-export function slotAt(
+export type PipelinePageSlice = {
+	/** Which page this is. */
+	index: number;
+	/** The cycle of entry 0. */
+	start: number;
+	lo: number;
+	hi: number;
+	/**
+	 * One array per stage. An entry is the slot the stage held: `0` when
+	 * idle, `n` for instruction `n - 1`.
+	 */
+	stages: Uint32Array[];
+};
+
+/**
+ * The pages of `pipeline` covering cycles `from..to` (half-open), in order,
+ * each cut to the part in range. Cycles outside the trace have no page.
+ *
+ * This is the only way views read pipeline data, so where pages come from
+ * can change without touching them.
+ */
+export function* pipelinePages(
 	pipeline: PipelineData,
-	stage: number,
-	cycle: number,
-): number {
-	const page = pipeline.pages[cycle >>> PAGE_SHIFT];
-	if (page === undefined) return 0;
-	return page[stage]?.[cycle & PAGE_MASK] ?? 0;
+	from: number,
+	to: number,
+): Generator<PipelinePageSlice> {
+	const lo = Math.max(0, Math.floor(from));
+	const hi = Math.min(pipeline.cycles, Math.ceil(to));
+	if (lo >= hi) return;
+	for (let index = lo >>> PAGE_SHIFT; index <= (hi - 1) >>> PAGE_SHIFT; index++) {
+		const stages = pipeline.pages[index];
+		if (stages === undefined) continue;
+		const start = index << PAGE_SHIFT;
+		yield {
+			index,
+			start,
+			lo: Math.max(lo, start) - start,
+			hi: Math.min(hi, start + PAGE_CYCLES) - start,
+			stages,
+		};
+	}
 }
 
 /** The register file over the cycles of one page. */
@@ -58,36 +91,35 @@ export type RegistersData = {
 };
 
 /**
- * The value of register `reg` at `cycle`.
- *
- * A binary search over the change list of the page holding `cycle`.
+ * The value of every register at `cycle`, in register order: one page is
+ * looked up, and each register found in it by a binary search over its
+ * change list. Past the end of the trace the registers keep their last
+ * values; with no pages at all they read zero.
  */
-export function registerAt(
-	regs: RegistersData,
-	reg: number,
-	cycle: number,
-): number {
-	if (regs.pages.length === 0) return 0;
-	const want = Math.max(0, cycle);
-	// Past the end, the register keeps the last value it had.
+export function registersAt(regs: RegistersData, cycle: number): Uint32Array {
+	const out = new Uint32Array(regs.names.length);
+	if (regs.pages.length === 0) return out;
+	const want = Math.max(0, Math.floor(cycle));
 	const page = regs.pages[Math.min(want >>> PAGE_SHIFT, regs.pages.length - 1)];
-	const at = page.changeCycles[reg];
-	const values = page.values[reg];
-	if (at === undefined || values === undefined || at.length === 0) return 0;
-
-	let lo = 0;
-	let hi = at.length - 1;
-	let found = -1;
-	while (lo <= hi) {
-		const mid = (lo + hi) >>> 1;
-		if (at[mid] <= want) {
-			found = mid;
-			lo = mid + 1;
-		} else {
-			hi = mid - 1;
+	for (let reg = 0; reg < out.length; reg++) {
+		const at = page.changeCycles[reg];
+		const values = page.values[reg];
+		if (at === undefined || values === undefined) continue;
+		let lo = 0;
+		let hi = at.length - 1;
+		let found = -1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >>> 1;
+			if (at[mid] <= want) {
+				found = mid;
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
 		}
+		if (found >= 0) out[reg] = values[found];
 	}
-	return found < 0 ? 0 : values[found] >>> 0;
+	return out;
 }
 
 /** Where the assembler put every label. Parallel arrays, sorted by address. */
