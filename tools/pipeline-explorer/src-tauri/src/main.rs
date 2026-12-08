@@ -6,6 +6,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::ops::ControlFlow;
+
 use pipeline_explorer::{
     Core, DataPage, DataPoints, Hazard3, Hazard3Config, Header, HeaderData, Ibex, IbexConfig,
     Neorv32, PageData, PicoRV32Config, PicoRv32, RV32IM, TraceError, TraceSink, disassembly,
@@ -99,18 +101,21 @@ fn page_json(page: DataPage) -> Value {
 /// Sends the header and the pages to the webapp as the run produces them.
 struct ChannelSink<'a>(&'a Channel<Value>);
 
+/// A failed send means the window is gone: nothing is left to run for, so
+/// it cancels the run.
 impl TraceSink for ChannelSink<'_> {
-    fn header(&mut self, header: Header) {
-        // A failed send means the window is gone; the run is wasted, but
-        // nothing is left to tell.
-        let _ = self
-            .0
-            .send(json!({ "kind": "header", "header": header_json(header) }));
+    fn header(&mut self, header: Header) -> ControlFlow<()> {
+        send(self.0, json!({ "kind": "header", "header": header_json(header) }))
     }
-    fn page(&mut self, page: DataPage) {
-        let _ = self
-            .0
-            .send(json!({ "kind": "page", "page": page_json(page) }));
+    fn page(&mut self, page: DataPage) -> ControlFlow<()> {
+        send(self.0, json!({ "kind": "page", "page": page_json(page) }))
+    }
+}
+
+fn send(channel: &Channel<Value>, event: Value) -> ControlFlow<()> {
+    match channel.send(event) {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(_) => ControlFlow::Break(()),
     }
 }
 
