@@ -12,7 +12,7 @@ const BOOT: u32 = 0x0000_0000;
 /// The states of `cpu_state`, from its most significant one-hot bit down.
 const STATES: [&str; 8] = ["TR", "IF", "L1", "L2", "EX", "SH", "ST", "LD"];
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PicoRV32Config {
     pub enable_mul: bool,
     pub enable_div: bool,

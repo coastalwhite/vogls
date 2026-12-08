@@ -53,7 +53,7 @@ impl Description {
 
 /// The data the caller asks for, as a bitset. A request is a wish: a core
 /// that cannot produce a point simply leaves it out of the result.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct DataPoints(u32);
 
 impl DataPoints {
@@ -245,11 +245,14 @@ impl PipelineTrace {
     }
 }
 
+/// The bounds on the associated types let a compiled design be cached and
+/// shared between runs, on any thread; see `compile_cached`.
 pub trait Core {
-    type Design;
-    type State;
-    /// Configuration of the core.
-    type Params;
+    type Design: Send + Sync + 'static;
+    /// Copied from the state as compiled at the start of every run.
+    type State: Clone + Send + Sync + 'static;
+    /// Configuration of the core. A design is compiled once per value.
+    type Params: Clone + Eq + Send + Sync + 'static;
 
     fn description(&self, params: &Self::Params) -> Description;
 
@@ -322,6 +325,16 @@ fn to_bits(bytes: &[u8]) -> Bits {
 pub struct Sim {
     state: DesignState,
     world: NeverWorld,
+}
+
+impl Clone for Sim {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            // Holds nothing: output goes nowhere and input is empty.
+            world: NeverWorld,
+        }
+    }
 }
 
 /// A compiled testbench, with the signals every testbench has.

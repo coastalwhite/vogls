@@ -10,7 +10,7 @@ use crate::program::ProgramSections;
 /// Ibex fetches its first instruction from `boot_addr_i + 0x80`.
 const BOOT: u32 = 0x0000_0080;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IbexConfig {
     pub wb_stage: bool,
 }
