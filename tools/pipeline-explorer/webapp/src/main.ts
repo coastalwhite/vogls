@@ -15,11 +15,15 @@ import type { WorkerReply, WorkerRequest } from "./wasm/trace-worker.ts";
 
 import { pipelineSvg } from "./svg.ts";
 import { pagePool } from "./pool/pool.ts";
+import { installPoolVisualizer } from "./pool/visualizer.ts";
 import { Workspace } from "./layout/workspace.ts";
 import type { CycleRange } from "./layout/types.ts";
 import { assemblyText, setAssemblyText, setElfOpener } from "./views/assembly.ts";
 import { anyPipelineView } from "./views/pipeline.ts";
 import { registerPopover } from "./menu.ts";
+
+// Typing `visualizeBufferPool` in the console shows what the pool holds.
+installPoolVisualizer(pagePool);
 
 let pending = 0;
 let cycles: CycleRange = { start: 0, end: 0 };

@@ -42,6 +42,11 @@ export class Lru<K, V> {
         return this.entries.delete(key);
     }
 
+    /** Every key, least recently used first. */
+    keys(): K[] {
+        return [...this.entries.keys()];
+    }
+
     /** Drops every entry `keep` says no to. */
     retain(keep: (key: K) => boolean) {
         for (const key of [...this.entries.keys()]) {

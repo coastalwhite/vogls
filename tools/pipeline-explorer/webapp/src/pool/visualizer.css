@@ -1,0 +1,197 @@
+/*
+ * The buffer pool overlay: a workspace frame (rounded, bordered, a titlebar
+ * on the code background) in the site's dark palette, whatever the page's
+ * own scheme is.
+ */
+.pool-viz {
+    --text: #9ca3af;
+    --text-h: #f3f4f6;
+    --bg: #16171d;
+    --border: #2e303a;
+    --code-bg: #1f2028;
+    --accent: #c084fc;
+    --accent-bg: rgba(192, 132, 252, 0.15);
+    --shadow:
+      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
+
+    /* Where a page is, in the stage colours of the pipeline. */
+    --pool-both: #7fc89a;
+    --pool-client: #6db4d9;
+    --pool-decoded: #b3a3df;
+    --pool-inflight: #d8c46a;
+    --pool-stored: #3a3d4a;
+
+    position: fixed;
+    top: 0.5rem;
+    right: 0.5rem;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 1rem);
+    overflow: hidden;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    box-shadow: var(--shadow);
+    font-family: var(--sans);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color-scheme: dark;
+}
+
+.pool-viz__chrome {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 0 0 auto;
+    height: 1.75rem;
+    padding: 0 0.25rem 0 0.6rem;
+    background: var(--code-bg);
+    border-bottom: 1px solid var(--border);
+    user-select: none;
+}
+
+.pool-viz__title {
+    flex: 1;
+    font-family: var(--heading);
+    color: var(--text-h);
+}
+
+/* As a frame's menu button: faint until it is pointed at. */
+.pool-viz__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    padding: 0;
+    font: inherit;
+    font-size: 0.8rem;
+    line-height: 1;
+    color: var(--text);
+    opacity: 0.55;
+    background: none;
+    border: none;
+    border-radius: 0.25rem;
+    cursor: pointer;
+}
+
+.pool-viz__close:hover,
+.pool-viz__close:focus-visible {
+    color: var(--text-h);
+    opacity: 1;
+    background: var(--accent-bg);
+}
+
+.pool-viz__close:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.pool-viz__body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.6rem 0.7rem 0.7rem;
+    overflow-y: auto;
+}
+
+/* One block per side of the pool: name, how full, and its counters. */
+.pool-viz__caches {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 0.1rem 0.6rem;
+}
+
+.pool-viz__name {
+    font-family: var(--heading);
+    color: var(--text-h);
+}
+
+.pool-viz__meter {
+    height: 0.3rem;
+    overflow: hidden;
+    background: var(--border);
+    border-radius: 0.15rem;
+}
+
+.pool-viz__meter > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    border-radius: inherit;
+}
+
+.pool-viz__num {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-h);
+}
+
+.pool-viz__counters {
+    grid-column: 2 / -1;
+    margin-bottom: 0.25rem;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+
+.pool-viz__legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.75rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border);
+}
+
+.pool-viz__legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.pool-viz__group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.pool-viz__group-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.pool-viz__group-name {
+    font-family: var(--heading);
+    color: var(--text-h);
+}
+
+.pool-viz__group-count {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+
+.pool-viz__empty {
+    font-style: italic;
+}
+
+.pool-viz__grid {
+    display: grid;
+    gap: 1px;
+}
+
+.pool-viz__cell {
+    width: 6px;
+    height: 6px;
+    border-radius: 1px;
+}
+
+.pool-viz__cell[data-state="both"] { background: var(--pool-both); }
+.pool-viz__cell[data-state="client"] { background: var(--pool-client); }
+.pool-viz__cell[data-state="decoded"] { background: var(--pool-decoded); }
+.pool-viz__cell[data-state="inflight"] { background: var(--pool-inflight); }
+.pool-viz__cell[data-state="stored"] { background: var(--pool-stored); }
+/* Not stored: never was, or its trace was dropped. */
+.pool-viz__cell[data-state="missing"] { box-shadow: inset 0 0 0 1px var(--border); }

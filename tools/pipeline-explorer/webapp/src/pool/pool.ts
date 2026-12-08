@@ -6,7 +6,14 @@
  * read the pages in view without waiting on the worker.
  */
 import { Lru } from "./lru.ts";
-import type { Page, PageKey, PageKind, PoolReply, PoolRequest } from "./protocol.ts";
+import type {
+    Page,
+    PageKey,
+    PageKind,
+    PoolReply,
+    PoolRequest,
+    PoolWorkerState,
+} from "./protocol.ts";
 import { keyString, traceOfKey } from "./protocol.ts";
 
 /** Pages kept on this side of the pool. */
@@ -19,6 +26,20 @@ export class MissingPage extends Error {
         this.name = "MissingPage";
     }
 }
+
+/** Both sides of the pool, for the visualizer. */
+export type PoolState = {
+    /** `null` until the worker has first reported. */
+    worker: PoolWorkerState | null;
+    /** Keys of the pages on this side, least recently used first. */
+    client: string[];
+    clientCapacity: number;
+    /** Keys asked of the worker and not answered yet. */
+    inflight: string[];
+    /** Reads answered from this side, and those that were not. */
+    clientHits: number;
+    clientMisses: number;
+};
 
 export class PagePool {
     private readonly worker: Worker;
@@ -33,6 +54,12 @@ export class PagePool {
     private readonly listeners = new Set<() => void>();
     /** Pages `peek` asked for; their arrival is announced to listeners. */
     private readonly peeked = new Set<string>();
+
+    /** Who is watching the pool's state; the worker only reports meanwhile. */
+    private readonly observers = new Set<() => void>();
+    private workerState: PoolWorkerState | null = null;
+    private clientHits = 0;
+    private clientMisses = 0;
 
     constructor(worker: Worker) {
         this.worker = worker;
@@ -55,13 +82,19 @@ export class PagePool {
         const k = keyString(key);
         this.post({ kind: "store", key: k, page });
         this.cache.set(k, page);
+        this.changed();
     }
 
     /** The page, from this side if it is here and from the worker if not. */
     get<K extends PageKind>(key: PageKey & { kind: K }): Promise<Page<K>> {
         const k = keyString(key);
         const hit = this.cache.get(k);
-        if (hit !== undefined) return Promise.resolve(hit as Page<K>);
+        if (hit !== undefined) {
+            this.clientHits += 1;
+            this.changed();
+            return Promise.resolve(hit as Page<K>);
+        }
+        this.clientMisses += 1;
         let pending = this.inflight.get(k);
         if (pending === undefined) {
             const id = this.nextId++;
@@ -71,6 +104,7 @@ export class PagePool {
             this.inflight.set(k, pending);
             this.post({ kind: "get", id, key: k });
         }
+        this.changed();
         return pending as Promise<Page<K>>;
     }
 
@@ -81,7 +115,11 @@ export class PagePool {
     peek<K extends PageKind>(key: PageKey & { kind: K }): Page<K> | undefined {
         const k = keyString(key);
         const hit = this.cache.get(k);
-        if (hit !== undefined) return hit as Page<K>;
+        if (hit !== undefined) {
+            this.clientHits += 1;
+            this.changed();
+            return hit as Page<K>;
+        }
         if (!this.peeked.has(k)) {
             this.peeked.add(k);
             // A page that cannot be had is not waited for; whoever peeked
@@ -108,20 +146,63 @@ export class PagePool {
         for (const k of [...this.peeked]) {
             if (traceOfKey(k) === trace) this.peeked.delete(k);
         }
+        this.changed();
+    }
+
+    /**
+     * Calls `observer` whenever the pool's `state()` may have changed, which
+     * can be many times a frame: read it when it is drawn, not on each call.
+     * While anyone observes, the worker reports its side as well.
+     */
+    observe(observer: () => void): () => void {
+        this.observers.add(observer);
+        if (this.observers.size === 1) this.post({ kind: "watch", on: true });
+        observer();
+        return () => {
+            if (!this.observers.delete(observer)) return;
+            if (this.observers.size === 0) {
+                this.post({ kind: "watch", on: false });
+                this.workerState = null;
+            }
+        };
+    }
+
+    /** What both sides of the pool hold now. */
+    state(): PoolState {
+        return {
+            worker: this.workerState,
+            client: this.cache.keys(),
+            clientCapacity: this.cache.capacity,
+            inflight: [...this.inflight.keys()],
+            clientHits: this.clientHits,
+            clientMisses: this.clientMisses,
+        };
+    }
+
+    private changed() {
+        for (const observer of this.observers) observer();
     }
 
     private onReply(reply: PoolReply) {
+        if (reply.kind === "state") {
+            if (this.observers.size === 0) return;
+            this.workerState = reply.state;
+            this.changed();
+            return;
+        }
         const waiter = this.waiting.get(reply.id);
         if (waiter === undefined) return;
         this.waiting.delete(reply.id);
         this.inflight.delete(waiter.key);
         if (reply.kind === "missing") {
             waiter.reject(new MissingPage(waiter.key));
+            this.changed();
             return;
         }
         // A page of a trace dropped while it was on its way is not kept.
         if (!this.isDropped(waiter.key)) this.cache.set(waiter.key, reply.page);
         waiter.resolve(reply.page);
+        this.changed();
         if (this.peeked.delete(waiter.key)) {
             for (const listener of this.listeners) listener();
         }
