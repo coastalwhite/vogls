@@ -507,7 +507,9 @@ main #central {
 }
 #errorDismissBtn:hover { border-color: var(--error); }
 
-/* Editor Styling */
+/* Editor Styling
+   .editor holds a CodeMirror view, whose .cm-scroller is what scrolls; the
+   rest of its look is the theme in views/assembly.ts. */
 .editor {
     position: relative;
     font: 13px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -515,10 +517,12 @@ main #central {
     background: var(--ed-bg); border:1px solid var(--ed-border); border-radius:6px;
     width: 100%;
     flex: 1;
-    /* Without this, `min-height: auto` lets the <pre>'s full content height
-       win over the flex share and the editor grows instead of scrolling. */
+    /* Without this, `min-height: auto` lets the editor's content height win
+       over the flex share and the editor grows instead of scrolling. */
     min-height: 0;
-    overflow-y: auto;
+    overflow: hidden;
+}
+.editor .cm-scroller {
     /* Reserve the gutter so the wrapped text doesn't reflow at the moment the
        scrollbar appears. */
     scrollbar-gutter: stable;
@@ -529,49 +533,32 @@ main #central {
 /* WebKit/Blink ignore the standard properties above, so repeat for them.
    Transparent track + inset-padded thumb keeps the bar inside the editor
    instead of reading as a separate UI element bolted to the edge. */
-.editor::-webkit-scrollbar { width: 10px; height: 10px; }
-.editor::-webkit-scrollbar-track { background: transparent; }
-.editor::-webkit-scrollbar-thumb {
+.editor .cm-scroller::-webkit-scrollbar { width: 10px; height: 10px; }
+.editor .cm-scroller::-webkit-scrollbar-track { background: transparent; }
+.editor .cm-scroller::-webkit-scrollbar-thumb {
     background: var(--ed-scroll-thumb);
     border-radius: 6px;
     border: 2px solid transparent;
     background-clip: content-box;
 }
-.editor::-webkit-scrollbar-thumb:hover { background: var(--ed-scroll-thumb-h); background-clip: content-box; }
-.editor::-webkit-scrollbar-corner { background: transparent; }
-/* The textarea's containing block. This has to be an in-flow element rather
-   than .editor itself: .editor is the scroll container, so `inset: 0` there
-   would size the textarea to the scrollport instead of the scrolled content,
-   and the two layers would diverge as soon as the file overflows. */
-.editor-inner {
-    position: relative;
-    min-height: 100%;
+.editor .cm-scroller::-webkit-scrollbar-thumb:hover { background: var(--ed-scroll-thumb-h); background-clip: content-box; }
+.editor .cm-scroller::-webkit-scrollbar-corner { background: transparent; }
+
+/* The search panel (Mod-F), in the editor's palette rather than CodeMirror's
+   light default. */
+.editor .cm-panels {
+    color: var(--ed-text);
+    background: var(--ed-bg);
+    border-color: var(--ed-border);
 }
-.editor pre,
-.editor textarea {
-    /* every one of these must match exactly, or the caret drifts */
-    box-sizing: border-box;
-    margin: 0;
-    padding: 12px 14px;
-    border: 0;
+.editor .cm-panels input,
+.editor .cm-panels button {
     font: inherit;
-    letter-spacing: inherit;
-    tab-size: inherit;
-    white-space: pre-wrap;
-    word-break: break-word;
-    overflow-wrap: break-word;
-}
-/* UA stylesheet sets `code { font-family: monospace }`, which would give
-   <code> different glyph metrics than the textarea and drift the caret. */
-.editor code { font: inherit; }
-.editor pre { pointer-events: none; color: var(--ed-text); min-height: 100%; }
-.editor textarea {
-    position: absolute; inset: 0;   /* fills .editor-inner, not the scrollport */
-    resize: none; overflow: hidden;
+    color: inherit;
     background: transparent;
-    color: transparent;          /* text is drawn by the <pre> underneath */
-    caret-color: var(--ed-caret);
-    outline: none;
+    border: 1px solid var(--ed-border);
+    border-radius: 4px;
+    background-image: none;
 }
-/* Translucent so the highlighted text below shows through the selection. */
-.editor textarea::selection { background: var(--ed-sel); }
+.editor .cm-searchMatch { background: var(--ed-sel); outline: 1px solid var(--ed-border); }
+.editor .cm-searchMatch-selected { background: var(--accent-bg); }
