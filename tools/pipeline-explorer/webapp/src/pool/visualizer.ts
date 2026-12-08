@@ -14,11 +14,10 @@ const COLUMNS = 48;
 
 /** Where a page is, from most to least at hand. Colours are in the CSS. */
 const STATES = {
-    both: "main + pool LRU",
-    client: "main LRU",
-    decoded: "pool LRU",
+    client: "decoded (main LRU)",
     inflight: "requested",
-    stored: "stored only",
+    compressing: "compressing",
+    stored: "compressed only",
 } as const;
 type CellState = keyof typeof STATES;
 
@@ -42,6 +41,20 @@ function parseKey(key: string): { trace: number; kind: string; index: number } {
 /** Position in an LRU list (least recent first) as "k of n", 1 = next out. */
 function ranks(keys: string[]): Map<string, string> {
     return new Map(keys.map((k, i) => [k, `${i + 1} of ${keys.length}`]));
+}
+
+/** A byte count, in B, kB or MB, to two or three significant figures. */
+function formatBytes(bytes: number): string {
+    if (bytes < 1000) return `${bytes} B`;
+    const [value, unit] = bytes < 1e6 ? [bytes / 1e3, "kB"] : [bytes / 1e6, "MB"];
+    return `${value.toFixed(value < 10 ? 1 : 0)} ${unit}`;
+}
+
+/** A row of the bytes table: what is counted, how much, and of what. */
+function bytesRow(name: string, bytes: number, note: string, title: string): HTMLElement[] {
+    const label = el("span", "pool-viz__name", name);
+    label.title = title;
+    return [label, el("span", "pool-viz__num", formatBytes(bytes)), el("span", "pool-viz__note", note)];
 }
 
 function cell(state: CellState | "missing", title?: string): HTMLElement {
@@ -127,29 +140,54 @@ class PoolVisualizer {
 
     private draw(state: PoolState) {
         const worker = state.worker;
-        const decoded = new Set(worker?.decoded ?? []);
         const client = new Set(state.client);
         const inflight = new Set(state.inflight);
-        const decodedRank = ranks(worker?.decoded ?? []);
+        const compressing = new Set(worker?.compressing ?? []);
+        const decompressing = new Set(worker?.decompressing ?? []);
         const clientRank = ranks(state.client);
 
         const caches = el("div", "pool-viz__caches");
         caches.append(
             ...cacheRows(
-                "Pool",
-                worker?.decoded.length ?? 0,
-                worker?.capacity ?? null,
-                worker === null
-                    ? "waiting for the worker\u2026"
-                    : `${worker.hits} hits \u00b7 ${worker.misses} decodes \u00b7 ${worker.stored.length} stored`,
-            ),
-            ...cacheRows(
                 "Main",
                 state.client.length,
                 state.clientCapacity,
-                `${state.clientHits} hits \u00b7 ${state.clientMisses} misses \u00b7 ${state.inflight.length} in flight`,
+                `${state.clientHits} hits \u00b7 ${state.clientMisses} misses \u00b7 ${state.inflight.length} in flight`
+                    + (worker === null ? "" : ` \u00b7 ${worker.decompressions} decompressions`),
             ),
         );
+
+        const bytes = el("div", "pool-viz__bytes");
+        if (worker !== null) {
+            const pages = (n: number) => `${n} page${n === 1 ? "" : "s"}`;
+            const ratio = worker.compressedBytes === 0
+                ? ""
+                : ` \u00b7 ${(worker.compressedRawBytes / worker.compressedBytes).toFixed(0)}\u00d7 smaller`;
+            const decoded = state.clientBytes + worker.compressingBytes;
+            const transient = worker.compressingBytes === 0
+                ? ""
+                : ` + ${formatBytes(worker.compressingBytes)} compressing`;
+            bytes.append(
+                ...bytesRow(
+                    "Uncompressed",
+                    worker.compressedRawBytes + worker.compressingBytes,
+                    pages(worker.stored.length),
+                    "Every page stored, as it would take up decoded",
+                ),
+                ...bytesRow(
+                    "Compressed",
+                    worker.compressedBytes,
+                    `${pages(worker.compressedPages)}${ratio}`,
+                    "The compressed forms the pool holds",
+                ),
+                ...bytesRow(
+                    "Active",
+                    worker.compressedBytes + decoded,
+                    `compressed + ${formatBytes(state.clientBytes)} main decoded${transient}`,
+                    "Held now: the compressed forms, the main thread's decoded pages, and pages the worker has yet to compress",
+                ),
+            );
+        }
 
         const legend = el("div", "pool-viz__legend");
         for (const [state, label] of Object.entries(STATES) as [CellState, string][]) {
@@ -171,7 +209,9 @@ class PoolVisualizer {
             group.pages.set(index, key);
         }
 
-        const children: HTMLElement[] = [caches, legend];
+        const children: HTMLElement[] = [caches];
+        if (worker !== null) children.push(bytes);
+        children.push(legend);
         const sorted = [...groups.values()].sort((a, b) =>
             a.trace - b.trace || a.kind.localeCompare(b.kind)
         );
@@ -194,19 +234,18 @@ class PoolVisualizer {
                     grid.append(cell("missing", `${what}\nnot stored`));
                     continue;
                 }
-                const where: CellState = client.has(key) && decoded.has(key)
-                    ? "both"
-                    : client.has(key)
+                const where: CellState = client.has(key)
                     ? "client"
-                    : decoded.has(key)
-                    ? "decoded"
                     : inflight.has(key)
                     ? "inflight"
+                    : compressing.has(key)
+                    ? "compressing"
                     : "stored";
                 const notes = [what];
                 if (clientRank.has(key)) notes.push(`main LRU ${clientRank.get(key)} (1 = next out)`);
-                if (decodedRank.has(key)) notes.push(`pool LRU ${decodedRank.get(key)} (1 = next out)`);
                 if (inflight.has(key)) notes.push("requested from the pool");
+                if (decompressing.has(key)) notes.push("being decompressed");
+                if (compressing.has(key)) notes.push("being compressed");
                 grid.append(cell(where, notes.join("\n")));
             }
             block.append(head, grid);

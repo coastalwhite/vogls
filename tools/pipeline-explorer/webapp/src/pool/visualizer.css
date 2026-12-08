@@ -15,10 +15,9 @@
       rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
 
     /* Where a page is, in the stage colours of the pipeline. */
-    --pool-both: #7fc89a;
-    --pool-client: #6db4d9;
-    --pool-decoded: #b3a3df;
+    --pool-client: #7fc89a;
     --pool-inflight: #d8c46a;
+    --pool-compressing: #d98ac3;
     --pool-stored: #3a3d4a;
 
     position: fixed;
@@ -130,9 +129,29 @@
     color: var(--text-h);
 }
 
+/* Under a cache's meter, or on its own row after a name. */
 .pool-viz__counters {
     grid-column: 2 / -1;
     margin-bottom: 0.25rem;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Byte totals: name, amount, and what it is made of. */
+.pool-viz__bytes {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    align-items: baseline;
+    gap: 0.1rem 0.6rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border);
+}
+
+.pool-viz__bytes > .pool-viz__num {
+    text-align: right;
+}
+
+.pool-viz__note {
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
 }
@@ -188,10 +207,9 @@
     border-radius: 1px;
 }
 
-.pool-viz__cell[data-state="both"] { background: var(--pool-both); }
 .pool-viz__cell[data-state="client"] { background: var(--pool-client); }
-.pool-viz__cell[data-state="decoded"] { background: var(--pool-decoded); }
 .pool-viz__cell[data-state="inflight"] { background: var(--pool-inflight); }
+.pool-viz__cell[data-state="compressing"] { background: var(--pool-compressing); }
 .pool-viz__cell[data-state="stored"] { background: var(--pool-stored); }
 /* Not stored: never was, or its trace was dropped. */
 .pool-viz__cell[data-state="missing"] { box-shadow: inset 0 0 0 1px var(--border); }
