@@ -16,5 +16,10 @@ vogls = { workspace = true }
 trva = { workspace = true }
 wasm-bindgen = "=0.2.114"
 
+[features]
+# Compile designs to native code with Cranelift instead of to bytecode, for the
+# desktop app in `src-tauri`. The wasm build keeps bytecode.
+native = ["vogls/native"]
+
 [lints]
 workspace = true

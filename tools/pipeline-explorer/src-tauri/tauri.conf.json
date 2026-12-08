@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pipeline Explorer",
+  "version": "0.1.0",
+  "identifier": "dev.vogls.pipeline-explorer",
+  "build": {
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../webapp/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Pipeline Explorer",
+        "width": 1400,
+        "height": 900
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png"]
+  }
+}

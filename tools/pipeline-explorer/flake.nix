@@ -54,7 +54,24 @@
 
                 fusesoc
                 haskellPackages.sv2v
+
+                # The Tauri desktop app in `src-tauri`.
+                pkg-config
+                openssl
+                glib-networking
+                webkitgtk_4_1
+                gtk3
+                libsoup_3
               ];
+              # GTK reads the desktop's fonts and scaling through these schemas;
+              # without them the app falls back to tiny default sizes. Baked
+              # into the binary by `src-tauri/build.rs`.
+              PIPELINE_EXPLORER_GSETTINGS_DIRS = builtins.concatStringsSep ":" [
+                "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}"
+                "${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}"
+              ];
+              # WebKitGTK cannot load https without the gio modules.
+              GIO_MODULE_DIR = "${pkgs.glib-networking}/lib/gio/modules/";
             };
             packages.wasm = rustPlatform.buildRustPackage {
               name = "pipeline-explorer-wasm";

@@ -381,6 +381,11 @@ impl Testbench {
             rounds: 2,
             flags: OptFlags::ALL,
         });
+        #[cfg(feature = "native")]
+        let (design, state) = design
+            .to_cranelift()
+            .map_err(|_| TraceError::Build("failed to compile with cranelift"))?;
+        #[cfg(not(feature = "native"))]
         let (design, state) = design
             .to_bytecode()
             .map_err(|_| TraceError::Build("failed to convert to bytecode"))?;

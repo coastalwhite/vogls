@@ -12,6 +12,7 @@ import {
     traceFromHeader,
 } from "./types.ts";
 import type { WorkerReply, WorkerRequest } from "./wasm/trace-worker.ts";
+import { isTauri, NativeBackend } from "./native-backend.ts";
 
 import { pipelineSvg } from "./svg.ts";
 import { pagePool } from "./pool/pool.ts";
@@ -87,9 +88,12 @@ function setCycleRange(next: CycleRange) {
     workspace.broadcastCycle(cycles);
 }
 
-const worker = new Worker(new URL("./wasm/trace-worker.ts", import.meta.url), {
-    type: "module",
-});
+// In the desktop app the simulator runs natively; on the web, in wasm.
+const worker = isTauri()
+    ? new NativeBackend()
+    : new Worker(new URL("./wasm/trace-worker.ts", import.meta.url), {
+          type: "module",
+      });
 function postToWorker(request: WorkerRequest) {
     worker.postMessage(request);
 }
