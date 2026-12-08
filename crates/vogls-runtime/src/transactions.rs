@@ -1,26 +1,39 @@
+use vogls_utils::Bitset;
+use vogls_utils::TableKey;
+use vogls_utils::retain::retain_vec_end;
+
 use crate::RtSignalKey;
 
 /// A container to track which signals have received updates.
 ///
 /// The container consists of a vector split into two slices:
-/// - Commited: sorted deduplicated slice
-/// - Uncommited: unsorted non-deduplicated slice
+/// - Committed: deduplicated slice
+/// - Uncommitted: non-deduplicated slice
 ///
-/// Every time the vector needs to grow, the end slice is sorted and the two slices are merged and
-/// deduplicated. This balances memory consumption and cheap amortized performance.
+/// Next to that there is a bitset which keeps track which signals are currently already in the
+/// committed slice.
+///
+/// Every time the vector needs to grow, the end slice is deduplicated by looking at the bitset.
+/// This balances memory consumption and cheap amortized performance.
 #[derive(Default, Clone)]
 pub struct Transactions {
     txs: Vec<RtSignalKey>,
 
     /// The split point of the commited slice and the uncommited slice.
     checkpoint: usize,
+
+    /// The signals in the commited slice, one bit per signal of the design.
+    seen: Bitset,
 }
 
 impl Transactions {
-    pub const fn new() -> Self {
+    /// A container for a design with `num_signals` signals: every pushed signal must be below
+    /// it.
+    pub fn new(num_signals: usize) -> Self {
         Self {
             txs: Vec::new(),
             checkpoint: 0,
+            seen: Bitset::zeroed(num_signals),
         }
     }
 
@@ -43,12 +56,9 @@ impl Transactions {
     }
 
     pub fn flush(&mut self) {
-        if self.checkpoint == self.txs.len() {
-            return;
-        }
-
-        self.txs.sort_unstable();
-        self.txs.dedup();
+        retain_vec_end(&mut self.txs, self.checkpoint, |tx| {
+            self.seen.insert(tx.get())
+        });
         self.checkpoint = self.txs.len();
     }
 
@@ -67,18 +77,34 @@ impl Transactions {
     }
 
     pub fn clear(&mut self) {
+        // Adaptive:
+        // - if there only a few transactions, clear set bits individually.
+        // - if there are a lot of transactions, just clear the whole bitset.
+        if self.seen.len() / 64 <= 32 * self.checkpoint {
+            self.seen.set_all_zero();
+        } else {
+            for tx in &self.txs[..self.checkpoint] {
+                self.seen.clear_word_around(tx.get());
+            }
+        }
         self.txs.clear();
         self.checkpoint = 0;
     }
 
-    /// The buffer, the checkpoint and the scratch space.
-    pub fn into_inner(self) -> (Vec<RtSignalKey>, usize) {
-        (self.txs, self.checkpoint)
+    /// The buffer, the checkpoint and the commited signals.
+    pub fn into_inner(self) -> (Vec<RtSignalKey>, usize, Bitset) {
+        (self.txs, self.checkpoint, self.seen)
     }
-    pub fn from_inner(txs: Vec<RtSignalKey>, checkpoint: usize) -> Self {
+    pub fn from_inner(txs: Vec<RtSignalKey>, checkpoint: usize, seen: Bitset) -> Self {
         assert!(checkpoint <= txs.len());
-        debug_assert!(txs[..checkpoint].is_sorted());
-        debug_assert!(txs[..checkpoint].array_windows::<2>().all(|[a, b]| a != b));
-        Self { txs, checkpoint }
+        debug_assert!(
+            seen.num_ones() == checkpoint && txs[..checkpoint].iter().all(|tx| seen.get(tx.get())),
+            "the bitset must hold exactly the commited transactions"
+        );
+        Self {
+            txs,
+            checkpoint,
+            seen,
+        }
     }
 }

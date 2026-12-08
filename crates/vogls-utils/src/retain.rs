@@ -12,6 +12,9 @@ pub fn slice_retain<T: Copy>(items: &mut [T], mut f: impl FnMut(&T) -> bool) -> 
     write
 }
 
+/// Retain elements at the end of a vector.
+///
+/// This uses a branchless strategy to move the elements.
 pub fn retain_vec_end<T: Copy>(items: &mut Vec<T>, offset: usize, mut f: impl FnMut(T) -> bool) {
     if items.len() <= offset {
         return;
@@ -19,15 +22,17 @@ pub fn retain_vec_end<T: Copy>(items: &mut Vec<T>, offset: usize, mut f: impl Fn
 
     let mut w = offset;
     for r in offset..items.len() {
-        let t = items[r];
-        if f(t) {
-            // SAFETY: This is true as `r` starts at the same value as `w` and is incremented on
-            // every loop condition.
-            unsafe { std::hint::assert_unchecked(w <= r) };
+        // This removes the bounds check on `items[w]`, which is not inferred.
+        //
+        // SAFETY:
+        // - `r` and `w` start at the same value
+        // - `r` is always incremented
+        // - `w` is conditionally incremented
+        unsafe { std::hint::assert_unchecked(w <= r) };
 
-            items[w] = t;
-            w += 1;
-        }
+        let t = items[r];
+        items[w] = t;
+        w += usize::from(f(t));
     }
     items.truncate(w);
 }
