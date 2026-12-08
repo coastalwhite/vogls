@@ -1,4 +1,6 @@
-import { EMPTY_PIPELINE, dataOf, pipelinePages } from "../types.ts";
+import { EMPTY_PIPELINE, dataOf } from "../types.ts";
+import type { PageMemo } from "../pages.ts";
+import { foldPipelinePages, onPageError, pageMemo } from "../pages.ts";
 import type { PipelineData, SymbolsData, Trace } from "../types.ts";
 import { Table } from "../table.ts";
 import type { Column, Row as TableRow } from "../table.ts";
@@ -76,13 +78,18 @@ function regionOfSlots(
     return table;
 }
 
-/** Per-region, per-stage cycle counts over `range`, page by page. */
-function tally(
+/**
+ * Per-region, per-stage cycle counts over `range`, page by page. `memo` keeps
+ * the counts of whole pages; they depend on nothing but the trace, whose
+ * symbols and program are fixed.
+ */
+async function tally(
     pipeline: PipelineData,
     regions: Region[],
     numInstructions: number,
     range: CycleRange,
-): number[][] {
+    memo: PageMemo<number[][]>,
+): Promise<number[][]> {
     const counts = regions.map(() => pipeline.keys.map(() => 0));
     if (regions.length === 0 || pipeline.cycles === 0) return counts;
 
@@ -91,13 +98,20 @@ function tally(
     const to = Math.max(from, Math.min(range.end, last));
     const regionOf = regionOfSlots(pipeline, regions, numInstructions);
 
-    for (const page of pipelinePages(pipeline, from, to + 1)) {
+    const perPage = await foldPipelinePages(pipeline, from, to + 1, memo, (page) => {
+        const own = regions.map(() => pipeline.keys.map(() => 0));
         for (const [stage, cells] of page.stages.entries()) {
             for (let k = page.lo; k < page.hi; k++) {
                 // Slots past the program belong to no region, like idle ones.
                 const r = regionOf[cells[k]] ?? -1;
-                if (r >= 0) counts[r][stage] += 1;
+                if (r >= 0) own[r][stage] += 1;
             }
+        }
+        return own;
+    });
+    for (const own of perPage) {
+        for (const [r, row] of own.entries()) {
+            for (const [stage, n] of row.entries()) counts[r][stage] += n;
         }
     }
     return counts;
@@ -114,6 +128,10 @@ export class ProfileView implements ViewInstance {
     private cycles: CycleRange;
     /** Globals whose labels are unfolded. Ephemeral, per view. */
     private expanded = new Set<string>();
+    /** Counts renders, so a slow one cannot show over a newer one. */
+    private ticket = 0;
+    /** Per-page counts of whole pages, kept across renders. */
+    private readonly memo = pageMemo<number[][]>();
 
     constructor(ctx: ViewContext) {
         this.trace = ctx.trace;
@@ -136,6 +154,8 @@ export class ProfileView implements ViewInstance {
     }
 
     private render(): void {
+        // Whatever an earlier render is still waiting for is no longer wanted.
+        this.ticket += 1;
         const pipeline = dataOf(this.trace, "pipeline") ?? EMPTY_PIPELINE;
         const syms = dataOf(this.trace, "symbols");
 
@@ -173,7 +193,25 @@ export class ProfileView implements ViewInstance {
         const from = whole ? 0 : Math.max(0, Math.min(this.cycles.start, last));
         const to = whole ? last : Math.max(from, Math.min(this.cycles.end, last));
         const span = to - from + 1;
-        const counts = tally(pipeline, regions, instructions, { start: from, end: to });
+        // The pages come from the pool; until they have, the table shown
+        // before stays up rather than blinking out.
+        const ticket = this.ticket;
+        tally(pipeline, regions, instructions, { start: from, end: to }, this.memo).then(
+            (counts) => {
+                if (ticket === this.ticket) this.show(regions, counts, span, whole, from, to);
+            },
+            onPageError,
+        );
+    }
+
+    private show(
+        regions: Region[],
+        counts: number[][],
+        span: number,
+        whole: boolean,
+        from: number,
+        to: number,
+    ): void {
 
         this.caption.textContent = whole
             ? `Whole program \u2014 ${span} cycle${span === 1 ? "" : "s"}${

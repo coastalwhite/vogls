@@ -1,6 +1,8 @@
 import { colors } from "./colors.ts";
 import type { PipelineData, Trace } from "./types.ts";
-import { EMPTY_PIPELINE, PAGE_CYCLES, dataOf, pipelinePages } from "./types.ts";
+import { EMPTY_PIPELINE, PAGE_CYCLES, dataOf } from "./types.ts";
+import type { PageMemo, PipelinePageSlice } from "./pages.ts";
+import { foldPipelinePages, onPageError, pageMemo } from "./pages.ts";
 import type { CycleRange } from "./layout/types.ts";
 import { PENDING_FILL } from "./pipeline.ts";
 
@@ -76,8 +78,13 @@ export class ScrubberCanvas {
     /** The trace and span `layer` was laid out for. */
     layerTrace: Trace | null = null;
     layerSpan: number = 0;
-    /** Pages of `layerTrace` painted into `layer` so far. */
-    layerPages: number = 0;
+    /** The pages painted into `layer`, by the fold that painted them. */
+    layerMemo: PageMemo<true> = pageMemo();
+    /** Counts layouts of `layer`, so a page fetched for an older one is not
+     *  painted into a newer one. */
+    layerGen: number = 0;
+    /** True while pages are being fetched and painted. */
+    layerFolding: boolean = false;
 
     /** What the pipeline canvas shows, or null before it has reported. */
     viewport: Viewport | null = null;
@@ -214,10 +221,11 @@ export class ScrubberCanvas {
 
     /**
      * Brings `layer` up to date: laid out afresh when the size, trace or span
-     * changed, and otherwise only the pages that arrived since are painted.
-     * A page arrives whole and never changes, so a painted one stays done.
+     * changed, and the pages not painted yet asked of the pool. Each is
+     * painted as it comes in; a page never changes, so a painted one stays
+     * done.
      */
-    private updateLayer(w: number, h: number, dpr: number) {
+    private updateLayer(w: number, h: number) {
         const fresh = this.layer === null ||
             this.layerImage === null ||
             this.layerStages === null ||
@@ -236,29 +244,53 @@ export class ScrubberCanvas {
             this.layerH = h;
             this.layerTrace = this.trace;
             this.layerSpan = this.trace.span;
-            this.layerPages = 0;
+            this.layerMemo = pageMemo();
+            this.layerGen += 1;
         }
+
+        // One fold at a time; when it ends it looks again for pages that
+        // arrived meanwhile.
+        if (this.layerFolding) return;
         const pages = Math.ceil(this.pipeline.cycles / PAGE_CYCLES);
-        if (pages <= this.layerPages) return;
-        this.paintPages(this.layerPages * PAGE_CYCLES, this.pipeline.cycles, dpr);
-        this.layerPages = pages;
+        if (this.layerMemo.whole.size >= pages) return;
+        const gen = this.layerGen;
+        this.layerFolding = true;
+        foldPipelinePages(this.pipeline, 0, this.pipeline.cycles, this.layerMemo, (page) => {
+            if (gen === this.layerGen) {
+                this.paintPage(page);
+                this.schedule();
+            }
+            return true;
+        }).then(
+            () => {
+                this.layerFolding = false;
+                this.schedule();
+            },
+            // Not trying again, or a page that cannot be had would be asked
+            // for forever.
+            (err) => {
+                this.layerFolding = false;
+                onPageError(err);
+            },
+        );
     }
 
     /**
-     * Paints the pages covering cycles `from..to` into the layer.
+     * Paints one page into the layer.
      *
      * A cell is drawn wider than its cycle where that is under a pixel, so
      * cells of neighbouring pages can land on the same pixel. Each pixel keeps
      * the highest stage that reaches it, as painting every stage over the
      * ones before it would, whatever order the pages come in.
      */
-    private paintPages(from: number, to: number, dpr: number) {
+    private paintPage(page: PipelinePageSlice) {
         const image = this.layerImage!;
         const stagesAt = this.layerStages!;
         const w = this.layerW;
         const h = this.layerH;
         const geom = this.geometry();
         if (geom === null) return;
+        const dpr = window.devicePixelRatio || 1;
         const { pad, cellW, cellH } = geom;
         const pixels = new Uint32Array(image.data.buffer);
         const palette = this.pipeline.keys.map((_, i) => packColor(colors[i % colors.length]));
@@ -271,28 +303,26 @@ export class ScrubberCanvas {
         // The columns painted, to copy only those onto the layer.
         let minX = w;
         let maxX = 0;
-        for (const page of pipelinePages(this.pipeline, from, to)) {
-            for (const [i, cells] of page.stages.entries()) {
-                const mark = i + 1;
-                const color = palette[i];
-                for (let k = page.lo; k < page.hi; k++) {
-                    const value = cells[k];
-                    if (value === 0) continue;
-                    // Slots are 1-based instruction indices; row 0 is slot 1.
-                    const x0 = Math.max(0, Math.floor((pad + (page.start + k) * cellW) * dpr));
-                    const y0 = Math.max(0, Math.floor((pad + (value - 1) * cellH) * dpr));
-                    const x1 = Math.min(w, x0 + spanX);
-                    const y1 = Math.min(h, y0 + spanY);
-                    if (x0 >= x1) continue;
-                    minX = Math.min(minX, x0);
-                    maxX = Math.max(maxX, x1);
-                    for (let y = y0; y < y1; y++) {
-                        const row = y * w;
-                        for (let x = x0; x < x1; x++) {
-                            if (stagesAt[row + x] >= mark) continue;
-                            stagesAt[row + x] = mark;
-                            pixels[row + x] = color;
-                        }
+        for (const [i, cells] of page.stages.entries()) {
+            const mark = i + 1;
+            const color = palette[i];
+            for (let k = page.lo; k < page.hi; k++) {
+                const value = cells[k];
+                if (value === 0) continue;
+                // Slots are 1-based instruction indices; row 0 is slot 1.
+                const x0 = Math.max(0, Math.floor((pad + (page.start + k) * cellW) * dpr));
+                const y0 = Math.max(0, Math.floor((pad + (value - 1) * cellH) * dpr));
+                const x1 = Math.min(w, x0 + spanX);
+                const y1 = Math.min(h, y0 + spanY);
+                if (x0 >= x1) continue;
+                minX = Math.min(minX, x0);
+                maxX = Math.max(maxX, x1);
+                for (let y = y0; y < y1; y++) {
+                    const row = y * w;
+                    for (let x = x0; x < x1; x++) {
+                        if (stagesAt[row + x] >= mark) continue;
+                        stagesAt[row + x] = mark;
+                        pixels[row + x] = color;
                     }
                 }
             }
@@ -335,7 +365,7 @@ export class ScrubberCanvas {
         // A zero-sized canvas has no image data to create, and nothing of it
         // would be visible anyway.
         if (w > 0 && h > 0) {
-            this.updateLayer(w, h, dpr);
+            this.updateLayer(w, h);
             ctx.drawImage(this.layer!, 0, 0, this.width, this.height);
         }
 

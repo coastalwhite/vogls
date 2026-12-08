@@ -14,6 +14,7 @@ import {
 import type { WorkerReply, WorkerRequest } from "./wasm/trace-worker.ts";
 
 import { pipelineSvg } from "./svg.ts";
+import { pagePool } from "./pool/pool.ts";
 import { Workspace } from "./layout/workspace.ts";
 import type { CycleRange } from "./layout/types.ts";
 import { assemblyText, setAssemblyText, setElfOpener } from "./views/assembly.ts";
@@ -61,6 +62,8 @@ const workspace = new Workspace(central, viewCtx);
 window.addEventListener("pagehide", () => workspace.closeDetached());
 
 function setTrace(trace: Trace) {
+    // Nothing shows the trace this one replaces any more, so its pages go.
+    if (currentTrace !== null && currentTrace.id !== trace.id) pagePool.drop(currentTrace.id);
     currentTrace = trace;
     viewCtx.trace = trace;
     workspace.broadcastTrace(trace);
@@ -599,6 +602,9 @@ registerPopover({
     },
 });
 
+/** Counts SVG pictures asked for, so a slow one cannot replace a newer one. */
+let svgTicket = 0;
+
 /** Clamps the range to the trace, syncs every control, and redraws. */
 function updateSvg() {
     if (sharePanel.hidden || currentTrace === null) return;
@@ -619,13 +625,28 @@ function updateSvg() {
     svgSpacing.disabled = !svgLimitPc.checked;
 
     const spacing = Math.max(0, parseInt(svgSpacing.value) || 0);
-    svgText = pipelineSvg(currentTrace, {
+    const cycles = svgEnd - svgStart + 1;
+    // The pages come from the pool, so the picture follows a moment later;
+    // only the newest one asked for is shown.
+    const ticket = ++svgTicket;
+    pipelineSvg(currentTrace, {
         start: svgStart,
         end: svgEnd,
         spacing: svgLimitPc.checked ? spacing : null,
-    });
-    svgPreview.innerHTML = svgText;
-    svgInfo.innerText = `${svgEnd - svgStart + 1} cycles`;
+    }).then(
+        (text) => {
+            if (ticket !== svgTicket) return;
+            svgText = text;
+            svgPreview.innerHTML = svgText;
+            svgInfo.innerText = `${cycles} cycles`;
+        },
+        (err) => {
+            // A trace replaced meanwhile has had its pages dropped; the newer
+            // picture is on its way.
+            if (ticket !== svgTicket) return;
+            showError(`Cannot draw the SVG: ${describeError(err)}`);
+        },
+    );
 }
 
 function onShareTrace() {

@@ -123,13 +123,8 @@ export class PipelineView implements ViewInstance {
 
     destroy() {
         liveViews.delete(this);
-        // PipelineCanvas has no teardown of its own, and its ResizeObserver
-        // would otherwise keep observing a detached element.
-        if (this.canvas !== null) {
-            this.canvas.ro.disconnect();
-            this.canvas.onScroll = null;
-        }
-        // Also cancels any redraw it has queued for the next frame.
+        // Both also cancel any redraw queued for the next frame.
+        if (this.canvas !== null) this.canvas.destroy();
         if (this.scrubber !== null) this.scrubber.destroy();
         this.canvas = null;
         this.scrubber = null;
