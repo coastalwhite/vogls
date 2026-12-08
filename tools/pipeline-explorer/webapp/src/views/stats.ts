@@ -1,6 +1,6 @@
 import { colors } from "../colors.ts";
 import type { Trace } from "../types.ts";
-import { EMPTY_PIPELINE, dataOf } from "../types.ts";
+import { EMPTY_PIPELINE, dataOf, slotAt } from "../types.ts";
 import type {
     CycleRange,
     ViewContext,
@@ -15,10 +15,9 @@ function occupancy(trace: Trace, stage: number, range: CycleRange): number {
     const last = pipeline.cycles - 1;
     const from = Math.max(0, Math.min(range.start, last));
     const to = Math.max(from, Math.min(range.end, last));
-    const cells = pipeline.traces[stage];
     let busy = 0;
     for (let c = from; c <= to; c++) {
-        if (cells[c] !== 0) busy += 1;
+        if (slotAt(pipeline, stage, c) !== 0) busy += 1;
     }
     return Math.round((busy / (to - from + 1)) * 10000) / 100;
 }
@@ -148,7 +147,9 @@ export class StatsView implements ViewInstance {
             ? `${cycleCount(this.cycles)} cycles selected`
             : total === 0
             ? ""
-            : `whole program \u2014 ${total} cycle${total === 1 ? "" : "s"}`;
+            : `whole program \u2014 ${total} cycle${total === 1 ? "" : "s"}${
+                this.trace?.done === false ? " so far" : ""
+            }`;
         this.span.hidden = this.span.textContent === "";
 
         if (this.trace === null) {

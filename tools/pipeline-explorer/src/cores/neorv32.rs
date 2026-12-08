@@ -86,6 +86,10 @@ impl Core for Neorv32 {
         design.tb.reset(state, sections)
     }
 
+    fn points(&self, _design: &Neorv32Design) -> DataPoints {
+        DataPoints::PIPELINE
+    }
+
     fn iterate_cycle(
         &self,
         design: &Neorv32Design,

@@ -98,7 +98,12 @@ export class RegistersView implements ViewInstance {
             });
         }
 
-        this.caption.textContent = diff
+        // A run in flight has not got there yet: the values shown are the
+        // last ones it reported, not the ones at the cycle.
+        const ahead = this.trace !== null && !this.trace.done && end >= this.trace.cycles;
+        this.caption.textContent = ahead
+            ? `Cycle ${end} is not simulated yet`
+            : diff
             ? `Cycles ${start}\u2013${end} \u2014 ${
                 changed === 0 ? "nothing changed" : `${changed} changed`
             }`

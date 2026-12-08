@@ -78,6 +78,12 @@ impl DataPoints {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
 }
 
 /// One register's history, as the cycles at which it changed and the value it
@@ -110,9 +116,22 @@ impl RegisterTrace {
         }
     }
 
-    /// True before any cycle has been recorded.
-    pub fn is_empty(&self) -> bool {
-        self.cycle == 0
+    /// Hands over the history recorded since the last call, cut at cycle
+    /// `end`, and starts afresh.
+    ///
+    /// The next push records every register again, so each piece starts with
+    /// the value of every register at its first cycle and reads on its own.
+    pub fn take(&mut self, end: u32) -> Vec<RegisterHistory> {
+        let mut history = std::mem::replace(
+            &mut self.history,
+            vec![RegisterHistory::default(); REGISTER_NAMES.len()],
+        );
+        for hist in &mut history {
+            let keep = hist.cycles.partition_point(|&c| c < end);
+            hist.cycles.truncate(keep);
+            hist.values.truncate(keep);
+        }
+        history
     }
 
     /// Records every register at the end of a cycle.
@@ -145,16 +164,19 @@ pub enum DataBuilder {
 
 impl DataBuilder {
     /// The builders for everything in `points` that this explorer knows.
+    ///
+    /// `capacity` is the number of cycles a builder holds before it is
+    /// drained.
     pub fn for_points(
         points: DataPoints,
         num_stages: usize,
         text_addr: u32,
-        cycles: u32,
+        capacity: u32,
     ) -> Vec<Self> {
         let mut out = Vec::new();
         if points.contains(DataPoints::PIPELINE) {
             out.push(Self::Pipeline(PipelineTrace::new(
-                text_addr, num_stages, cycles,
+                text_addr, num_stages, capacity,
             )));
         }
         if points.contains(DataPoints::REGISTERS) {
@@ -207,6 +229,20 @@ impl PipelineTrace {
         };
         self.stage_pcs[stage].push(slot);
     }
+
+    /// Hands over the first `len` cycles recorded since the last call, and
+    /// starts afresh.
+    pub fn take(&mut self, len: usize) -> Vec<Vec<u32>> {
+        self.stage_pcs
+            .iter_mut()
+            .map(|pcs| {
+                let capacity = pcs.capacity();
+                let mut taken = std::mem::replace(pcs, Vec::with_capacity(capacity));
+                taken.truncate(len);
+                taken
+            })
+            .collect()
+    }
 }
 
 pub trait Core {
@@ -237,9 +273,15 @@ pub trait Core {
         sections: &ProgramSections,
     ) -> Result<(), TraceError>;
 
-    /// Iterate a cycle and append this cycle's value to every builder the
-    /// core can fill. Builders it cannot fill are left untouched, which drops
-    /// the data point from the result.
+    /// The data points the compiled `design` fills each cycle. Static points,
+    /// such as [`DataPoints::SYMBOLS`], are not the core's and are left out.
+    ///
+    /// Only these get a builder, so a point the design lacks is absent from
+    /// the trace rather than reported as zeroes.
+    fn points(&self, design: &Self::Design) -> DataPoints;
+
+    /// Iterate a cycle and append this cycle's value to every builder of a
+    /// point in [`Core::points`].
     fn iterate_cycle(
         &self,
         design: &Self::Design,

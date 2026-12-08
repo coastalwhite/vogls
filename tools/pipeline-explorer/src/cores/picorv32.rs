@@ -105,6 +105,13 @@ impl Core for PicoRv32 {
         design.tb.reset(state, sections)
     }
 
+    fn points(&self, design: &PicoRv32Design) -> DataPoints {
+        match design.cpuregs {
+            Some(_) => DataPoints::PIPELINE.union(DataPoints::REGISTERS),
+            None => DataPoints::PIPELINE,
+        }
+    }
+
     fn iterate_cycle(
         &self,
         design: &PicoRv32Design,

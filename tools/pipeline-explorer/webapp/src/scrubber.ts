@@ -1,7 +1,8 @@
 import { colors } from "./colors.ts";
 import type { PipelineData, Trace } from "./types.ts";
-import { EMPTY_PIPELINE, dataOf } from "./types.ts";
+import { EMPTY_PIPELINE, dataOf, slotAt } from "./types.ts";
 import type { CycleRange } from "./layout/types.ts";
+import { PENDING_FILL } from "./pipeline.ts";
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
@@ -60,9 +61,17 @@ export class ScrubberCanvas {
     /** The pipeline data of `trace`, or an empty stand-in. */
     pipeline: PipelineData;
 
+    /** The stage cells, painted once and copied onto the canvas each draw. */
     layer: HTMLCanvasElement | null = null;
+    /** The pixels of `layer`, kept so new cycles can be painted in. */
+    layerImage: ImageData | null = null;
     layerW: number = 0;
     layerH: number = 0;
+    /** The trace and span `layer` was laid out for. */
+    layerTrace: Trace | null = null;
+    layerSpan: number = 0;
+    /** Cycles of `layerTrace` painted into `layer` so far. */
+    layerCycles: number = 0;
 
     /** What the pipeline canvas shows, or null before it has reported. */
     viewport: Viewport | null = null;
@@ -137,10 +146,13 @@ export class ScrubberCanvas {
         this.draw();
     }
 
+    /**
+     * The same trace again means more of it arrived: the layer keeps what it
+     * has and only the new cycles are painted.
+     */
     setTrace(trace: Trace) {
         this.trace = trace;
         this.pipeline = dataOf(trace, "pipeline") ?? EMPTY_PIPELINE;
-        this.layer = null;
         this.schedule();
     }
     setSelection(selection: CycleRange) {
@@ -167,11 +179,12 @@ export class ScrubberCanvas {
     /**
      * The plot area and cell size, or null when there is nothing to plot.
      * Cycle `c` spans `[pad + c * cellW, ...)` and row `r` spans
-     * `[pad + r * cellH, ...)`, so cycles `0..cycles-1` and rows
-     * `0..instructions-1` fill the inset area exactly.
+     * `[pad + r * cellH, ...)`, so cycles `0..span-1` and rows
+     * `0..instructions-1` fill the inset area exactly. The span is what the
+     * run will cover, so a run in flight fills it from the left.
      */
     private geometry(): Geometry | null {
-        const cycles = this.pipeline.cycles;
+        const cycles = this.trace.span;
         const numInstructions = this.trace.instructions.length;
         if (cycles === 0 || numInstructions === 0) return null;
 
@@ -193,21 +206,51 @@ export class ScrubberCanvas {
         };
     }
 
-    buildLayer(w: number, h: number, dpr: number) {
-        const layer = document.createElement("canvas");
-        layer.width = w;
-        layer.height = h;
-        this.layer = layer;
-        this.layerW = w;
-        this.layerH = h;
+    /**
+     * Brings `layer` up to date: laid out afresh when the size, trace or span
+     * changed, and otherwise only the cycles that arrived since are painted.
+     */
+    private updateLayer(w: number, h: number, dpr: number) {
+        const fresh = this.layer === null ||
+            this.layerImage === null ||
+            this.layerW !== w ||
+            this.layerH !== h ||
+            this.layerTrace !== this.trace ||
+            this.layerSpan !== this.trace.span;
+        if (fresh) {
+            const layer = document.createElement("canvas");
+            layer.width = w;
+            layer.height = h;
+            this.layer = layer;
+            this.layerImage = layer.getContext("2d")!.createImageData(w, h);
+            this.layerW = w;
+            this.layerH = h;
+            this.layerTrace = this.trace;
+            this.layerSpan = this.trace.span;
+            this.layerCycles = 0;
+        }
+        const cycles = this.pipeline.cycles;
+        if (cycles <= this.layerCycles) return;
+        this.paintLayer(this.layerCycles, cycles, dpr);
+        this.layerCycles = cycles;
+    }
 
+    /**
+     * Paints cycles `from..to` into the layer, given that it holds every
+     * cycle before `from`.
+     *
+     * A cell is drawn wider than its cycle where that is under a pixel, so
+     * the cells before `from` can spill into the columns the new ones start
+     * in. Those columns are repainted whole, from every cell that reaches
+     * them, which leaves them as a full repaint would.
+     */
+    private paintLayer(from: number, to: number, dpr: number) {
+        const image = this.layerImage!;
+        const w = this.layerW;
+        const h = this.layerH;
         const geom = this.geometry();
         if (geom === null) return;
         const { pad, cellW, cellH } = geom;
-        const cycles = this.pipeline.cycles;
-
-        const ctx = layer.getContext("2d")!;
-        const image = ctx.createImageData(w, h);
         const pixels = new Uint32Array(image.data.buffer);
 
         // Cell size in CSS pixels, as the drawn size is rounded up there to
@@ -215,13 +258,22 @@ export class ScrubberCanvas {
         const spanX = Math.max(1, Math.round(Math.ceil(cellW) * dpr));
         const spanY = Math.max(1, Math.round(Math.ceil(cellH) * dpr));
 
+        // The first pixel column the new cycles touch, and the first cycle
+        // whose cell reaches it; one cycle early covers rounding.
+        const minX = from === 0 ? 0 : Math.max(0, Math.floor((pad + from * cellW) * dpr));
+        const first = Math.max(
+            0,
+            Math.floor(((minX - spanX) / dpr - pad) / cellW) - 1,
+        );
+        if (minX >= w) return;
+        for (let y = 0; y < h; y++) pixels.fill(0, y * w + minX, y * w + w);
+
         // Later stages paint over earlier ones, as the stage-by-stage fills
         // they replace did.
         for (let i = 0; i < this.pipeline.keys.length; i++) {
             const color = packColor(colors[i % colors.length]);
-            const stageTrace = this.pipeline.traces[i];
-            for (let c = 0; c < cycles; c++) {
-                const value = stageTrace[c];
+            for (let c = first; c < to; c++) {
+                const value = slotAt(this.pipeline, i, c);
                 if (value === 0) continue;
                 // Slots are 1-based instruction indices; row 0 is slot 1.
                 const x0 = Math.floor((pad + c * cellW) * dpr);
@@ -230,13 +282,13 @@ export class ScrubberCanvas {
                 const y1 = Math.min(h, y0 + spanY);
                 for (let y = Math.max(0, y0); y < y1; y++) {
                     const row = y * w;
-                    for (let x = Math.max(0, x0); x < x1; x++) {
+                    for (let x = Math.max(minX, x0); x < x1; x++) {
                         pixels[row + x] = color;
                     }
                 }
             }
         }
-        ctx.putImageData(image, 0, 0);
+        this.layer!.getContext("2d")!.putImageData(image, 0, 0, minX, 0, w - minX, h);
     }
 
     /**
@@ -273,16 +325,21 @@ export class ScrubberCanvas {
         // A zero-sized canvas has no image data to create, and nothing of it
         // would be visible anyway.
         if (w > 0 && h > 0) {
-            if (this.layer === null || this.layerW !== w || this.layerH !== h) {
-                this.buildLayer(w, h, dpr);
-            }
+            this.updateLayer(w, h, dpr);
             ctx.drawImage(this.layer!, 0, 0, this.width, this.height);
+        }
+
+        const geom = this.geometry();
+        // The cycles a run in flight has yet to reach.
+        if (geom !== null && !this.trace.done) {
+            const x = geom.pad + this.trace.cycles * geom.cellW;
+            ctx.fillStyle = PENDING_FILL;
+            ctx.fillRect(x, 0, Math.max(0, geom.pad + geom.plotW - x), this.height);
         }
 
         // The selected span, then the playhead at its start. Both use the same
         // cell mapping as the stage cells, so they line up with the cycle they
         // refer to; they run the full height as time markers.
-        const geom = this.geometry();
         const startX = geom === null
             ? 0
             : geom.pad + this.selection.start * geom.cellW;

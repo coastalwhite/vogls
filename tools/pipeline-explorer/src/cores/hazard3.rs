@@ -104,6 +104,10 @@ impl Core for Hazard3 {
         design.tb.reset(state, sections)
     }
 
+    fn points(&self, _design: &Hazard3Design) -> DataPoints {
+        DataPoints::PIPELINE
+    }
+
     fn iterate_cycle(
         &self,
         design: &Hazard3Design,

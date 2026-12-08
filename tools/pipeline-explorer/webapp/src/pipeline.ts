@@ -1,7 +1,10 @@
 import { colors } from "./colors.ts";
 import type { PipelineData, Trace } from "./types.ts";
-import { EMPTY_PIPELINE, dataOf } from "./types.ts";
+import { EMPTY_PIPELINE, dataOf, slotAt } from "./types.ts";
 import type { CycleRange } from "./layout/types.ts";
+
+/** Laid over the cycles a run in flight has yet to reach. */
+export const PENDING_FILL = "rgba(0, 0, 0, 0.06)";
 
 const textPad = 8;
 
@@ -170,11 +173,13 @@ export class PipelineCanvas {
     }
 
     clampOffsetX(x: number): number {
+        // Against the span rather than the cycles received, so a run starting
+        // over does not scroll the view back to its first cycle.
         return clamp(
             x,
             -5 * this.cell(),
             Math.max(
-                (this.pipeline.cycles + 5) * this.cell() -
+                (this.trace.span + 5) * this.cell() -
                     (this.width - this.gutter()),
                 0,
             ),
@@ -610,6 +615,14 @@ export function renderPipeline(
         ctx.fillRect(x, 0, (to - from + 1) * cellW, height);
     }
 
+    // The cycles a run in flight has yet to reach.
+    if (!trace.done && trace.cycles < endCycle) {
+        const from = Math.max(trace.cycles, startCycle);
+        const x = from * cellW + paddingX - offsetX;
+        ctx.fillStyle = PENDING_FILL;
+        ctx.fillRect(x, 0, (endCycle - from) * cellW, height);
+    }
+
     // Vertical guide lines.
     ctx.fillStyle = "#000";
     ctx.font = `${0.75 * scale}rem monospace`;
@@ -650,9 +663,8 @@ export function renderPipeline(
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (let i = 0; i < numStages; i++) {
-        const stageTrace = pipeline.traces[i];
         for (let c = Math.max(startCycle, 0); c < endCycle; c++) {
-            const value = stageTrace[c];
+            const value = slotAt(pipeline, i, c);
             if (!value) continue;
             const row = rowOf[value - 1];
             if (row < 0) continue;
