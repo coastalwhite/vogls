@@ -1,4 +1,4 @@
-import { EMPTY_PIPELINE, dataOf } from "../types.ts";
+import { EMPTY_PIPELINE, dataOf, slotAt } from "../types.ts";
 import type { PipelineData, SymbolsData, Trace } from "../types.ts";
 import { Table } from "../table.ts";
 import type { Column, Row as TableRow } from "../table.ts";
@@ -68,9 +68,9 @@ function tally(
     const from = Math.max(0, Math.min(range.start, last));
     const to = Math.max(from, Math.min(range.end, last));
 
-    for (const [stage, cells] of pipeline.traces.entries()) {
+    for (let stage = 0; stage < pipeline.keys.length; stage++) {
         for (let c = from; c <= to; c++) {
-            const slot = cells[c];
+            const slot = slotAt(pipeline, stage, c);
             // Slot 0 means the stage was idle this cycle.
             if (slot === 0) continue;
             const addr = pipeline.textAddr + 4 * (slot - 1);
@@ -160,7 +160,9 @@ export class ProfileView implements ViewInstance {
         const counts = tally(pipeline, regions, { start: from, end: to });
 
         this.caption.textContent = whole
-            ? `Whole program \u2014 ${span} cycle${span === 1 ? "" : "s"}`
+            ? `Whole program \u2014 ${span} cycle${span === 1 ? "" : "s"}${
+                this.trace?.done === false ? " so far" : ""
+            }`
             : `${span} cycle${span === 1 ? "" : "s"} (${from}\u2013${to})`;
 
         // A global covers its own labels, which are listed under it.

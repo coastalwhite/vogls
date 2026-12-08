@@ -1,3 +1,4 @@
+import type { DataPage, TraceHeader } from "../types.ts";
 import init, {
     elf_to_js_assembly,
     get_js_ibex_trace,
@@ -13,8 +14,9 @@ const tracers: Record<string, (
         config: object,
         numCycles: number,
         dataPoints: number,
-        onProgress: (cycles: number) => void,
-    ) => object> = {
+        onHeader: (header: TraceHeader) => void,
+        onPage: (page: DataPage) => void,
+    ) => number> = {
     picorv32: get_js_trace,
     ibex: get_js_ibex_trace,
     neorv32: get_js_neorv32_trace,
@@ -24,6 +26,12 @@ const tracers: Record<string, (
 /**
  * Requests, answered in order with a message of the same `kind`: either the
  * result (`trace` or `assembly`) or an `error`.
+ *
+ * A trace streams in ahead of its reply: a `traceHeader`, then a
+ * `tracePage` for every `PAGE_CYCLES` cycles run. The `trace` reply ends
+ * it, with the cycle count on success. After an error the pages so far are
+ * not a whole run; a trace that failed before its design was built sends no
+ * header at all.
  */
 export type WorkerRequest =
     | {
@@ -37,9 +45,10 @@ export type WorkerRequest =
     | { kind: "disassemble"; proc: string; config: object; elf: Uint8Array; name: string };
 
 export type WorkerReply =
-    /** Sent repeatedly while a trace runs, before its reply. */
-    | { kind: "progress"; cycles: number }
-    | { kind: "trace"; trace: object }
+    /** `numCycles` is what the request asked for. */
+    | { kind: "traceHeader"; header: TraceHeader; numCycles: number }
+    | { kind: "tracePage"; page: DataPage }
+    | { kind: "trace"; cycles: number }
     | { kind: "trace"; error: string }
     | { kind: "disassemble"; assembly: string; name: string }
     | { kind: "disassemble"; error: string; name: string };
@@ -54,15 +63,17 @@ function handle(request: WorkerRequest): WorkerReply {
             const tracer = tracers[request.proc];
             if (!tracer) return { kind: "trace", error: `unknown core '${request.proc}'` };
             try {
-                const trace = tracer(
+                // Posted as the run goes; the reply follows at the end.
+                const cycles = tracer(
                     request.program,
                     request.config,
                     request.numCycles,
                     request.dataPoints,
-                    // Posted as the run goes; the reply follows at the end.
-                    (cycles) => self.postMessage({ kind: "progress", cycles }),
+                    (header) =>
+                        post({ kind: "traceHeader", header, numCycles: request.numCycles }),
+                    (page) => post({ kind: "tracePage", page }),
                 );
-                return { kind: "trace", trace };
+                return { kind: "trace", cycles };
             } catch (err) {
                 return { kind: "trace", error: errorMessage(err) };
             }
@@ -108,6 +119,10 @@ function transferables(reply: WorkerReply): ArrayBuffer[] {
     return [...buffers];
 }
 
+function post(reply: WorkerReply) {
+    self.postMessage(reply, { transfer: transferables(reply) });
+}
+
 function failure(request: WorkerRequest, error: string): WorkerReply {
     return request.kind === "trace"
         ? { kind: "trace", error }
@@ -118,8 +133,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
     const request = e.data;
     try {
         await ready;
-        const reply = handle(request);
-        self.postMessage(reply, { transfer: transferables(reply) });
+        post(handle(request));
     } catch (err) {
         self.postMessage(failure(request, errorMessage(err)));
     }

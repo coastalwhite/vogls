@@ -46,34 +46,33 @@ impl From<LoadError> for TraceError {
     }
 }
 
-pub struct ReturnValue {
+/// Cycles in every [`DataPage`] but the last of a run.
+pub const PAGE_CYCLES: u32 = 4096;
+
+/// What a run knows before it simulates a cycle. It comes first, once.
+pub struct Header {
     pub instructions: Vec<String>,
-    /// Only what the run actually collected, in no particular order.
-    pub data: Vec<ReturnData>,
+    /// One entry per point the run collects, in no particular order.
+    pub data: Vec<HeaderData>,
 }
 
-/// One collected data point. Each arm is tagged by `kind` on the JS side.
-pub enum ReturnData {
-    Pipeline(Pipeline),
-    Registers(Registers),
+/// The static part of one data point. Each arm is tagged by `kind` on the JS
+/// side.
+pub enum HeaderData {
+    Pipeline(PipelineInfo),
+    Registers(RegistersInfo),
+    /// Symbols do not change while the design runs, so all of them are here.
     Symbols(Symbols),
 }
 
-pub struct Pipeline {
-    pub traces: Vec<Vec<u32>>,
+pub struct PipelineInfo {
     pub keys: Vec<&'static str>,
-    pub cycles: usize,
     /// Address of slot 1, so a slot can be mapped back to a symbol.
     pub text_addr: u32,
 }
 
-pub struct Registers {
-    // Per register, change list.
-    pub change_cycles: Vec<Vec<u32>>,
-    pub values: Vec<Vec<u32>>,
-
+pub struct RegistersInfo {
     pub names: Vec<&'static str>,
-    pub cycles: usize,
 }
 
 /// Where the assembler put every label. Parallel arrays, sorted by address.
@@ -85,23 +84,87 @@ pub struct Symbols {
     pub globals: Vec<u32>,
 }
 
+/// The cycles `start..start + cycles` of a run.
+///
+/// Every page but the last holds [`PAGE_CYCLES`] cycles, so page `n` starts
+/// at `n * PAGE_CYCLES`. A page carries one entry for every cycle-by-cycle
+/// point of the [`Header`], and reads without the pages before it.
+pub struct DataPage {
+    pub start: u32,
+    pub cycles: u32,
+    pub data: Vec<PageData>,
+}
+
+/// One data point over the cycles of a [`DataPage`].
+pub enum PageData {
+    Pipeline(PipelinePage),
+    Registers(RegistersPage),
+}
+
+pub struct PipelinePage {
+    /// One list per stage, one entry per cycle of the page.
+    pub traces: Vec<Vec<u32>>,
+}
+
+pub struct RegistersPage {
+    /// Per register, the cycles at which it changed: absolute, not counted
+    /// from the start of the page. Each list starts at the page's first
+    /// cycle, with the value the register held then.
+    pub change_cycles: Vec<Vec<u32>>,
+    pub values: Vec<Vec<u32>>,
+}
+
+/// Where a run puts what it produces, as soon as it has it.
+pub trait TraceSink {
+    /// Called once, before any page.
+    fn header(&mut self, header: Header);
+    /// Called for each page, in order.
+    fn page(&mut self, page: DataPage);
+}
+
+/// A [`TraceSink`] that keeps everything, for when the whole run is wanted at
+/// once.
+#[derive(Default)]
+pub struct Collected {
+    pub header: Option<Header>,
+    pub pages: Vec<DataPage>,
+}
+
+impl TraceSink for Collected {
+    fn header(&mut self, header: Header) {
+        self.header = Some(header);
+    }
+    fn page(&mut self, page: DataPage) {
+        self.pages.push(page);
+    }
+}
+
+impl Collected {
+    /// Cycles the run covered.
+    pub fn cycles(&self) -> u32 {
+        self.pages.iter().map(|c| c.cycles).sum()
+    }
+}
+
 fn u32_arrays(rows: Vec<Vec<u32>>) -> Array {
     rows.into_iter()
         .map(|row| js_sys::Uint32Array::new_from_slice(&row))
         .collect()
 }
 
-impl ReturnData {
+impl HeaderData {
     fn into_object(self) -> Object {
         match self {
-            ReturnData::Pipeline(p) => obj(&[
+            HeaderData::Pipeline(p) => obj(&[
                 ("kind", JsValue::from_str("pipeline")),
-                ("traces", u32_arrays(p.traces).into()),
                 ("keys", str_array(&p.keys).into()),
-                ("cycles", p.cycles.into()),
                 ("textAddr", p.text_addr.into()),
             ]),
-            ReturnData::Symbols(s) => obj(&[
+            HeaderData::Registers(r) => obj(&[
+                ("kind", JsValue::from_str("registers")),
+                ("names", str_array(&r.names).into()),
+            ]),
+            HeaderData::Symbols(s) => obj(&[
                 ("kind", JsValue::from_str("symbols")),
                 (
                     "names",
@@ -121,18 +184,11 @@ impl ReturnData {
                     js_sys::Uint32Array::new_from_slice(&s.globals).into(),
                 ),
             ]),
-            ReturnData::Registers(r) => obj(&[
-                ("kind", JsValue::from_str("registers")),
-                ("changeCycles", u32_arrays(r.change_cycles).into()),
-                ("values", u32_arrays(r.values).into()),
-                ("names", str_array(&r.names).into()),
-                ("cycles", r.cycles.into()),
-            ]),
         }
     }
 }
 
-impl ReturnValue {
+impl Header {
     fn into_object(self) -> Object {
         obj(&[
             (
@@ -155,28 +211,83 @@ impl ReturnValue {
     }
 }
 
+impl PageData {
+    fn into_object(self) -> Object {
+        match self {
+            PageData::Pipeline(p) => obj(&[
+                ("kind", JsValue::from_str("pipeline")),
+                ("traces", u32_arrays(p.traces).into()),
+            ]),
+            PageData::Registers(r) => obj(&[
+                ("kind", JsValue::from_str("registers")),
+                ("changeCycles", u32_arrays(r.change_cycles).into()),
+                ("values", u32_arrays(r.values).into()),
+            ]),
+        }
+    }
+}
+
+impl DataPage {
+    fn into_object(self) -> Object {
+        obj(&[
+            ("start", self.start.into()),
+            ("cycles", self.cycles.into()),
+            (
+                "data",
+                self.data
+                    .into_iter()
+                    .map(|d| JsValue::from(d.into_object()))
+                    .collect::<Array>()
+                    .into(),
+            ),
+        ])
+    }
+}
+
+/// Drains every builder into a page of the `cycles` from `start` on.
+fn take_page(builders: &mut [DataBuilder], start: u32, cycles: u32) -> DataPage {
+    let data = builders
+        .iter_mut()
+        .map(|builder| match builder {
+            DataBuilder::Pipeline(pt) => PageData::Pipeline(PipelinePage {
+                traces: pt.take(cycles as usize),
+            }),
+            DataBuilder::Registers(rt) => {
+                let (change_cycles, values) = rt
+                    .take(start + cycles)
+                    .into_iter()
+                    .map(|h| (h.cycles, h.values))
+                    .unzip();
+                PageData::Registers(RegistersPage {
+                    change_cycles,
+                    values,
+                })
+            }
+        })
+        .collect();
+    DataPage {
+        start,
+        cycles,
+        data,
+    }
+}
+
+/// Runs `source` on `core` for up to `num_cycles` cycles, collecting
+/// `points`.
+///
+/// `sink` gets the [`Header`] once the design is built, then a [`DataPage`] every
+/// [`PAGE_CYCLES`] cycles and one with whatever is left at the end. A run that
+/// traps stops there: the cycle that trapped is not part of the trace.
+///
+/// Returns the number of cycles the run covered.
 pub fn evaluate<C: Core>(
     core: &C,
     params: &C::Params,
     source: &str,
     num_cycles: u32,
     points: DataPoints,
-) -> Result<ReturnValue, TraceError> {
-    evaluate_with_progress(core, params, source, num_cycles, points, &mut |_| {})
-}
-
-/// Like [`evaluate`], reporting the cycle count as it goes.
-///
-/// `progress` is called about a hundred times over the run, and once more with
-/// the final count, so a long simulation can show how far along it is.
-pub fn evaluate_with_progress<C: Core>(
-    core: &C,
-    params: &C::Params,
-    source: &str,
-    num_cycles: u32,
-    points: DataPoints,
-    progress: &mut dyn FnMut(u32),
-) -> Result<ReturnValue, TraceError> {
+    sink: &mut dyn TraceSink,
+) -> Result<u32, TraceError> {
     // Convert the program first: a bad program is reported far quicker than
     // the design compiles.
     let description = core.description(params);
@@ -186,56 +297,25 @@ pub fn evaluate_with_progress<C: Core>(
     let (design, mut state) = core.compile(params, points)?;
     core.prologue(&design, &mut state, &sections)?;
 
-    let mut builders = DataBuilder::for_points(
-        points,
-        description.pipeline_stages.len(),
-        sections.text_addr,
-        num_cycles,
-    );
-    // Often enough to look live, rarely enough not to dominate the run.
-    let every = (num_cycles / 100).max(1);
-    let mut cycles = num_cycles;
-    for i in 0..num_cycles {
-        core.iterate_cycle(&design, &mut state, &mut builders)?;
-        if core.is_trapped(&design, &state) {
-            cycles = i;
-            break;
-        }
-        if i % every == 0 {
-            progress(i);
-        }
+    // A point is only collected when the caller asks for it and the design
+    // can produce it.
+    let dynamic = points.intersection(core.points(&design));
+
+    let mut header = Vec::new();
+    if dynamic.contains(DataPoints::PIPELINE) {
+        header.push(HeaderData::Pipeline(PipelineInfo {
+            keys: description.pipeline_stages.clone(),
+            text_addr: sections.text_addr,
+        }));
     }
-    progress(cycles);
-
-    let cycles = cycles as usize;
-    let mut data: Vec<ReturnData> = builders
-        .into_iter()
-        .filter_map(|builder| match builder {
-            DataBuilder::Pipeline(pt) => Some(ReturnData::Pipeline(Pipeline {
-                traces: pt.stage_pcs,
-                keys: description.pipeline_stages.clone(),
-                cycles,
-                text_addr: sections.text_addr,
-            })),
-            // A core that cannot read its register file never pushed a cycle,
-            // so the point is dropped rather than reported as zeroes.
-            DataBuilder::Registers(rt) if rt.is_empty() => None,
-            DataBuilder::Registers(rt) => {
-                let (change_cycles, values) =
-                    rt.history.into_iter().map(|h| (h.cycles, h.values)).unzip();
-                Some(ReturnData::Registers(Registers {
-                    change_cycles,
-                    values,
-                    names: REGISTER_NAMES.to_vec(),
-                    cycles,
-                }))
-            }
-        })
-        .collect();
-
+    if dynamic.contains(DataPoints::REGISTERS) {
+        header.push(HeaderData::Registers(RegistersInfo {
+            names: REGISTER_NAMES.to_vec(),
+        }));
+    }
     // Static: it comes out of the assembler, not out of running the design.
     if points.contains(DataPoints::SYMBOLS) && !sections.symbols.is_empty() {
-        data.push(ReturnData::Symbols(Symbols {
+        header.push(HeaderData::Symbols(Symbols {
             names: sections.symbols.iter().map(|s| s.name.clone()).collect(),
             addresses: sections.symbols.iter().map(|s| s.addr).collect(),
             sections: sections.symbols.iter().map(|s| s.section).collect(),
@@ -246,8 +326,35 @@ pub fn evaluate_with_progress<C: Core>(
                 .collect(),
         }));
     }
+    sink.header(Header {
+        instructions,
+        data: header,
+    });
 
-    Ok(ReturnValue { instructions, data })
+    let mut builders = DataBuilder::for_points(
+        dynamic,
+        description.pipeline_stages.len(),
+        sections.text_addr,
+        PAGE_CYCLES.min(num_cycles),
+    );
+    // Start of the page being filled.
+    let mut start = 0;
+    let mut cycles = num_cycles;
+    for i in 0..num_cycles {
+        core.iterate_cycle(&design, &mut state, &mut builders)?;
+        if core.is_trapped(&design, &state) {
+            cycles = i;
+            break;
+        }
+        if i + 1 - start == PAGE_CYCLES {
+            sink.page(take_page(&mut builders, start, PAGE_CYCLES));
+            start = i + 1;
+        }
+    }
+    if cycles > start {
+        sink.page(take_page(&mut builders, start, cycles - start));
+    }
+    Ok(cycles)
 }
 
 macro_rules! get_bool {
@@ -302,28 +409,86 @@ pub fn elf_to_js_assembly(bytes: &[u8], proc: &str, config: Object) -> Result<St
     Ok(assembly)
 }
 
+/// Hands the header and each page of a run to JS callbacks as they come.
+struct JsSink<'a> {
+    on_header: &'a js_sys::Function,
+    on_page: &'a js_sys::Function,
+    /// The first exception a callback threw. It ends the run.
+    error: Option<JsValue>,
+}
+
+impl JsSink<'_> {
+    fn call(&mut self, f: &js_sys::Function, value: Object) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Err(err) = f.call1(&JsValue::NULL, &value) {
+            self.error = Some(err);
+        }
+    }
+}
+
+impl TraceSink for JsSink<'_> {
+    fn header(&mut self, header: Header) {
+        let f = self.on_header;
+        self.call(f, header.into_object());
+    }
+    fn page(&mut self, page: DataPage) {
+        let f = self.on_page;
+        self.call(f, page.into_object());
+    }
+}
+
+/// Runs a trace for JS. `on_header` is called with the header, then
+/// `on_page` with each page; the return value is the number of cycles run.
+fn js_trace<C: Core>(
+    core: &C,
+    params: &C::Params,
+    program: &str,
+    num_cycles: u32,
+    data_points: u32,
+    on_header: &js_sys::Function,
+    on_page: &js_sys::Function,
+) -> Result<u32, JsValue> {
+    let mut sink = JsSink {
+        on_header,
+        on_page,
+        error: None,
+    };
+    let cycles = evaluate(
+        core,
+        params,
+        program,
+        num_cycles,
+        DataPoints::from_bits(data_points),
+        &mut sink,
+    )
+    .map_err(|err| JsValue::from(JsError::from(err)))?;
+    match sink.error {
+        Some(err) => Err(err),
+        None => Ok(cycles),
+    }
+}
+
 #[wasm_bindgen]
 pub fn get_js_ibex_trace(
     program: String,
     config: Object,
     num_cycles: u32,
     data_points: u32,
-    on_progress: &js_sys::Function,
-) -> Result<Object, JsError> {
+    on_header: &js_sys::Function,
+    on_page: &js_sys::Function,
+) -> Result<u32, JsValue> {
     let config = ibex_config(&config)?;
-    let mut report = |cycle: u32| {
-        // A failed call just means no progress is shown.
-        let _ = on_progress.call1(&JsValue::NULL, &JsValue::from(cycle));
-    };
-    let trace = evaluate_with_progress(
+    js_trace(
         &Ibex,
         &config,
         &program,
         num_cycles,
-        DataPoints::from_bits(data_points),
-        &mut report,
-    )?;
-    Ok(trace.into_object())
+        data_points,
+        on_header,
+        on_page,
+    )
 }
 
 #[wasm_bindgen]
@@ -332,21 +497,18 @@ pub fn get_js_neorv32_trace(
     _config: Object,
     num_cycles: u32,
     data_points: u32,
-    on_progress: &js_sys::Function,
-) -> Result<Object, JsError> {
-    let mut report = |cycle: u32| {
-        // A failed call just means no progress is shown.
-        let _ = on_progress.call1(&JsValue::NULL, &JsValue::from(cycle));
-    };
-    let trace = evaluate_with_progress(
+    on_header: &js_sys::Function,
+    on_page: &js_sys::Function,
+) -> Result<u32, JsValue> {
+    js_trace(
         &Neorv32,
         &(),
         &program,
         num_cycles,
-        DataPoints::from_bits(data_points),
-        &mut report,
-    )?;
-    Ok(trace.into_object())
+        data_points,
+        on_header,
+        on_page,
+    )
 }
 
 #[wasm_bindgen]
@@ -355,22 +517,19 @@ pub fn get_js_hazard3_trace(
     config: Object,
     num_cycles: u32,
     data_points: u32,
-    on_progress: &js_sys::Function,
-) -> Result<Object, JsError> {
+    on_header: &js_sys::Function,
+    on_page: &js_sys::Function,
+) -> Result<u32, JsValue> {
     let config = hazard3_config(&config)?;
-    let mut report = |cycle: u32| {
-        // A failed call just means no progress is shown.
-        let _ = on_progress.call1(&JsValue::NULL, &JsValue::from(cycle));
-    };
-    let trace = evaluate_with_progress(
+    js_trace(
         &Hazard3,
         &config,
         &program,
         num_cycles,
-        DataPoints::from_bits(data_points),
-        &mut report,
-    )?;
-    Ok(trace.into_object())
+        data_points,
+        on_header,
+        on_page,
+    )
 }
 
 #[wasm_bindgen]
@@ -379,22 +538,19 @@ pub fn get_js_trace(
     config: Object,
     num_cycles: u32,
     data_points: u32,
-    on_progress: &js_sys::Function,
-) -> Result<Object, JsError> {
+    on_header: &js_sys::Function,
+    on_page: &js_sys::Function,
+) -> Result<u32, JsValue> {
     let config = picorv32_config(&config)?;
-    let mut report = |cycle: u32| {
-        // A failed call just means no progress is shown.
-        let _ = on_progress.call1(&JsValue::NULL, &JsValue::from(cycle));
-    };
-    let trace = evaluate_with_progress(
+    js_trace(
         &PicoRv32,
         &config,
         &program,
         num_cycles,
-        DataPoints::from_bits(data_points),
-        &mut report,
-    )?;
-    Ok(trace.into_object())
+        data_points,
+        on_header,
+        on_page,
+    )
 }
 
 fn obj(entries: &[(&str, JsValue)]) -> Object {

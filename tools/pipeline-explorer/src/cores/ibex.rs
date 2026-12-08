@@ -131,6 +131,13 @@ impl Core for Ibex {
         design.tb.reset(state, sections)
     }
 
+    fn points(&self, design: &IbexDesign) -> DataPoints {
+        match design.rf_reg {
+            Some(_) => DataPoints::PIPELINE.union(DataPoints::REGISTERS),
+            None => DataPoints::PIPELINE,
+        }
+    }
+
     fn iterate_cycle(
         &self,
         design: &IbexDesign,

@@ -4,7 +4,13 @@ import "./style.css";
 import "./layout/layout.css";
 import initialAsm from "./initialAsm.S?raw";
 import type { Trace } from "./types.ts";
-import { ALL_DATA_POINTS, dataOf } from "./types.ts";
+import {
+    ALL_DATA_POINTS,
+    appendPage,
+    dataOf,
+    finishTrace,
+    traceFromHeader,
+} from "./types.ts";
 import type { WorkerReply, WorkerRequest } from "./wasm/trace-worker.ts";
 
 import { pipelineSvg } from "./svg.ts";
@@ -82,12 +88,52 @@ function postToWorker(request: WorkerRequest) {
 }
 /** Cycles asked of the run in flight, for the progress readout. */
 let requestedCycles = 0;
-/** Cycles the run in flight last reported. */
+/** Cycles the run in flight has sent so far. */
 let reachedCycles = 0;
+/**
+ * The trace of the run in flight, filled page by page. It is shown from its
+ * header on, so the views fill in as the run goes.
+ */
+let incoming: Trace | null = null;
+/** A broadcast of `incoming` already scheduled for the next frame, if any. */
+let traceFrame: number | null = null;
+
+/**
+ * Shows the pages that arrived since the last frame. Pages can come far
+ * faster than the views can redraw, so they are passed on at most once a
+ * frame.
+ */
+function scheduleTraceBroadcast() {
+    if (traceFrame !== null) return;
+    traceFrame = requestAnimationFrame(() => {
+        traceFrame = null;
+        if (incoming === null) return;
+        try {
+            setTrace(incoming);
+        } catch (err) {
+            showError(`Cannot show the trace: ${describeError(err)}`);
+        }
+    });
+}
+function cancelTraceBroadcast() {
+    if (traceFrame === null) return;
+    cancelAnimationFrame(traceFrame);
+    traceFrame = null;
+}
+
+/** Ends the run in flight where it got to, and shows it as it stands. */
+function settleIncoming() {
+    const trace = incoming;
+    incoming = null;
+    cancelTraceBroadcast();
+    if (trace === null) return;
+    finishTrace(trace);
+    setTrace(trace);
+}
 /** When the run in flight started, and when it stopped. */
 let runStarted: number | null = null;
 let runEnded: number | null = null;
-/** Moves the clock between progress reports, which are far apart. */
+/** Moves the clock between pages, which are far apart. */
 let progressTicker: number | null = null;
 /** Shown instead of a count: no run yet, or why there is no run. */
 let progressNote: string | null = "No simulation has run yet.";
@@ -143,8 +189,8 @@ function renderProgress() {
 
 function startProgressTicker() {
     if (progressTicker !== null) return;
-    // Progress arrives about a hundred times a run, which on a long one is
-    // many seconds apart. The clock has to move in between.
+    // Progress comes with each page, which on a slow core is many seconds
+    // apart. The clock has to move in between.
     progressTicker = window.setInterval(renderProgress, 1000);
 }
 function stopProgressTicker() {
@@ -182,8 +228,32 @@ function settleStatus(ok: boolean) {
 
 worker.onmessage = (e: MessageEvent<WorkerReply>) => {
     const reply = e.data;
-    if (reply.kind === "progress") {
-        showProgress(reply.cycles);
+    if (reply.kind === "traceHeader") {
+        // The run before, if one was cut short, stays where it got to.
+        settleIncoming();
+        try {
+            incoming = traceFromHeader(reply.header, reply.numCycles);
+            setTrace(incoming);
+        } catch (err) {
+            incoming = null;
+            showError(`Cannot show the trace: ${describeError(err)}`);
+        }
+        return;
+    }
+    if (reply.kind === "tracePage") {
+        if (incoming === null) return;
+        try {
+            appendPage(incoming, reply.page);
+            showProgress(incoming.cycles);
+            scheduleTraceBroadcast();
+        } catch (err) {
+            // A page that does not fit leaves the trace as it was, which is
+            // still whole up to there: it ends at that point.
+            showError(`Cannot read the trace past cycle ${incoming.cycles}: ${
+                describeError(err)
+            }`);
+            settleIncoming();
+        }
         return;
     }
     if (reply.kind === "disassemble") {
@@ -193,17 +263,27 @@ worker.onmessage = (e: MessageEvent<WorkerReply>) => {
 
     pending = Math.max(0, pending - 1);
     let ok = false;
+    const trace = incoming;
     try {
         if ("error" in reply) {
-            // Keep showing the last good trace; the message says why it is stale.
-            showError(reply.error);
-            return;
+            showError(
+                trace === null
+                    // It failed before its design was built: the last good
+                    // trace stays; the message says why it is stale.
+                    ? reply.error
+                    : `${reply.error} (the trace stops at cycle ${trace.cycles})`,
+            );
+        } else if (trace !== null) {
+            // Without a trace, a page that could not be read already said why.
+            clearError();
+            showProgress(reply.cycles);
+            ok = true;
         }
-        clearError();
-        setTrace(reply.trace as Trace);
-        ok = true;
+        settleIncoming();
     } catch (err) {
         // The run finished; showing it is what failed.
+        incoming = null;
+        ok = false;
         showError(`Cannot show the trace: ${describeError(err)}`);
     } finally {
         settleStatus(ok);
@@ -215,6 +295,12 @@ worker.onmessage = (e: MessageEvent<WorkerReply>) => {
 worker.onerror = (e) => {
     e.preventDefault();
     pending = 0;
+    // What arrived of the run in flight is whole up to where it stopped.
+    try {
+        settleIncoming();
+    } catch {
+        incoming = null;
+    }
     simStatusElem.innerHTML = "";
     showProgress(null, "The simulator stopped.");
     showError(`The simulator stopped working: ${e.message || "unknown error"}`);
