@@ -14,7 +14,7 @@ use vogls_runtime::poke::{PokeCondition, SignalPoke};
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
-use vogls_utils::{FfiVec, SyncWrapper};
+use vogls_utils::{Bitset, FfiVec, SyncWrapper};
 use vogls_world::World;
 
 pub type Schedule = vogls_runtime::schedule::Schedule<EventT>;
@@ -499,13 +499,15 @@ extern "C" fn txs_reserve(mut cldctx: NonNull<ColdContextT>, additional: u64) {
     let mut txs = Transactions::from_inner(
         std::mem::take(&mut cldctx.txs).into(),
         cldctx.txs_checkpoint,
+        std::mem::take(&mut cldctx.txs_seen),
     );
     txs.flush();
     txs.reserve(additional as usize);
 
-    let (txs, txs_checkpoint) = txs.into_inner();
+    let (txs, txs_checkpoint, txs_seen) = txs.into_inner();
     cldctx.txs = txs.into();
     cldctx.txs_checkpoint = txs_checkpoint;
+    cldctx.txs_seen = txs_seen;
 }
 
 impl FnTable {
@@ -543,6 +545,8 @@ pub struct ColdContextT<'a> {
     txs_checkpoint: usize,
     /// Number of pushes to reserve room.
     txs_pending: u64,
+    /// The signals in the committed transactions. Only touched by Rust.
+    txs_seen: Bitset,
 
     heap_len: usize,
     readmems: *const ClifReadMem,
@@ -780,6 +784,7 @@ impl ClifDesign {
 
     pub fn new_state(
         &self,
+        num_signals: usize,
         num_listening: usize,
         runtime: RuntimeState,
         gl: &GlobalContext,
@@ -801,7 +806,7 @@ impl ClifDesign {
         ClifDesignState {
             schedule,
             listening,
-            txs: Transactions::new(),
+            txs: Transactions::new(num_signals),
             runtime,
             plugins: Vec::new(),
         }
@@ -832,7 +837,7 @@ impl ClifDesign {
                 .as_mut_ptr()
                 .add(self.heap_wide_ptr as usize)
         };
-        let (txs, txs_checkpoint) = std::mem::take(&mut state.txs).into_inner();
+        let (txs, txs_checkpoint, txs_seen) = std::mem::take(&mut state.txs).into_inner();
         let txs = txs.into();
         let mut cldctx = ColdContextT {
             fn_table: FnTable::new(),
@@ -840,6 +845,7 @@ impl ClifDesign {
             txs,
             txs_checkpoint,
             txs_pending: 0,
+            txs_seen,
             time_format: state.runtime.time_format.clone(),
             time_resolution: self.time_resolution,
             heap_len: state.runtime.heap.0.len(),
@@ -878,18 +884,23 @@ impl ClifDesign {
             let runtime = &mut state.runtime;
             let txs = &mut cldctx.txs;
             let txs_checkpoint = &mut cldctx.txs_checkpoint;
+            let txs_seen = &mut cldctx.txs_seen;
             let advance = state.schedule.advance(runtime.time, max_time, || {
                 if !plugins.is_empty() {
-                    let mut txs_vec =
-                        Transactions::from_inner(std::mem::take(txs).into(), *txs_checkpoint);
+                    let mut txs_vec = Transactions::from_inner(
+                        std::mem::take(txs).into(),
+                        *txs_checkpoint,
+                        std::mem::take(txs_seen),
+                    );
                     let txs_slice = txs_vec.flush_as_slice();
                     for plugin in plugins.iter_mut() {
                         plugin.timestep(runtime, txs_slice);
                     }
                     txs_vec.clear();
-                    let (txs_inner, checkpoint) = txs_vec.into_inner();
+                    let (txs_inner, checkpoint, seen) = txs_vec.into_inner();
                     *txs = txs_inner.into();
                     *txs_checkpoint = checkpoint;
+                    *txs_seen = seen;
                 }
             });
 
@@ -915,7 +926,8 @@ impl ClifDesign {
 
         state.runtime.time_format = cldctx.time_format;
         state.runtime.stats = cldctx.stats;
-        state.txs = Transactions::from_inner(cldctx.txs.into(), cldctx.txs_checkpoint);
+        state.txs =
+            Transactions::from_inner(cldctx.txs.into(), cldctx.txs_checkpoint, cldctx.txs_seen);
         let error = cldctx.error;
         let txs = state.txs.flush_as_slice();
         for plugin in state.plugins.iter_mut() {
@@ -1002,6 +1014,7 @@ extern "C" fn read_mem(
     let mut txs = Transactions::from_inner(
         std::mem::take(&mut cldctx.txs).into(),
         cldctx.txs_checkpoint,
+        std::mem::take(&mut cldctx.txs_seen),
     );
     // The calling TR reserved room for its own pushes on entry and does them unchecked: keep that
     // room free.
@@ -1016,9 +1029,10 @@ extern "C" fn read_mem(
         time,
         &mut txs,
     );
-    let (txs, txs_checkpoint) = txs.into_inner();
+    let (txs, txs_checkpoint, txs_seen) = txs.into_inner();
     cldctx.txs = txs.into();
     cldctx.txs_checkpoint = txs_checkpoint;
+    cldctx.txs_seen = txs_seen;
     0
 }
 

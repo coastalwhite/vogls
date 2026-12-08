@@ -285,7 +285,7 @@ impl LoweredDesign {
         let state = vogls_bytecode::State {
             runtime,
             plugins,
-            txs: Transactions::new(),
+            txs: Transactions::new(signal_to_heap.len()),
             schedule,
             listeners,
         };
@@ -385,7 +385,7 @@ impl LoweredDesign {
 
         let time_format = vogls_ir::time::TimeFormat::new(self.time_resolution);
         let runtime = vogls_runtime::RuntimeState::new(heap, &lupdt_updated, time_format);
-        let mut state = design.new_state(num_listening, runtime, &self.gl);
+        let mut state = design.new_state(signal_to_heap.len(), num_listening, runtime, &self.gl);
         state.plugins = plugins;
         let state = DesignState::Cranelift(state);
 

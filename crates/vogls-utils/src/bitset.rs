@@ -78,6 +78,23 @@ impl Bitset {
         self.data[index / 64] |= u64::from(value) << boffset;
     }
 
+    #[inline(always)]
+    fn invariants(&self) {
+        unsafe { std::hint::assert_unchecked(self.data.len() == self.num_bits.div_ceil(64)) }
+    }
+
+    /// Sets bit `index` and returns whether it was not set before.
+    #[inline]
+    pub fn insert(&mut self, index: usize) -> bool {
+        self.invariants();
+        assert!(index < self.num_bits);
+        let word = &mut self.data[index / 64];
+        let bit = 1u64 << (index % 64);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+
     pub fn get(&self, index: usize) -> bool {
         assert!(index < self.num_bits);
         ((self.data[index / 64] >> (index % 64)) & 1) != 0
@@ -176,6 +193,20 @@ impl Bitset {
 
     pub fn set_all_zero(&mut self) {
         self.data.fill(0u64);
+    }
+
+    #[inline]
+    pub fn clear_word_around(&mut self, index: usize) {
+        self.data[index / 64] = 0u64;
+    }
+
+    pub fn num_ones(&self) -> usize {
+        self.data
+            .iter()
+            .fold(0, |acc, w| acc + w.count_ones() as usize)
+    }
+    pub fn num_zeros(&self) -> usize {
+        self.num_bits - self.num_ones()
     }
 }
 
