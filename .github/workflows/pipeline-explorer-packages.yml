@@ -1,0 +1,92 @@
+name: "Pipeline Explorer packages"
+
+# Installable packages of the Pipeline Explorer desktop app. Run by hand to get
+# them as a workflow artifact; push a `pipeline-explorer-v*` tag to also
+# publish them as a GitHub release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["pipeline-explorer-v*"]
+
+concurrency:
+  group: "pipeline-explorer-packages-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  linux:
+    name: Build the Linux packages
+    # The oldest supported Ubuntu: the binary needs the glibc and WebKitGTK it
+    # was built against or newer, so building here makes packages that run on
+    # Ubuntu 22.04+, Debian 12, current Fedora and the like.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read # Check out the repository.
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    # The only submodule the app compiles in; the others are large.
+    - name: Fetch the picorv32 submodule
+      run: git submodule update --init --depth 1 submodules/picorv32
+
+    # The webapp is plain JS, CSS and wasm, the same wherever it is built, so
+    # it comes from the flake like the rest of the site.
+    - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # tag=v32.1.0
+      with:
+        github_access_token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build the webapp
+      run: |
+        nix build --print-build-logs ./tools/pipeline-explorer#webapp
+        cp -rL result tools/pipeline-explorer/webapp/dist
+
+    # The native app is built outside Nix, against Ubuntu's own libraries: a
+    # Nix-built binary loads them from /nix/store, which other systems lack.
+    - name: Install the system libraries
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential file libayatana-appindicator3-dev librsvg2-dev \
+          libssl-dev libwebkit2gtk-4.1-dev libxdo-dev
+    - name: Install Rust and the Tauri CLI
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+        # Matches `cargo-tauri` in the flake's dev shell.
+        cargo install tauri-cli --version 2.11.0 --locked
+    - name: Build the packages
+      working-directory: tools/pipeline-explorer/src-tauri
+      run: cargo tauri build --features custom-protocol
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
+      with:
+        name: pipeline-explorer-linux
+        if-no-files-found: error
+        path: |
+          tools/pipeline-explorer/src-tauri/target/release/bundle/deb/*.deb
+          tools/pipeline-explorer/src-tauri/target/release/bundle/rpm/*.rpm
+          tools/pipeline-explorer/src-tauri/target/release/bundle/appimage/*.AppImage
+
+  # Only for a tag: a run by hand stops at the artifact above.
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/pipeline-explorer-v')
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Create the release and upload the packages to it.
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+      with:
+        name: pipeline-explorer-linux
+        path: packages
+    - name: Publish the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release create "$GITHUB_REF_NAME" packages/* \
+          --repo "$GITHUB_REPOSITORY" \
+          --title "Pipeline Explorer ${GITHUB_REF_NAME#pipeline-explorer-v}" \
+          --verify-tag \
+          --generate-notes
