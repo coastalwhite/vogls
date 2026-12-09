@@ -49,26 +49,24 @@ export class SymbolsView implements ViewInstance {
         for (const [i, name] of syms.names.entries()) {
             const isGlobal = syms.globals[i] === 1;
             if (isGlobal) globals += 1;
+
+            const addr_cell = { text: hex(syms.addresses[i]), className: "ws-syms__addr" };
+            const name_cell = {
+                text: name,
+                title: isGlobal ? `${name} (global)` : name,
+                className: "ws-syms__name",
+            };
+            const section_cell = { text: syms.sections[i] ?? "", className: "ws-syms__section" };
+
             rows.push({
                 className: isGlobal ? "is-global" : "",
-                cells: [
-                    { text: hex(syms.addresses[i]), className: "ws-syms__addr" },
-                    // A global is the one thing worth spotting in a long list.
-                    {
-                        text: name,
-                        title: isGlobal ? `${name} (global)` : name,
-                        className: "ws-syms__name",
-                    },
-                    { text: syms.sections[i] ?? "", className: "ws-syms__section" },
-                ],
+                cells: [addr_cell, name_cell, section_cell],
             });
         }
 
         const total = syms.names.length;
         this.caption.textContent =
-            `${total} label${total === 1 ? "" : "s"}, ${globals} global${
-                globals === 1 ? "" : "s"
-            }`;
+            `${total} label${total === 1 ? "" : "s"}, ${globals} global${globals === 1 ? "" : "s"}`;
         this.table.setRows(rows);
     }
 
