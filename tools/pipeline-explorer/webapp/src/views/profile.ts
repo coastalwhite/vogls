@@ -146,6 +146,14 @@ export class ProfileView implements ViewInstance {
         this.render();
     }
 
+    onTraceGrow(_trace: Trace, before: number): void {
+        // All the data stays the same.
+        const { start, end } = this.cycles;
+        if (start !== end && end < before) return;
+
+        this.render();
+    }
+
     private render(): void {
         // Whatever an earlier render is still waiting for is no longer wanted.
         this.epoch += 1;

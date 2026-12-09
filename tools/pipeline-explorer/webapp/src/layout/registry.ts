@@ -132,6 +132,14 @@ export class ViewRegistry {
         }
     }
 
+    broadcastGrow(trace: Trace, before: number) {
+        for (const { instance } of this.entries.values()) {
+            const hook = instance.onTraceGrow;
+            if (hook === undefined) continue;
+            guard("onTraceGrow", () => hook.call(instance, trace, before));
+        }
+    }
+
     destroyAll() {
         this.retain(new Set());
     }

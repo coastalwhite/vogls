@@ -104,6 +104,14 @@ export class StatsView implements ViewInstance {
         this.render();
     }
 
+    onTraceGrow(_trace: Trace, before: number): void {
+        // The header follows the trace's length whatever is selected. The
+        // occupancy changes only for the whole run (a collapsed selection) or
+        // a range reaching into the new cycles.
+        const { start, end } = this.cycles;
+        this.render(start === end || end >= before);
+    }
+
     private cycleInput(label: string): HTMLInputElement {
         const input = el("input", "ws-stats__input");
         input.type = "number";
@@ -135,7 +143,8 @@ export class StatsView implements ViewInstance {
         this.ctx.selectCycles({ start, end });
     }
 
-    private render(): void {
+    /** `fold`: recount the occupancy too, not just refresh the header. */
+    private render(fold = true): void {
         const { start, end } = this.cycles;
         const ranged = end > start;
         const total = dataOf(this.trace, "pipeline")?.cycles ?? 0;
@@ -167,6 +176,7 @@ export class StatsView implements ViewInstance {
                 this.trace?.done === false ? " so far" : ""
             }`;
         this.span.hidden = this.span.textContent === "";
+        if (!fold) return;
 
         const ticket = ++this.ticket;
         if (this.trace === null) {
