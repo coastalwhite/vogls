@@ -11,14 +11,11 @@ import type {
 	ViewSpec,
 } from "../layout/types.ts";
 import { el } from "../dom.ts";
+import { EM_DASH, EN_DASH, LEFT_ARROW } from "../glyphs.ts";
 
 const as_u32 = (v: number) => v >>> 0;
 const as_i32 = (v: number) => v | 0;
 const hex_u32 = (v: number) => `0x${as_u32(v).toString(16).padStart(8, "0")}`;
-
-const WAS_ARROW = "\u2190";
-const RANGE_DASH = "\u2013";
-const EM_DASH = "\u2014";
 
 /**
  * The register file: its values at the selected cycle, or what changed across
@@ -124,13 +121,13 @@ export class RegistersView implements ViewInstance {
 
 			const to_value = { text: hex_u32(to), title: `${as_i32(to)} (${as_u32(to)})`, className: "ws-regs__value" };
 			const from_value = moved
-				? { text: `${WAS_ARROW} ${hex_u32(from)}`, title: `was ${as_i32(from)}`, className: "ws-regs__was" }
+				? { text: `${LEFT_ARROW} ${hex_u32(from)}`, title: `was ${as_i32(from)}`, className: "ws-regs__was" }
 				: "";
 
 			rows.push({ className, cells: [name, to_value, from_value] });
 		}
 
-		if (diff) this.caption.textContent = `Cycles ${start}${RANGE_DASH}${end} ${EM_DASH} ${changed === 0 ? "nothing changed" : `${changed} changed`}`;
+		if (diff) this.caption.textContent = `Cycles ${start}${EN_DASH}${end} ${EM_DASH} ${changed === 0 ? "nothing changed" : `${changed} changed`}`;
 		else this.caption.textContent = `Values at cycle ${start}`;
 
 		this.table.setRows(rows);

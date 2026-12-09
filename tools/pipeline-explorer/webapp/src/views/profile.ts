@@ -11,6 +11,7 @@ import type {
     ViewSpec,
 } from "../layout/types.ts";
 import { el } from "../dom.ts";
+import { EM_DASH, EN_DASH } from "../glyphs.ts";
 
 /** A symbol and the slice of `.text` it owns, up to the next symbol. */
 type Region = {
@@ -207,10 +208,10 @@ export class ProfileView implements ViewInstance {
     ): void {
 
         this.caption.textContent = whole
-            ? `Whole program \u2014 ${span} cycle${span === 1 ? "" : "s"}${
+            ? `Whole program ${EM_DASH} ${span} cycle${span === 1 ? "" : "s"}${
                 this.trace?.done === false ? " so far" : ""
             }`
-            : `${span} cycle${span === 1 ? "" : "s"} (${from}\u2013${to})`;
+            : `${span} cycle${span === 1 ? "" : "s"} (${from}${EN_DASH}${to})`;
 
         // A global covers its own labels, which are listed under it.
         const rolled = regions.map((region, i) => {
@@ -231,7 +232,7 @@ export class ProfileView implements ViewInstance {
         );
 
         const cell = (value: number, of: number) => {
-            if (value === 0) return { text: "\u2013", className: "is-zero" };
+            if (value === 0) return { text: EN_DASH, className: "is-zero" };
             const pct = of === 0 ? 0 : Math.round((value / of) * 1000) / 10;
             return { text: `${value} (${pct}%)` };
         };
