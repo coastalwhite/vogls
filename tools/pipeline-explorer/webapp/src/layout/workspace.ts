@@ -7,7 +7,7 @@ import type { FrameContext } from "./frame.ts";
 import { renderColumn, renderLayout } from "./render.ts";
 import type { RenderContext } from "./render.ts";
 import { ViewRegistry, newView, pickableSpecs } from "./registry.ts";
-import { renderPicker, setChooserHandler } from "../views/chooser.ts";
+import { ChooserView, setChooserHandler } from "../views/chooser.ts";
 import {
     canDrop,
     collectViewIds,
@@ -313,9 +313,9 @@ export class Workspace {
 
     private emptyPlaceholder(): HTMLElement {
         if (this.placeholder === null) {
-            this.placeholder = renderPicker((type) =>
+            this.placeholder = new ChooserView((type) =>
                 this.addView(null, "center", type)
-            );
+            ).root;
         }
         return this.placeholder;
     }
