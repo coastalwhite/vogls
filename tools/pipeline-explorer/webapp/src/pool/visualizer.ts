@@ -6,6 +6,7 @@
 import "./visualizer.css";
 import type { PagePool, PoolState } from "./pool.ts";
 import { PAGE_CYCLES } from "../types.ts";
+import { el } from "../dom.ts";
 
 /** Redraws at most this often; the pool can change many times a frame. */
 const REDRAW_MS = 100;
@@ -20,17 +21,6 @@ const STATES = {
     stored: "compressed only",
 } as const;
 type CellState = keyof typeof STATES;
-
-function el<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className?: string,
-    text?: string,
-): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    if (className !== undefined) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-}
 
 /** `trace/kind/index` back into its parts. */
 function parseKey(key: string): { trace: number; kind: string; index: number } {

@@ -5,6 +5,7 @@ import type {
     ViewInstance,
     ViewSpec,
 } from "../layout/types.ts";
+import { el } from "../dom.ts";
 import { PipelineCanvas } from "../pipeline.ts";
 import { ScrubberCanvas } from "../scrubber.ts";
 import type { Trace } from "../types.ts";
@@ -32,25 +33,20 @@ export class PipelineView implements ViewInstance {
     constructor(ctx: ViewContext) {
         this.ctx = ctx;
 
-        this.root = document.createElement("div");
-        this.root.className = "pipeline-view";
+        this.root = el("div", "pipeline-view");
 
-        this.body = document.createElement("div");
-        this.body.className = "pipeline-view__body";
+        this.body = el("div", "pipeline-view__body");
 
-        const dock = document.createElement("div");
-        dock.className = "pipeline-view__dock";
-        this.foldBtn = document.createElement("button");
+        const dock = el("div", "pipeline-view__dock");
+        this.foldBtn = el("button", "pipeline-view__fold");
         this.foldBtn.type = "button";
-        this.foldBtn.className = "pipeline-view__fold";
         // A down chevron; CSS flips it while folded.
         this.foldBtn.innerHTML =
             `<svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5 6 6.5 11 1.5"/></svg>`;
         this.foldBtn.addEventListener("click", () =>
             this.setFolded(!this.scrubberHost.hidden),
         );
-        this.scrubberHost = document.createElement("div");
-        this.scrubberHost.className = "pipeline-view__scrubber";
+        this.scrubberHost = el("div", "pipeline-view__scrubber");
         dock.append(this.foldBtn, this.scrubberHost);
 
         this.root.append(this.body, dock);

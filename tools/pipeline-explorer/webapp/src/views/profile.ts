@@ -10,15 +10,7 @@ import type {
     ViewInstance,
     ViewSpec,
 } from "../layout/types.ts";
-
-function el<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className?: string,
-): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    if (className !== undefined) node.className = className;
-    return node;
-}
+import { el } from "../dom.ts";
 
 /** A symbol and the slice of `.text` it owns, up to the next symbol. */
 type Region = {

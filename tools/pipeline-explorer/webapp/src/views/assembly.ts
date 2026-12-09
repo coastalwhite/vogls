@@ -28,6 +28,7 @@ import type {
     ViewInstance,
     ViewSpec,
 } from "../layout/types.ts";
+import { el } from "../dom.ts";
 
 const INDENT = "    ";
 
@@ -278,15 +279,6 @@ export function setAssemblyText(text: string): void {
 const mirrored = Annotation.define<boolean>();
 
 let elfOpener: ElfOpener | null = null;
-
-function el<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className?: string,
-): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    if (className !== undefined) node.className = className;
-    return node;
-}
 
 /**
  * The assembly editor, a CodeMirror view of the shared program. Instantiable

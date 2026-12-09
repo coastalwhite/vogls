@@ -1,3 +1,4 @@
+import { el } from "./dom.ts";
 /**
  * A small table for the data views.
  *
@@ -32,15 +33,6 @@ export type Row = {
     /** Which column carries the indent and fold. The first by default. */
     treeColumn?: number;
 };
-
-function el<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className?: string,
-): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    if (className !== undefined) node.className = className;
-    return node;
-}
 
 export class Table {
     readonly element: HTMLElement;

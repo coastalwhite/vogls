@@ -1,5 +1,6 @@
 import { openMenu } from "../menu.ts";
 import type { MenuItem } from "../menu.ts";
+import { el } from "../dom.ts";
 
 export interface FrameContext {
     /** One entry per child. A view node has exactly one. */
@@ -37,19 +38,19 @@ export class Frame {
 
     private ctx: FrameContext;
     private readonly idPrefix = `ws-frame-${frameSeq++}`;
-    private readonly chrome = elem("div", "ws-frame__chrome");
-    private readonly titleEl = elem("span", "ws-frame__title");
-    private readonly tablist = elem("div", "ws-frame__tabs");
-    private readonly addButton = elem("button", "ws-tab-add");
-    private readonly menuButton = elem("button", "ws-frame__menu");
-    private readonly bodyEl = elem("div", "ws-frame__body");
+    private readonly chrome = el("div", "ws-frame__chrome");
+    private readonly titleEl = el("span", "ws-frame__title");
+    private readonly tablist = el("div", "ws-frame__tabs");
+    private readonly addButton = el("button", "ws-tab-add");
+    private readonly menuButton = el("button", "ws-frame__menu");
+    private readonly bodyEl = el("div", "ws-frame__body");
     /** Index-stable: entry `i` is always the tab and panel for child `i`. */
     private readonly tabs: HTMLButtonElement[] = [];
     private readonly panels: HTMLElement[] = [];
 
     constructor(ctx: FrameContext) {
         this.ctx = ctx;
-        this.element = elem("div", "ws-frame");
+        this.element = el("div", "ws-frame");
         this.element.setAttribute("role", "region");
 
         this.titleEl.addEventListener("pointerdown", (e) => {
@@ -149,7 +150,7 @@ export class Frame {
     private syncTabs(count: number, active: number) {
         while (this.tabs.length < count) {
             const index = this.tabs.length;
-            const tab = elem("button", "ws-tab");
+            const tab = el("button", "ws-tab");
             tab.type = "button";
             tab.setAttribute("role", "tab");
             tab.addEventListener("pointerdown", (e) => this.grab(index, e));
@@ -175,7 +176,7 @@ export class Frame {
 
     private syncPanels(count: number, active: number, tabGroup: boolean) {
         while (this.panels.length < count) {
-            this.panels.push(elem("div", "ws-frame__panel"));
+            this.panels.push(el("div", "ws-frame__panel"));
         }
         for (const extra of this.panels.splice(count)) extra.remove();
 
@@ -226,15 +227,6 @@ export class Frame {
         // `onSelectTab` triggers, so this lands on the element just activated.
         this.tabs[next]?.focus();
     }
-}
-
-function elem<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className: string,
-): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    node.className = className;
-    return node;
 }
 
 function setText(node: HTMLElement, text: string) {
