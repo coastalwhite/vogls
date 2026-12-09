@@ -159,6 +159,14 @@ export class PipelineCanvas {
         this.offsetY = this.clampOffsetY(this.offsetY);
         this.draw();
     }
+    /**
+     * The trace gained cycles or finished, in place. Its instructions are as
+     * they were, so the rows and label width stand; only the extent changed.
+     */
+    traceGrew() {
+        this.offsetX = this.clampOffsetX(this.offsetX);
+        this.draw();
+    }
     setSelection(selection: CycleRange) {
         this.selection = selection;
         this.draw();

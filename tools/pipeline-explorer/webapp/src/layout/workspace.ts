@@ -100,6 +100,10 @@ export class Workspace {
         this.registry.broadcastTrace(trace);
     }
 
+    broadcastGrow(trace: Trace, before: number) {
+        this.registry.broadcastGrow(trace, before);
+    }
+
     /* ---------- mutation ---------- */
 
     private commit(next: WorkspaceLayout) {

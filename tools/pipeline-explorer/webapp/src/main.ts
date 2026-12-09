@@ -66,12 +66,25 @@ const workspace = new Workspace(central, viewCtx);
 // Detached views live in popups; none of them should outlive this page.
 window.addEventListener("pagehide", () => workspace.closeDetached());
 
+/** `currentTrace.cycles` as the views last saw it, for `onTraceGrow`. */
+let shownCycles = 0;
+
+/**
+ * Shows `trace`. Passing the trace already shown, after appending pages to it
+ * or finishing it, tells the views it grew rather than that it changed.
+ */
 function setTrace(trace: Trace) {
-    // Nothing shows the trace this one replaces any more, so its pages go.
-    if (currentTrace !== null && currentTrace.id !== trace.id) pagePool.drop(currentTrace.id);
-    currentTrace = trace;
-    viewCtx.trace = trace;
-    workspace.broadcastTrace(trace);
+    const before = shownCycles;
+    shownCycles = trace.cycles;
+    if (trace === currentTrace) {
+        workspace.broadcastGrow(trace, before);
+    } else {
+        // Nothing shows the trace this one replaces any more, so its pages go.
+        if (currentTrace !== null && currentTrace.id !== trace.id) pagePool.drop(currentTrace.id);
+        currentTrace = trace;
+        viewCtx.trace = trace;
+        workspace.broadcastTrace(trace);
+    }
     onShareTrace();
 }
 

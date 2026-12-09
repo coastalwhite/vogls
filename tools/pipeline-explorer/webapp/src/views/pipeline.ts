@@ -96,6 +96,18 @@ export class PipelineView implements ViewInstance {
         }
     }
 
+    onTraceGrow(trace: Trace) {
+        if (this.canvas === null) {
+            this.onTraceChange(trace);
+            return;
+        }
+        this.canvas.traceGrew();
+        // The scrubber tells growth from a new trace itself, and paints in
+        // only the new pages.
+        this.scrubber?.setTrace(trace);
+        this.syncViewport();
+    }
+
     /** Shows the canvas's viewport on the minimap. */
     private syncViewport() {
         if (this.canvas === null || this.scrubber === null) return;

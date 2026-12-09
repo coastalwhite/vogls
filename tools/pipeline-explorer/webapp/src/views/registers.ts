@@ -61,6 +61,13 @@ export class RegistersView implements ViewInstance {
 		this.render();
 	}
 
+	onTraceGrow(_trace: Trace, before: number): void {
+		// Cycles before `before` were already there: a selection inside them
+		// reads the same values as last time. One reaching further showed the
+		// last cycle received instead, which has now moved on.
+		if (this.cycles.end >= before) this.render();
+	}
+
 	private render(): void {
 		// Whatever an earlier render is still waiting for is no longer wanted.
 		const epoch = ++this.epoch;

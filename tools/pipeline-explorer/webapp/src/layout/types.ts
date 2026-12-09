@@ -62,8 +62,17 @@ export interface ViewInstance {
 
     /** Callback for a change in the cycle range. */
     onCycleChange?(cycles: CycleRange): void;
-    /** Callback for a trace change. */
+    /**
+     * Callback for a different trace, e.g. from a new run. Anything derived
+     * from the previous trace is stale.
+     */
     onTraceChange?(trace: Trace): void;
+    /**
+     * Callback for the current trace gaining cycles or finishing. `trace` is
+     * the same object as before, updated in place; `before` is the value its
+     * `cycles` had at the previous trace callback.
+     */
+    onTraceGrow?(trace: Trace, before: number): void;
 
     /** Callback for a complete rerender.
     *
