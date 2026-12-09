@@ -21,3 +21,11 @@ tauri-dev:
 tauri: webapp-deps
     cd webapp && npm run build
     cd src-tauri && cargo build --release --features custom-protocol
+
+# On Linux a .deb, an .rpm and an AppImage, in
+# `src-tauri/target/release/bundle`. Extra arguments go to `cargo tauri build`,
+# e.g. `just tauri-bundle --bundles deb`.
+[doc("Installable packages of the desktop app, for distribution.")]
+tauri-bundle *args: webapp-deps
+    cd webapp && npm run build
+    cd src-tauri && cargo tauri build {{args}}
