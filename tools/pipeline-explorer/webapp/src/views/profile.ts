@@ -121,7 +121,7 @@ export class ProfileView implements ViewInstance {
     /** Globals whose labels are unfolded. Ephemeral, per view. */
     private expanded = new Set<string>();
     /** Counts renders, so a slow one cannot show over a newer one. */
-    private ticket = 0;
+    private epoch = 0;
     /** Per-page counts of whole pages, kept across renders. */
     private readonly memo = pageMemo<number[][]>();
 
@@ -147,7 +147,7 @@ export class ProfileView implements ViewInstance {
 
     private render(): void {
         // Whatever an earlier render is still waiting for is no longer wanted.
-        this.ticket += 1;
+        this.epoch += 1;
         const pipeline = dataOf(this.trace, "pipeline") ?? EMPTY_PIPELINE;
         const syms = dataOf(this.trace, "symbols");
 
@@ -187,10 +187,11 @@ export class ProfileView implements ViewInstance {
         const span = to - from + 1;
         // The pages come from the pool; until they have, the table shown
         // before stays up rather than blinking out.
-        const ticket = this.ticket;
+        const epoch = this.epoch;
         tally(pipeline, regions, instructions, { start: from, end: to }, this.memo).then(
             (counts) => {
-                if (ticket === this.ticket) this.show(regions, counts, span, whole, from, to);
+                if (epoch !== this.epoch) return;
+                this.show(regions, counts, span, whole, from, to);
             },
             onPageError,
         );
