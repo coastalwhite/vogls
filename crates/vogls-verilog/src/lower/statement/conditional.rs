@@ -30,7 +30,7 @@ fn join_origins<'a>(
     let join_tr = mctx.gl.bbs[join].region;
     for &bb in origins {
         if mctx.gl.bbs[bb].region == join_tr {
-            mctx.gl.bbs[bb].terminator = BasicBlockTerminator::Jump(join);
+            mctx.gl.bbs[bb].terminator = BasicBlockTerminator::Jump(join, Box::default());
         } else {
             mctx.gl.bbs[bb].terminator = BasicBlockTerminator::Wait(join_tr, Time(0));
         }

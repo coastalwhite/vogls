@@ -69,17 +69,14 @@ pub fn remove_empty_temporal_regions(
 
         // Map all temporal regions involved in loops to a new temporal region.
         for bb_key in scratch_stack.iter() {
-            let new_start_key = gl.bbs.insert(BasicBlock {
-                instrs: Vec::new(),
-
-                // Overwritten when we have the key.
-                region: TemporalRegionKey::default(),
-                terminator: BasicBlockTerminator::Halt,
-            });
+            // The region is overwritten when we have the key.
+            let new_start_key = gl
+                .bbs
+                .insert(BasicBlock::empty(TemporalRegionKey::default()));
             let new_tr_key = TemporalRegionKey::from_entry(new_start_key);
             let bb = &mut gl.bbs[new_start_key];
             bb.region = new_tr_key;
-            bb.terminator = BasicBlockTerminator::Jump(new_start_key);
+            bb.terminator = BasicBlockTerminator::Jump(new_start_key, Box::default());
             regions.push(new_tr_key);
 
             let mut next = *bb_key;

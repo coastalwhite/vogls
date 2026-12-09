@@ -52,7 +52,7 @@ pub fn deadcode_elimination(
                 }
             });
             bb.terminator
-                .for_each_var(|v| _ = nodes.insert(v, VariableState::Used));
+                .for_each_var_src(|v| _ = nodes.insert(v, VariableState::Used));
             for i in bb.instrs.iter().rev() {
                 let dst = i.get_destination_variable();
                 if !i.has_side_effects_on_call()

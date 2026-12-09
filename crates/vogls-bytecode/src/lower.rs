@@ -1,7 +1,7 @@
 use vogls_bits::arithmetic::FvLogicValue;
 use vogls_bits::{Bits, BitsDataRef, SixBitSize};
 use vogls_codegen::lsra::{Slot, StackOffsets, StackTracker};
-use vogls_codegen::{HeapAlignment, HeapBuilder, HeapRef, insert_bb_phis};
+use vogls_codegen::{HeapAlignment, HeapBuilder, HeapRef, insert_bb_arg_copies};
 use vogls_ir::watchers::WatchMap;
 use vogls_ir::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, ContextFormat, DisplayContext,
@@ -69,7 +69,7 @@ pub fn lower_process_to_bytecode(
     let mut bb_stack = Vec::new();
     let mut bb_stack2 = Vec::new();
     let mut bb_seen = VgHashSet::<BasicBlockKey>::default();
-    let mut bb_phis = VgHashMap::<BasicBlockKey, Vec<(VariableKey, VariableKey)>>::default();
+    let mut bb_arg_copies = VgHashMap::<BasicBlockKey, Vec<(VariableKey, VariableKey)>>::default();
 
     let mut assignment = VgHashMap::default();
 
@@ -79,12 +79,12 @@ pub fn lower_process_to_bytecode(
     let mut emit_sizes = Vec::<u8>::new();
     let mut jump_targets = Vec::<(usize, BasicBlockKey, JumpKind)>::new();
 
-    insert_bb_phis(
+    insert_bb_arg_copies(
         &process.regions,
         gl,
         &mut bb_stack2,
         &mut bb_seen,
-        &mut bb_phis,
+        &mut bb_arg_copies,
     );
 
     // Standing processes are not scheduled in the active queue, instead their listeners are armed
@@ -164,7 +164,7 @@ pub fn lower_process_to_bytecode(
 
             if options.stats {
                 let offset = bytecode.data.len();
-                bytecode.stats_vir_instructions(bb.num_nonphi_instructions());
+                bytecode.stats_vir_instructions(bb.num_non_block_arg_instructions());
                 if options.emit {
                     emit_sizes.push((bytecode.data.len() - offset) as u8);
                 }
@@ -196,8 +196,8 @@ pub fn lower_process_to_bytecode(
                 }
             }
 
-            if let Some(phis) = bb_phis.get(&bb_key) {
-                for (dst, src) in phis {
+            if let Some(copies) = bb_arg_copies.get(&bb_key) {
+                for (dst, src) in copies {
                     let offset = bytecode.data.len();
                     let size = gl.vars.size(*dst);
                     let dslot = assignment[dst];
@@ -228,7 +228,7 @@ pub fn lower_process_to_bytecode(
                         let end = bytecode.data.len();
                         if end > offset {
                             let text = format!(
-                                "%t{} = phi %t{}",
+                                "%t{} = blockarg.copy %t{}",
                                 ctx.get_var_name(*dst).unwrap(),
                                 ctx.get_var_name(*src).unwrap()
                             );
@@ -298,10 +298,10 @@ pub fn lower_process_to_bytecode(
                     ));
                     bytecode.panic();
                 }
-                T::Jump(target) => {
+                T::Jump(target, _) => {
                     jump_to_if_not_next!(*target);
                 }
-                T::Branch(cond, truthy, falsy) => {
+                T::Branch(cond, truthy, _, falsy, _) => {
                     let mut rcond = to_reg(
                         bytecode,
                         *cond,
@@ -473,10 +473,10 @@ pub fn lower_process_to_bytecode(
                     print_current_bytecode!();
                 }
 
-                if let Some(phis) = bb_phis.get(&bb_key) {
-                    for (dst, src) in phis {
+                if let Some(copies) = bb_arg_copies.get(&bb_key) {
+                    for (dst, src) in copies {
                         eprintln!(
-                            "%t{} = phi %t{}",
+                            "%t{} = blockarg.copy %t{}",
                             ctx.get_var_name(*dst).unwrap(),
                             ctx.get_var_name(*src).unwrap()
                         );
@@ -3019,8 +3019,8 @@ fn lower_instruction(
 
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T0);
         }
-        I::Phi(..) => {
-            // These are handles at the basic block level.
+        I::BlockArg(..) => {
+            // These are copied into by the predecessors, see `insert_bb_arg_copies`.
         }
     }
 }

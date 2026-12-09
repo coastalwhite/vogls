@@ -15,8 +15,8 @@ pub mod remove_empty_temporal_regions;
 
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
-    Instruction, LogicMode, ProcessKey, ResizeOp, SelectImmArm, SelectMerge, ShiftImmOp,
-    SignalBounds, SignalKey, TemporalRegionKey, UnaryOp, VariableKey,
+    LogicMode, ProcessKey, ResizeOp, SelectImmArm, SelectMerge, ShiftImmOp, SignalBounds,
+    SignalKey, TemporalRegionKey, UnaryOp, VariableKey,
 };
 
 #[derive(Default, Clone, Copy)]
@@ -165,7 +165,6 @@ pub fn optimize_processes(gl: &mut GlobalContext, processes: &[ProcessKey], opts
                     &mut scratch_stack,
                     &mut scratch_seen,
                     &mut scratch_num_pred,
-                    &mut scratch_bb_map,
                 );
             }
             if opts.flags.contains(OptFlags::REMOVE_EMPTY_TEMPORAL_REGIONS) {
@@ -215,10 +214,11 @@ pub fn remove_needles_branches(
         scratch_seen.insert(tr.entry());
         while let Some(bb_key) = scratch_stack.pop() {
             let terminator = &mut gl.bbs[bb_key].terminator;
-            if let BasicBlockTerminator::Branch(_, bb1, bb2) = terminator
+            if let BasicBlockTerminator::Branch(_, bb1, args1, bb2, args2) = terminator
                 && bb1 == bb2
+                && args1 == args2
             {
-                *terminator = BasicBlockTerminator::Jump(*bb1);
+                *terminator = BasicBlockTerminator::Jump(*bb1, std::mem::take(args1));
             }
             terminator.for_each_non_temporal_bb(|bb_key| {
                 if scratch_seen.insert(bb_key) {
@@ -280,105 +280,5 @@ pub fn remap_vars(
                 scratch_stack.push(bb_key);
             }
         });
-    }
-}
-
-/// Remove Basic Blocks from a process that are no longer reachable.
-///
-/// This patches up phi-instructions to also remove any references to these basic blocks.
-pub fn remove_bbs(
-    gl: &mut GlobalContext,
-    process: ProcessKey,
-
-    remove: &VgHashSet<BasicBlockKey>,
-
-    scratch_stack: &mut Vec<BasicBlockKey>,
-    scratch_seen: &mut VgHashSet<BasicBlockKey>,
-
-    scratch_fanin: &mut Vec<(BasicBlockKey, BasicBlockKey)>,
-) {
-    let process = &mut gl.processes[process];
-    let tr = process.regions[0];
-    if remove.is_empty() {
-        return;
-    }
-
-    assert!(!remove.contains(&tr.entry()));
-
-    scratch_stack.clear();
-    scratch_seen.clear();
-    scratch_fanin.clear();
-
-    for bb in remove.iter() {
-        gl.bbs.remove(*bb);
-    }
-    process.regions.retain(|tr| !remove.contains(&tr.entry()));
-
-    let mut has_phi_instruction = false;
-    scratch_stack.push(tr.entry());
-    scratch_seen.insert(tr.entry());
-    while let Some(bb_key) = scratch_stack.pop() {
-        let bb = &gl.bbs[bb_key];
-        bb.terminator.for_each_temporal_bb(|next| {
-            scratch_fanin.push((bb_key, next));
-            assert!(!remove.contains(&next));
-            if scratch_seen.insert(next) {
-                scratch_stack.push(next);
-            }
-        });
-
-        has_phi_instruction |= bb.instrs.iter().any(|i| matches!(i, Instruction::Phi(..)));
-    }
-
-    // If there are no PHI instructions to patch up, what are we doing here? Stop early.
-    if !has_phi_instruction {
-        return;
-    }
-
-    scratch_fanin.sort_unstable_by_key(|(bb, next)| (*next, *bb));
-    let Some((_, mut current)) = scratch_fanin.first().copied() else {
-        unreachable!("A phi instruction implies there are BBs with a fanin");
-    };
-
-    // We patch up the PHI instructions by sorting both the fanin of the BB and PHI sources and
-    // removing all items that no longer align.
-    let mut start = 0;
-    for i in 1..scratch_fanin.len() + 1 {
-        let next = scratch_fanin.get(i);
-        if next.is_none_or(|(_, next)| current != *next) {
-            let slice = &scratch_fanin[start..i];
-
-            gl.bbs[current].instrs.iter_mut().for_each(|instr| {
-                if let Instruction::Phi(dst, srcs) = instr {
-                    if srcs.len() == slice.len() {
-                        return;
-                    }
-
-                    assert!(srcs.len() > slice.len());
-                    srcs.sort_unstable_by_key(|(bb, _)| *bb);
-
-                    let mut k = 0;
-                    let mut new_srcs = srcs.to_vec();
-                    new_srcs.retain(|(src_bb, _)| {
-                        if slice.get(k).is_some_and(|(v, _)| v == src_bb) {
-                            k += 1;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if new_srcs.len() == 1 {
-                        *instr = Instruction::copy(&gl.vars, *dst, srcs[0].1);
-                    } else {
-                        *srcs = new_srcs.into_boxed_slice();
-                    }
-                }
-            });
-
-            if let Some((_, next)) = next {
-                current = *next;
-            }
-            start = i;
-        }
     }
 }

@@ -130,7 +130,7 @@ pub fn common_subexpr_elim(
                         };
                         continue;
                     }
-                    I::Phi(_, _) => continue,
+                    I::BlockArg(..) => continue,
                 };
                 let expr_key = match exprs.entry(csexpr.clone()) {
                     TableMapEntry::Occupied(mut entry) if entry.get().1 != generation => {

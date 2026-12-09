@@ -136,7 +136,7 @@ pub fn peephole(
                         ),
                     ),
                     I::Drive(..) | I::DriveSlice(..) => continue,
-                    I::Phi(_, _) => continue,
+                    I::BlockArg(..) => continue,
                 };
                 let expr_key = exprs.insert((dst, csexpr));
                 var_lookup.insert(dst, expr_key);
@@ -159,10 +159,16 @@ pub fn peephole(
                 T::WaitRegion(..) => {}
                 T::Watch(..) => {}
                 T::Jump(..) => {}
-                T::Branch(cond, truthy, falsy) => {
+                T::Branch(cond, truthy, truthy_args, falsy, falsy_args) => {
                     let cond = try_lookup!(cond);
                     if let CSExpr::Unary(UnaryOp::Not, new_src) = exprs[cond].1 {
-                        bb.terminator = T::Branch(exprs[new_src].0, *falsy, *truthy);
+                        bb.terminator = T::Branch(
+                            exprs[new_src].0,
+                            *falsy,
+                            falsy_args.clone(),
+                            *truthy,
+                            truthy_args.clone(),
+                        );
                     }
                 }
                 T::Halt => {}
@@ -612,7 +618,7 @@ fn peephole_instruction(
         I::ProbeSlice(..) => {}
         I::Drive(..) => {}
         I::DriveSlice(..) => {}
-        I::Phi(..) => {}
+        I::BlockArg(..) => {}
     }
 
     PeepholeResult::Unchanged

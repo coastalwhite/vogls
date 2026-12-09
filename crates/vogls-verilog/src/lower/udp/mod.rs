@@ -122,7 +122,9 @@ pub fn lower_combinational_udp<'a>(
     }
 
     let entry_tr = proc_builder.entry();
-    let exit_bb = builder.new_basic_block(mctx.gl());
+    // The exit takes the output value as its block argument.
+    let exit_bb = builder
+        .next_bb_non_temporal_with_args(mctx.gl(), [(SCALAR_VSIZE, LogicMode::FourValue)].into());
 
     for input in inputs.iter() {
         let (input, input_ty) = lower_expr(ctx, mctx, scope, &mut builder, input, None)?;
@@ -130,7 +132,6 @@ pub fn lower_combinational_udp<'a>(
         input_vars.push(input);
     }
 
-    let mut phi_sources = Vec::new();
     for entry in entries.iter() {
         let UdpCombinationalEntry {
             level_input_list,
@@ -162,24 +163,27 @@ pub fn lower_combinational_udp<'a>(
         };
         let output_value = builder.constant(mctx.gl(), output_value);
         let value = builder.convert_mode(mctx.gl(), output_value, LogicMode::FourValue);
-        phi_sources.push((builder.key(), value));
-        builder = builder.next_terminate_later(mctx.gl());
+        builder.jump_to_with_args(mctx.gl(), exit_bb, [value].into());
+        builder = builder.next_builder_non_temporal(mctx.gl());
 
         debug_assert_eq!(mctx.gl.bbs[start_bb].region, mctx.gl.bbs[drive_bb].region);
         debug_assert_eq!(mctx.gl.bbs[drive_bb].region, entry_tr);
-        mctx.gl.bbs[start_bb].terminator =
-            BasicBlockTerminator::Branch(acc, drive_bb, builder.key());
-        mctx.gl.bbs[drive_bb].terminator = BasicBlockTerminator::Jump(exit_bb);
+        mctx.gl.bbs[start_bb].terminator = BasicBlockTerminator::Branch(
+            acc,
+            drive_bb,
+            Box::default(),
+            builder.key(),
+            Box::default(),
+        );
     }
 
     // No entry matched.
     let output_value = builder.constant(mctx.gl(), Bits::new_unknown(SCALAR_VSIZE));
     let value = builder.convert_mode(mctx.gl(), output_value, LogicMode::FourValue);
-    phi_sources.push((builder.key(), value));
-    builder.jump_to(mctx.gl(), exit_bb);
+    builder.jump_to_with_args(mctx.gl(), exit_bb, [value].into());
 
     builder.finished_switch_to(mctx.gl(), exit_bb);
-    let (output_value, _) = builder.phi(mctx.gl(), phi_sources.into_boxed_slice());
+    let output_value = builder.block_arg(mctx.gl(), 0);
     drive(mctx, &mut builder, 0, output_value);
     builder.watch_to(mctx.gl(), ins.items, proc_builder.entry());
 
@@ -472,8 +476,13 @@ fn lower_sequential_udp<'a>(
             if let Some(is_waking) = is_waking {
                 let start_bb = builder.key();
                 builder = builder.next_terminate_later(mctx.gl());
-                mctx.gl.bbs[start_bb].terminator =
-                    BasicBlockTerminator::Branch(is_waking, builder.key(), watch_bb);
+                mctx.gl.bbs[start_bb].terminator = BasicBlockTerminator::Branch(
+                    is_waking,
+                    builder.key(),
+                    Box::default(),
+                    watch_bb,
+                    Box::default(),
+                );
             }
 
             // The value of `source` if the transition is between `0` and `1`, otherwise the state
@@ -750,9 +759,14 @@ fn lower_rows(
 
         *builder = builder.next_terminate_later(mctx.gl());
 
-        mctx.gl.bbs[start_bb].terminator =
-            BasicBlockTerminator::Branch(acc, drive_bb, builder.key());
-        mctx.gl.bbs[drive_bb].terminator = BasicBlockTerminator::Jump(watch_bb);
+        mctx.gl.bbs[start_bb].terminator = BasicBlockTerminator::Branch(
+            acc,
+            drive_bb,
+            Box::default(),
+            builder.key(),
+            Box::default(),
+        );
+        mctx.gl.bbs[drive_bb].terminator = BasicBlockTerminator::Jump(watch_bb, Box::default());
     }
 
     // No entry matched.

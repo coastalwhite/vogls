@@ -34,6 +34,21 @@ enum FailReason {
     },
     NonCanonicalWatchConditions,
     NonCanonicalStandingConditions,
+    /// A [`Instruction::BlockArg`] reads beyond the parameters of its basic block.
+    BlockArgIndex {
+        index: u64,
+        num_args: usize,
+    },
+    /// A jump passes a different number of block arguments than the target has parameters.
+    BlockArgCount {
+        target: BasicBlockKey,
+        expected: usize,
+        given: usize,
+    },
+    /// The entry of a temporal region has parameters.
+    TemporalRegionArgs,
+    /// A branch passes different block arguments to the same target.
+    BranchArgsDiverge,
 }
 
 impl FailReason {
@@ -98,8 +113,18 @@ fn check_form(
 
             assert_eq!(bb.region, tr);
 
+            if bb_key == tr.entry() && !bb.args.is_empty() {
+                fails.push(Fail {
+                    bb: bb_key,
+                    instr: None,
+                    reason: FailReason::TemporalRegionArgs,
+                });
+            }
+
             for (i, instr) in bb.instrs.iter().enumerate() {
-                match check_instruction(gl, tr, instr, &mut var_region) {
+                let result = check_instruction(gl, tr, instr, &mut var_region)
+                    .and_then(|()| check_block_arg(gl, &bb.args, instr));
+                match result {
                     Ok(()) => {}
                     Err(reason) => fails.push(Fail {
                         bb: bb_key,
@@ -108,6 +133,16 @@ fn check_form(
                     }),
                 }
             }
+
+            bb.terminator.for_each_block_call(|target, args| {
+                if let Err(reason) = check_block_call(gl, target, args) {
+                    fails.push(Fail {
+                        bb: bb_key,
+                        instr: None,
+                        reason,
+                    });
+                }
+            });
 
             use BasicBlockTerminator as T;
             match &bb.terminator {
@@ -126,7 +161,17 @@ fn check_form(
                     }
                 }
                 T::Jump(..) => {}
-                T::Branch(..) => {}
+                T::Branch(_, truthy, truthy_args, falsy, falsy_args) => {
+                    // Both arms copy their block arguments before the branch, so they cannot
+                    // pass different values to the same block.
+                    if truthy == falsy && truthy_args != falsy_args {
+                        fails.push(Fail {
+                            bb: bb_key,
+                            instr: None,
+                            reason: FailReason::BranchArgsDiverge,
+                        });
+                    }
+                }
                 T::Halt => {}
             }
         }
@@ -170,10 +215,68 @@ fn check_form(
                 FailReason::NonCanonicalStandingConditions => {
                     eprintln!("non-canonical-standing-conditions. {standing:?}.")
                 }
+                FailReason::BlockArgIndex { index, num_args } => {
+                    eprintln!("block-arg-index. Index {index}, but only {num_args} parameters.")
+                }
+                FailReason::BlockArgCount {
+                    target,
+                    expected,
+                    given,
+                } => {
+                    eprintln!(
+                        "block-arg-count. {:?}. Expected {expected}, given: {given}.",
+                        gl.bbs[bb].terminator
+                    );
+                    eprintln!("  target: {target:?}");
+                }
+                FailReason::TemporalRegionArgs => {
+                    eprintln!("temporal-region-args. {:?}.", gl.bbs[bb].args)
+                }
+                FailReason::BranchArgsDiverge => {
+                    eprintln!("branch-args-diverge. {:?}.", gl.bbs[bb].terminator)
+                }
             }
         }
         panic!("IR shape is incorrect. This is a bug in Vogls, please report this as a bug.");
     }
+}
+
+fn check_block_arg(
+    gl: &GlobalContext,
+    params: &[(VectorSize, LogicMode)],
+    instr: &Instruction,
+) -> Result<(), FailReason> {
+    let Instruction::BlockArg(dst, index) = instr else {
+        return Ok(());
+    };
+    let Some(&(size, mode)) = params.get(*index as usize) else {
+        return Err(FailReason::BlockArgIndex {
+            index: *index,
+            num_args: params.len(),
+        });
+    };
+    FailReason::assert_size(size, gl.vars.size(*dst))?;
+    FailReason::assert_mode(mode, dst.mode())
+}
+
+fn check_block_call(
+    gl: &GlobalContext,
+    target: BasicBlockKey,
+    args: &[VariableKey],
+) -> Result<(), FailReason> {
+    let params = &gl.bbs[target].args;
+    if params.len() != args.len() {
+        return Err(FailReason::BlockArgCount {
+            target,
+            expected: params.len(),
+            given: args.len(),
+        });
+    }
+    // The modes may differ: the lowering converts between them when it copies the arguments.
+    for (&(size, _), &arg) in params.iter().zip(args) {
+        FailReason::assert_size(size, gl.vars.size(arg))?;
+    }
+    Ok(())
 }
 
 fn check_instruction(
@@ -311,7 +414,7 @@ fn check_instruction(
             FailReason::assert_size(VSIZE_32, gl.vars.size(*offset))?;
             FailReason::assert_size(gl.vars.size(*dst), gl.vars.size(*src))?;
         }
-        I::Phi(..) => {}
+        I::BlockArg(..) => {}
     }
 
     Ok(())

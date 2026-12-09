@@ -18,7 +18,7 @@ use std::{cmp, fmt};
 pub use vogls_bits as bits;
 pub use vogls_bits::{Bits, Mode, VectorSize};
 
-pub use builder::{BasicBlockBuilder, BranchRef, PhiRef, ProcessBuilder};
+pub use builder::{BasicBlockBuilder, BranchRef, ProcessBuilder};
 pub use format::{ContextFormat, DisplayContext, LabelDisplay};
 use slotmap::{SlotMap, new_key_type};
 use vogls_utils::NonMaxU32;
@@ -142,9 +142,16 @@ pub enum BasicBlockTerminator {
     /// The conditions are canonical. See [`WatchCondition::canonicalize`].
     Watch(TemporalRegionKey, Vec<WatchCondition>),
 
-    Jump(BasicBlockKey),
-    /// (condition, if_true, if_false)
-    Branch(VariableKey, BasicBlockKey, BasicBlockKey),
+    /// (target, block arguments)
+    Jump(BasicBlockKey, Box<[VariableKey]>),
+    /// (condition, if_true, if_true block arguments, if_false, if_false block arguments)
+    Branch(
+        VariableKey,
+        BasicBlockKey,
+        Box<[VariableKey]>,
+        BasicBlockKey,
+        Box<[VariableKey]>,
+    ),
     Halt,
 }
 
@@ -153,29 +160,37 @@ pub struct BasicBlock {
     pub instrs: Vec<Instruction>,
     pub region: TemporalRegionKey,
     pub terminator: BasicBlockTerminator,
+    /// The parameters of this basic block. Every non-temporal jump to this basic block passes one
+    /// variable per parameter, which [`Instruction::BlockArg`] reads. The entry of a temporal
+    /// region has no parameters.
+    pub args: Box<[(VectorSize, LogicMode)]>,
 }
 impl BasicBlock {
-    /// The number of non-PHI instructions.
-    pub fn num_nonphi_instructions(&self) -> u64 {
-        let phis = self
+    /// A basic block without instructions or parameters that halts.
+    pub fn empty(region: TemporalRegionKey) -> Self {
+        Self {
+            instrs: Vec::new(),
+            region,
+            terminator: BasicBlockTerminator::Halt,
+            args: Box::default(),
+        }
+    }
+
+    /// The number of instructions that are not [`Instruction::BlockArg`], plus the terminator.
+    pub fn num_non_block_arg_instructions(&self) -> u64 {
+        let block_args = self
             .instrs
             .iter()
-            .filter(|i| matches!(i, Instruction::Phi(..)))
+            .filter(|i| matches!(i, Instruction::BlockArg(..)))
             .count();
-        (self.instrs.len() - phis + 1) as u64
+        (self.instrs.len() - block_args + 1) as u64
     }
 
     pub fn map_temporal_bbs(&mut self, mut f: impl FnMut(BasicBlockKey) -> BasicBlockKey) {
-        for i in self.instrs.iter_mut() {
-            i.map_bb(&mut f);
-        }
         self.region = TemporalRegionKey(f(self.region.entry()));
         self.terminator.map_temporal_bb(f);
     }
-    pub fn map_non_temporal_bbs(&mut self, mut f: impl FnMut(BasicBlockKey) -> BasicBlockKey) {
-        for i in self.instrs.iter_mut() {
-            i.map_bb(&mut f);
-        }
+    pub fn map_non_temporal_bbs(&mut self, f: impl FnMut(BasicBlockKey) -> BasicBlockKey) {
         self.terminator.map_non_temporal_bb(f);
     }
 
@@ -190,7 +205,7 @@ impl BasicBlock {
         for i in &self.instrs {
             i.for_each_var(&mut f);
         }
-        self.terminator.for_each_var(f);
+        self.terminator.for_each_var_src(f);
     }
 
     pub fn try_for_each_dst_var<E>(
@@ -225,10 +240,10 @@ impl BasicBlockTerminator {
             | Self::WaitRegion(bb, ..)
             | Self::Watch(bb, ..) => f(bb.entry()),
 
-            Self::Jump(bb) => {
+            Self::Jump(bb, _) => {
                 f(*bb);
             }
-            Self::Branch(_, true_bb, false_bb) => {
+            Self::Branch(_, true_bb, _, false_bb, _) => {
                 f(*true_bb);
                 f(*false_bb);
             }
@@ -239,10 +254,10 @@ impl BasicBlockTerminator {
         match self {
             Self::Wait(..) | Self::VariableWait(..) | Self::WaitRegion(..) | Self::Watch(..) => {}
 
-            Self::Jump(bb) => {
+            Self::Jump(bb, _) => {
                 f(*bb);
             }
-            Self::Branch(_, true_bb, false_bb) => {
+            Self::Branch(_, true_bb, _, false_bb, _) => {
                 f(*true_bb);
                 f(*false_bb);
             }
@@ -250,35 +265,44 @@ impl BasicBlockTerminator {
         }
     }
 
-    pub fn for_each_var_src(&self, mut f: impl FnMut(VariableKey)) {
+    /// Call `f` for every non-temporal target and the block arguments passed to it.
+    pub fn for_each_block_call<'a>(&'a self, mut f: impl FnMut(BasicBlockKey, &'a [VariableKey])) {
         match self {
-            Self::VariableWait(_, v) | Self::Branch(v, _, _) => f(*v),
-            Self::Wait(..)
-            | Self::WaitRegion(..)
-            | Self::Watch(..)
-            | Self::Jump(_)
-            | Self::Halt => {}
+            Self::Wait(..) | Self::VariableWait(..) | Self::WaitRegion(..) | Self::Watch(..) => {}
+            Self::Jump(bb, args) => f(*bb, args),
+            Self::Branch(_, true_bb, true_args, false_bb, false_args) => {
+                f(*true_bb, true_args);
+                f(*false_bb, false_args);
+            }
+            Self::Halt => {}
         }
     }
 
-    fn map_vars(&mut self, mut f: impl FnMut(VariableKey) -> VariableKey) {
+    /// Call `f` for every variable operand, including the block arguments.
+    pub fn for_each_var_src(&self, mut f: impl FnMut(VariableKey)) {
         match self {
-            Self::VariableWait(_, v) | Self::Branch(v, _, _) => *v = f(*v),
-            Self::Wait(..)
-            | Self::WaitRegion(..)
-            | Self::Watch(..)
-            | Self::Jump(_)
-            | Self::Halt => {}
+            Self::VariableWait(_, v) => f(*v),
+            Self::Jump(_, args) => args.iter().copied().for_each(f),
+            Self::Branch(v, _, true_args, _, false_args) => {
+                f(*v);
+                true_args.iter().copied().for_each(&mut f);
+                false_args.iter().copied().for_each(f);
+            }
+            Self::Wait(..) | Self::WaitRegion(..) | Self::Watch(..) | Self::Halt => {}
         }
     }
-    fn for_each_var(&self, mut f: impl FnMut(VariableKey)) {
+
+    /// Map every variable operand, including the block arguments.
+    fn map_vars(&mut self, mut f: impl FnMut(VariableKey) -> VariableKey) {
         match self {
-            Self::VariableWait(_, v) | Self::Branch(v, _, _) => f(*v),
-            Self::Wait(..)
-            | Self::WaitRegion(..)
-            | Self::Watch(..)
-            | Self::Jump(_)
-            | Self::Halt => {}
+            Self::VariableWait(_, v) => *v = f(*v),
+            Self::Jump(_, args) => args.iter_mut().for_each(|v| *v = f(*v)),
+            Self::Branch(v, _, true_args, _, false_args) => {
+                *v = f(*v);
+                true_args.iter_mut().for_each(|v| *v = f(*v));
+                false_args.iter_mut().for_each(|v| *v = f(*v));
+            }
+            Self::Wait(..) | Self::WaitRegion(..) | Self::Watch(..) | Self::Halt => {}
         }
     }
 
@@ -291,10 +315,10 @@ impl BasicBlockTerminator {
                 tr.0 = f(tr.0);
             }
 
-            BasicBlockTerminator::Jump(bb) => {
+            BasicBlockTerminator::Jump(bb, _) => {
                 *bb = f(*bb);
             }
-            BasicBlockTerminator::Branch(_, bb1, bb2) => {
+            BasicBlockTerminator::Branch(_, bb1, _, bb2, _) => {
                 *bb1 = f(*bb1);
                 *bb2 = f(*bb2);
             }
@@ -308,10 +332,10 @@ impl BasicBlockTerminator {
             | BasicBlockTerminator::WaitRegion(..)
             | BasicBlockTerminator::Watch(..) => {}
 
-            BasicBlockTerminator::Jump(bb) => {
+            BasicBlockTerminator::Jump(bb, _) => {
                 *bb = f(*bb);
             }
-            BasicBlockTerminator::Branch(_, bb1, bb2) => {
+            BasicBlockTerminator::Branch(_, bb1, _, bb2, _) => {
                 *bb1 = f(*bb1);
                 *bb2 = f(*bb2);
             }
@@ -325,7 +349,7 @@ impl BasicBlockTerminator {
             | Self::VariableWait(..)
             | Self::Wait(..)
             | Self::WaitRegion(..)
-            | Self::Jump(_)
+            | Self::Jump(..)
             | Self::Halt => {}
             Self::Watch(_, signals) => signals.iter().copied().for_each(|c| f(c.signal)),
         }
@@ -336,7 +360,7 @@ impl BasicBlockTerminator {
             | Self::Wait(..)
             | Self::VariableWait(..)
             | Self::WaitRegion(..)
-            | Self::Jump(_)
+            | Self::Jump(..)
             | Self::Halt => {}
             Self::Watch(_, conditions) => {
                 conditions.iter_mut().for_each(|c| c.signal = f(c.signal));
@@ -1071,7 +1095,10 @@ pub enum Instruction {
         SignalBounds,
     ),
 
-    Phi(VariableKey, Box<[(BasicBlockKey, VariableKey)]>),
+    /// Read the block argument at an index of the parameters of the basic block it is in.
+    ///
+    /// (dst, index)
+    BlockArg(VariableKey, u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1151,7 +1178,7 @@ impl Instruction {
             | Self::ShiftImm(dst, _, _, _)
             | Self::Select(dst, _, _, _, _)
             | Self::SelectImm(dst, ..)
-            | Self::Phi(dst, _)
+            | Self::BlockArg(dst, _)
             | Self::LastUpdateTime(dst, _)
             | Self::Probe(dst, _, _)
             | Self::ProbeSlice(dst, _, _, _)
@@ -1173,7 +1200,7 @@ impl Instruction {
             | Self::ShiftImm(dst, _, _, _)
             | Self::Select(dst, _, _, _, _)
             | Self::SelectImm(dst, ..)
-            | Self::Phi(dst, _)
+            | Self::BlockArg(dst, _)
             | Self::LastUpdateTime(dst, _)
             | Self::Probe(dst, _, _)
             | Self::ProbeSlice(dst, _, _, _)
@@ -1195,7 +1222,7 @@ impl Instruction {
             | Self::ShiftImm(_, _, _, _)
             | Self::Select(..)
             | Self::SelectImm(..)
-            | Self::Phi(..)
+            | Self::BlockArg(..)
             | Self::LastUpdateTime(..)
             | Self::Probe(..)
             | Self::ProbeSlice(..) => false,
@@ -1222,12 +1249,6 @@ impl Instruction {
                 *dst = f(*dst);
                 *src1 = f(*src1);
                 *src2 = f(*src2);
-            }
-            Self::Phi(dst, srcs) => {
-                *dst = f(*dst);
-                for (_, s) in srcs {
-                    *s = f(*s);
-                }
             }
             Self::Intrinsic(dst, _, srcs) => {
                 *dst = f(*dst);
@@ -1256,7 +1277,10 @@ impl Instruction {
                 *cond = f(*cond);
                 *src = f(*src);
             }
-            Self::Constant(dst, _) | Self::Probe(dst, _, _) | Self::LastUpdateTime(dst, _) => {
+            Self::Constant(dst, _)
+            | Self::Probe(dst, _, _)
+            | Self::LastUpdateTime(dst, _)
+            | Self::BlockArg(dst, _) => {
                 *dst = f(*dst);
             }
         }
@@ -1280,12 +1304,6 @@ impl Instruction {
                 f(*dst);
                 f(*src1);
                 f(*src2);
-            }
-            Self::Phi(dst, srcs) => {
-                f(*dst);
-                for (_, s) in srcs {
-                    f(*s);
-                }
             }
             Self::Intrinsic(dst, _, srcs) => {
                 f(*dst);
@@ -1314,7 +1332,10 @@ impl Instruction {
                 f(*cond);
                 f(*src);
             }
-            Self::Constant(dst, _) | Self::LastUpdateTime(dst, _) | Self::Probe(dst, _, _) => {
+            Self::Constant(dst, _)
+            | Self::LastUpdateTime(dst, _)
+            | Self::Probe(dst, _, _)
+            | Self::BlockArg(dst, _) => {
                 f(*dst);
             }
         }
@@ -1336,11 +1357,6 @@ impl Instruction {
                 f(*src1);
                 f(*src2);
             }
-            Self::Phi(_, srcs) => {
-                for (_, s) in srcs {
-                    f(*s);
-                }
-            }
             Self::Intrinsic(_, _, srcs) => {
                 for s in srcs {
                     f(*s);
@@ -1360,7 +1376,10 @@ impl Instruction {
                 f(*cond);
                 f(*src);
             }
-            Self::Constant(_, _) | Self::LastUpdateTime(_, _) | Self::Probe(_, _, _) => {}
+            Self::Constant(_, _)
+            | Self::LastUpdateTime(_, _)
+            | Self::Probe(_, _, _)
+            | Self::BlockArg(_, _) => {}
         }
     }
 
@@ -1382,31 +1401,7 @@ impl Instruction {
             | Instruction::Select(..)
             | Instruction::SelectImm(..)
             | Instruction::Intrinsic(..)
-            | Instruction::Phi(..) => {}
-        }
-    }
-
-    fn map_bb(&mut self, mut f: impl FnMut(BasicBlockKey) -> BasicBlockKey) {
-        match self {
-            Instruction::Constant(..)
-            | Instruction::Unary(..)
-            | Instruction::Resize(..)
-            | Instruction::Binary(..)
-            | Instruction::BinaryImm(..)
-            | Instruction::Slice(..)
-            | Instruction::SliceImm(..)
-            | Instruction::ShiftImm(..)
-            | Instruction::Select(..)
-            | Instruction::SelectImm(..)
-            | Instruction::Intrinsic(..)
-            | Instruction::Probe(..)
-            | Instruction::ProbeSlice(..)
-            | Instruction::Drive(..)
-            | Instruction::DriveSlice(..)
-            | Instruction::LastUpdateTime(..) => {}
-            Instruction::Phi(_, items) => items.iter_mut().for_each(|(bb, _)| {
-                *bb = f(*bb);
-            }),
+            | Instruction::BlockArg(..) => {}
         }
     }
 
@@ -1423,7 +1418,7 @@ impl Instruction {
             | Instruction::ShiftImm(..)
             | Instruction::Select(..)
             | Instruction::Intrinsic(..)
-            | Instruction::Phi(..)
+            | Instruction::BlockArg(..)
             | Instruction::Probe(..)
             | Instruction::ProbeSlice(..)
             | Instruction::Drive(..)
@@ -1448,7 +1443,7 @@ impl Instruction {
             | Self::LastUpdateTime(..)
             | Self::Probe(..)
             | Self::ProbeSlice(..)
-            | Self::Phi(..) => {}
+            | Self::BlockArg(..) => {}
             Self::Drive(_, s, _, _) | Self::DriveSlice(_, s, _, _, _) => *s = f(*s),
         }
     }

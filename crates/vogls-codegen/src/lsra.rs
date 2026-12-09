@@ -2,6 +2,7 @@
 
 use core::fmt;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use hashbrown::hash_map::Entry;
 use slotmap::SlotMap;
@@ -278,14 +279,12 @@ pub fn linear_scan_register_allocation(
             }
             let dst = i.get_destination_variable();
             k.get_mut().set(vars.get_index(&dst).unwrap(), true);
-            if !matches!(i, Instruction::Phi(..)) {
-                i.for_each_src(|src| {
-                    // Constant variables might be None here.
-                    if let Some(src) = vars.get_index(&src) {
-                        g.get_mut().set(src, true);
-                    }
-                });
-            }
+            i.for_each_src(|src| {
+                // Constant variables might be None here.
+                if let Some(src) = vars.get_index(&src) {
+                    g.get_mut().set(src, true);
+                }
+            });
         }
         bbs[bb].terminator.for_each_var_src(|src| {
             // Constant variables might be None here.
@@ -329,8 +328,23 @@ pub fn linear_scan_register_allocation(
         bb_inums.insert(bb, inum);
 
         inum += bbs[bb].instrs.len() as u64 * 2;
-        // Add an instruction offset for the phi sentinels and terminator.
+        // Add an instruction offset for the block argument copies and terminator.
         inum += 4;
+    }
+
+    // Get a list of a basic blocks predecessors for blocks with block arguments.
+    let mut block_callers = Vec::<(BasicBlockKey, BasicBlockKey)>::new();
+    for &bb in post_order_bbs {
+        bbs[bb].terminator.for_each_block_call(|target, args| {
+            if !args.is_empty() {
+                block_callers.push((target, bb));
+            }
+        });
+    }
+    block_callers.sort_unstable_by_key(|&(target, _)| target);
+    let mut block_caller_ranges = VgHashMap::<BasicBlockKey, Range<usize>>::default();
+    for (i, &(target, _)) in block_callers.iter().enumerate() {
+        block_caller_ranges.entry(target).or_insert(i..i).end = i + 1;
     }
 
     let mut intervals = VgHashMap::<VariableKey, Interval>::default();
@@ -394,37 +408,27 @@ pub fn linear_scan_register_allocation(
                 }
             }
 
-            if let Instruction::Phi(dst, srcs) = instr {
+            if let Instruction::BlockArg(dst, _) = instr {
+                // Every predecessor copies its block argument into `dst` at its end. The source is
+                // a use of that terminator.
                 if !assignment.contains_key(dst) {
                     let size = var_map.size(*dst);
-                    for (tgt_bb, src) in srcs {
-                        let block_from = bb_inums[tgt_bb];
-                        let block_phi = block_from + bbs[*tgt_bb].instrs.len() as u64 * 2;
-
-                        let phi_interval = Interval {
-                            start: block_phi,
-                            end: block_phi,
-                            size,
-                            mode: dst.mode(),
-                        };
+                    let callers = block_caller_ranges
+                        .get(&bb)
+                        .map_or(&[][..], |range| &block_callers[range.clone()]);
+                    for &(_, pred_bb) in callers {
+                        let block_copy = bb_inums[&pred_bb] + bbs[pred_bb].instrs.len() as u64 * 2;
 
                         // Make sure the destination interval is alive here and we can assign to it.
                         intervals
                             .get_mut(dst)
                             .expect("should be inserted before")
-                            .add_range(phi_interval);
-
-                        // Constants already have their slot. Giving them an interval would
-                        // reassign them to a register that is never written.
-                        if assignment.contains_key(src) {
-                            continue;
-                        }
-
-                        // Make sure the source interval is still alive here and we can use it.
-                        intervals
-                            .entry(*src)
-                            .or_insert(Interval::empty(size, dst.mode()))
-                            .add_range(phi_interval);
+                            .add_range(Interval {
+                                start: block_copy,
+                                end: block_copy,
+                                size,
+                                mode: dst.mode(),
+                            });
                     }
                 }
             } else {

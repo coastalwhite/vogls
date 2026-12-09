@@ -9,7 +9,6 @@ pub fn merge_lone_jump_targets(
     scratch_stack: &mut Vec<BasicBlockKey>,
     scratch_seen: &mut VgHashSet<BasicBlockKey>,
     scratch_num_pred: &mut VgHashMap<BasicBlockKey, u32>,
-    scratch_map: &mut VgHashMap<BasicBlockKey, BasicBlockKey>,
 ) {
     for tr in &gl.processes[process].regions {
         // Create a map of basic blocks to the number of fan-in.
@@ -31,11 +30,10 @@ pub fn merge_lone_jump_targets(
 
         // Find the lone jumps and merge successor into the predecessor.
         scratch_seen.clear();
-        scratch_map.clear();
         scratch_stack.push(tr.entry());
         scratch_seen.insert(tr.entry());
         while let Some(bb_key) = scratch_stack.pop() {
-            while let BasicBlockTerminator::Jump(tgt) = &gl.bbs[bb_key].terminator
+            while let BasicBlockTerminator::Jump(tgt, _) = &gl.bbs[bb_key].terminator
                 && let tgt = *tgt
                 && scratch_num_pred[&tgt] == 1
             {
@@ -45,11 +43,23 @@ pub fn merge_lone_jump_targets(
                     }
                     break;
                 };
-                scratch_map.insert(tgt, bb_key);
 
                 let pred = &mut gl.bbs[bb_key];
-                pred.instrs.extend(suc.instrs);
-                pred.terminator = suc.terminator;
+                let BasicBlockTerminator::Jump(_, args) =
+                    std::mem::replace(&mut pred.terminator, suc.terminator)
+                else {
+                    unreachable!();
+                };
+
+                // The successor is only entered from here, so its block arguments are the
+                // variables this jump passes.
+                pred.instrs
+                    .extend(suc.instrs.into_iter().map(|instr| match instr {
+                        Instruction::BlockArg(dst, index) => {
+                            Instruction::copy(&gl.vars, dst, args[index as usize])
+                        }
+                        instr => instr,
+                    }));
             }
 
             gl.bbs[bb_key].terminator.for_each_non_temporal_bb(|tgt| {
@@ -57,44 +67,6 @@ pub fn merge_lone_jump_targets(
                     scratch_stack.push(tgt);
                 }
             });
-        }
-
-        // No lone jumps. Early exit.
-        if scratch_map.is_empty() {
-            continue;
-        }
-
-        // Fix-up the phi instructions.
-        scratch_seen.clear();
-        scratch_stack.push(tr.entry());
-        scratch_seen.insert(tr.entry());
-        while let Some(bb_key) = scratch_stack.pop() {
-            let bb = &mut gl.bbs[bb_key];
-            bb.terminator.for_each_non_temporal_bb(|tgt| {
-                if scratch_seen.insert(tgt) {
-                    scratch_stack.push(tgt);
-                }
-            });
-
-            for instr in bb.instrs.iter_mut() {
-                let Instruction::Phi(dst, srcs) = instr else {
-                    continue;
-                };
-
-                for (pred_bb_key, _) in srcs.iter_mut() {
-                    *pred_bb_key = scratch_map
-                        .get(pred_bb_key)
-                        .copied()
-                        .unwrap_or(*pred_bb_key);
-                }
-                if let [(key, src)] = srcs.as_ref()
-                    && *key == bb_key
-                {
-                    // If there is a phi instruction in the successor that only referenced the
-                    // predecessor, just turn it into a copy.
-                    *instr = Instruction::copy(&gl.vars, *dst, *src);
-                }
-            }
         }
     }
 }

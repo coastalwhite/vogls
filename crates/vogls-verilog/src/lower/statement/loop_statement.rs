@@ -165,11 +165,7 @@ pub fn lower_loop_statement<'a>(
         None => {
             // Forever loops don't have an exit block: dummy block.
             let region = mctx.gl.bbs[loop_start].region;
-            mctx.gl.bbs.insert(BasicBlock {
-                instrs: Vec::new(),
-                region,
-                terminator: BasicBlockTerminator::Halt,
-            })
+            mctx.gl.bbs.insert(BasicBlock::empty(region))
         }
     };
 

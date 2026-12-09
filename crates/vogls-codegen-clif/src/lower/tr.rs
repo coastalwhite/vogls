@@ -200,7 +200,10 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
         }
     }
 
-    pub fn lower(&mut self, bb_phis: &VgHashMap<BasicBlockKey, Vec<(VariableKey, VariableKey)>>) {
+    pub fn lower(
+        &mut self,
+        bb_arg_copies: &VgHashMap<BasicBlockKey, Vec<(VariableKey, VariableKey)>>,
+    ) {
         for &k in &self.order {
             self.b.switch_to_block(self.blocks[&k]);
             let bb = &self.compiler.gl.bbs[k];
@@ -209,11 +212,11 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                     &mut self.b,
                     self.params.cldctx,
                     layout::CTX_STATS_VIR_INSTRUCTIONS,
-                    bb.num_nonphi_instructions(),
+                    bb.num_non_block_arg_instructions(),
                 );
             }
             for instr in &bb.instrs {
-                if matches!(instr, Instruction::Phi(..)) {
+                if matches!(instr, Instruction::BlockArg(..)) {
                     continue;
                 }
 
@@ -283,9 +286,9 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                 };
 
                 match instr {
-                    // Phi nodes are realized by the per-block phi copies emitted at the
-                    // end of each predecessor block, so the instruction itself is a no-op.
-                    Instruction::Phi(..) => {}
+                    // Block arguments are realized by the copies emitted at the end of each
+                    // predecessor block, so the instruction itself is a no-op.
+                    Instruction::BlockArg(..) => {}
                     Instruction::Constant(dst, bits) => {
                         // Normalize the constant representation such that
                         //   contains_special() => representation is fv
@@ -5237,10 +5240,10 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                     }
                 }
             }
-            // Phi copies for successors, emitted at the end of this
+            // Block argument copies for successors, emitted at the end of this
             // (predecessor) block before the terminator.
-            if let Some(phis) = bb_phis.get(&k) {
-                for (dst, src) in phis {
+            if let Some(copies) = bb_arg_copies.get(&k) {
+                for (dst, src) in copies {
                     let size = self.compiler.gl.vars.size(*dst);
                     match SixBitSize::from_vector_size(size) {
                         Some(_) => {
@@ -5286,8 +5289,8 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
             use BasicBlockTerminator as T;
             match &bb.terminator {
                 T::Halt => self.compiler.tail_pop_next_or_return(b, params),
-                T::Jump(t) => _ = b.ins().jump(blocks[t], &[]),
-                T::Branch(cond, t, f) => {
+                T::Jump(t, _) => _ = b.ins().jump(blocks[t], &[]),
+                T::Branch(cond, t, _, f, _) => {
                     let c = match cond.mode() {
                         LogicMode::TwoValue => b.use_var(vmap[cond]),
                         LogicMode::FourValue => {

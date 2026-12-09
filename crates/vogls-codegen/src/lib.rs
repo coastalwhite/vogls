@@ -10,12 +10,12 @@ use vogls_ir::{
 };
 use vogls_utils::{VgHashMap, VgHashSet};
 
-pub fn insert_bb_phis(
+pub fn insert_bb_arg_copies(
     regions: &[TemporalRegionKey],
     gl: &GlobalContext,
     bb_stack: &mut Vec<BasicBlockKey>,
     bb_seen: &mut VgHashSet<BasicBlockKey>,
-    bb_phis: &mut VgHashMap<BasicBlockKey, Vec<(VariableKey, VariableKey)>>,
+    bb_arg_copies: &mut VgHashMap<BasicBlockKey, Vec<(VariableKey, VariableKey)>>,
 ) {
     for tr in regions {
         bb_seen.clear();
@@ -24,13 +24,19 @@ pub fn insert_bb_phis(
         while let Some(bb_key) = bb_stack.pop() {
             let bb = gl.bbs.get(bb_key).unwrap();
 
-            for instr in &bb.instrs {
-                if let Instruction::Phi(dst, srcs) = instr {
-                    for (bb, var) in srcs {
-                        bb_phis.entry(*bb).or_insert(Vec::new()).push((*dst, *var));
+            bb.terminator.for_each_block_call(|target, args| {
+                if args.is_empty() {
+                    return;
+                }
+                for instr in &gl.bbs[target].instrs {
+                    if let Instruction::BlockArg(dst, index) = instr {
+                        bb_arg_copies
+                            .entry(bb_key)
+                            .or_default()
+                            .push((*dst, args[*index as usize]));
                     }
                 }
-            }
+            });
 
             bb.terminator.for_each_non_temporal_bb(|bb| {
                 if bb_seen.insert(bb) {

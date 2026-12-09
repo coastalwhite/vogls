@@ -7,9 +7,9 @@ proc other {
   jump <L1>
 .L1:
   %t1 = prb $a
-  jump <L2>
-.L2:
-  %t2 = truncate[1] %t1
+  jump <L2>(%t1)
+.L2(tv[1]):
+  %t2 = blockarg 0
   halt
 }
 
@@ -19,9 +19,9 @@ proc other {
   jump <L1>
 .L1:
   %t1 = prb $a
-  jump <L2>
-.L2:
-  %t2 = truncate[1] %t1
+  jump <L2>(%t1)
+.L2(tv[1]):
+  %t2 = blockarg 0
   halt
 }
 
@@ -31,11 +31,11 @@ proc other {
   jump <L1>
 .L1:
   %t1 = prb $a
-  branch %t1, <L2>, <L3>
-.L3:
-  %t2 = phi [%t1 <L1>, %t3 <L2>]
+  branch %t1, <L2>, <L3>(%t1)
+.L3(tv[1]):
+  %t2 = blockarg 0
   halt
 .L2:
   %t3 = prb $a
-  jump <L3>
+  jump <L3>(%t3)
 }
