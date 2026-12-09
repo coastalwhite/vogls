@@ -11,6 +11,7 @@ import type {
 } from "../layout/types.ts";
 import { cycleCount } from "../layout/types.ts";
 import { el } from "../dom.ts";
+import { EM_DASH } from "../glyphs.ts";
 
 /**
  * Per stage, the percentage of the cycles in `range` it held an instruction.
@@ -162,7 +163,7 @@ export class StatsView implements ViewInstance {
             ? `${cycleCount(this.cycles)} cycles selected`
             : total === 0
             ? ""
-            : `whole program \u2014 ${total} cycle${total === 1 ? "" : "s"}${
+            : `whole program ${EM_DASH} ${total} cycle${total === 1 ? "" : "s"}${
                 this.trace?.done === false ? " so far" : ""
             }`;
         this.span.hidden = this.span.textContent === "";
