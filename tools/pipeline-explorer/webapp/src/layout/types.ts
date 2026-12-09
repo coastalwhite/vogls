@@ -59,10 +59,18 @@ export interface ViewInstance {
     readonly root: HTMLElement;
     /** Shown in the titlebar or tab. May change over the view's life. */
     readonly title: string;
+
+    /** Callback for a change in the cycle range. */
     onCycleChange?(cycles: CycleRange): void;
+    /** Callback for a trace change. */
     onTraceChange?(trace: Trace): void;
-    /** Called after every render pass, which may have re-parented `root`. */
+
+    /** Callback for a complete rerender.
+    *
+    * The `root` element may have been re-parented. */
     onRemount?(): void;
+
+    /** Callback for when a view is no longer needed and it should be destroyed. */
     destroy(): void;
 }
 
