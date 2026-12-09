@@ -16,6 +16,7 @@ import { isTauri, NativeBackend } from "./native-backend.ts";
 
 import { pipelineSvg } from "./svg.ts";
 import { pagePool } from "./pool/pool.ts";
+import { deflate, inflate } from "./pool/codec.ts";
 import { installPoolVisualizer } from "./pool/visualizer.ts";
 import { Workspace } from "./layout/workspace.ts";
 import type { CycleRange } from "./layout/types.ts";
@@ -503,7 +504,8 @@ function isSharedProgram(p: any): p is SharedProgram {
     return p?.kind === "asm" && typeof p.text === "string";
 }
 
-const SHARE_PARAM = "share";
+/** The state as deflated JSON. */
+const SHARE_PARAM = "z";
 
 function bytesToBase64Url(bytes: Uint8Array): string {
     let bin = "";
@@ -514,14 +516,8 @@ function bytesFromBase64Url(b64: string): Uint8Array {
     const bin = atob(b64.replace(/-/g, "+").replace(/_/g, "/"));
     return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 }
-function toBase64Url(text: string): string {
-    return bytesToBase64Url(new TextEncoder().encode(text));
-}
-function fromBase64Url(b64: string): string {
-    return new TextDecoder().decode(bytesFromBase64Url(b64));
-}
 
-function shareLink(): string {
+async function shareLink(): Promise<string> {
     const proc = procSelect.value;
     const state: ShareState = {
         proc,
@@ -530,20 +526,18 @@ function shareLink(): string {
         cycles: numCyclesInput.value,
     };
     const url = new URL(window.location.href);
-    url.hash = `${SHARE_PARAM}=${toBase64Url(JSON.stringify(state))}`;
+    const json = new TextEncoder().encode(JSON.stringify(state));
+    url.hash = `${SHARE_PARAM}=${bytesToBase64Url(await deflate(json))}`;
     return url.toString();
 }
 
-function readShareState(): ShareState | null {
+async function readShareState(): Promise<ShareState | null> {
     const params = new URLSearchParams(window.location.hash.slice(1));
     const encoded = params.get(SHARE_PARAM);
     if (!encoded) return null;
     try {
-        const state = JSON.parse(fromBase64Url(encoded));
-        // Links from before ELF uploads carry the assembly as `asm`.
-        if (state.program === undefined && typeof state.asm === "string") {
-            state.program = { kind: "asm", text: state.asm };
-        }
+        const json = new TextDecoder().decode(await inflate(bytesFromBase64Url(encoded)));
+        const state = JSON.parse(json);
         if (!(state.proc in procConfigFields) || !isSharedProgram(state.program)) {
             return null;
         }
@@ -570,7 +564,7 @@ function applyShareState(state: ShareState | null) {
 }
 
 setCurrentCycle(0);
-applyShareState(readShareState());
+applyShareState(await readShareState());
 unstaggerRunSim();
 
 numCyclesInput.addEventListener("input", staggerRunSim);
@@ -607,7 +601,7 @@ function selectShareTab(tab: keyof typeof shareTabs) {
         btn.setAttribute("aria-selected", name === tab ? "true" : "false");
         pane.hidden = name !== tab;
     }
-    if (tab === "link") shareLinkInput.value = shareLink();
+    if (tab === "link") refreshShareLink();
 }
 
 registerPopover({
@@ -618,7 +612,7 @@ registerPopover({
         // Default to the part of the pipeline that is on screen.
         const visible = anyPipelineView()?.visibleCycles();
         if (visible) [svgStart, svgEnd] = visible;
-        shareLinkInput.value = shareLink();
+        refreshShareLink();
         onShareTrace();
     },
 });
@@ -667,6 +661,20 @@ function updateSvg() {
             if (ticket !== svgTicket) return;
             showError(`Cannot draw the SVG: ${describeError(err)}`);
         },
+    );
+}
+
+/** Counts link builds, so a slow one cannot replace a newer one. */
+let shareLinkTicket = 0;
+
+/** Rebuilds the link in the share panel. */
+function refreshShareLink() {
+    const ticket = ++shareLinkTicket;
+    shareLink().then(
+        (url) => {
+            if (ticket === shareLinkTicket) shareLinkInput.value = url;
+        },
+        (err) => console.warn("Cannot build the share link", err),
     );
 }
 
@@ -719,10 +727,12 @@ async function copyWithFeedback(btn: HTMLButtonElement, text: string) {
 const svgCopyBtn = el<HTMLButtonElement>("svgCopyBtn");
 svgCopyBtn.addEventListener("click", () => copyWithFeedback(svgCopyBtn, svgText));
 const shareLinkCopyBtn = el<HTMLButtonElement>("shareLinkCopyBtn");
-shareLinkCopyBtn.addEventListener("click", () => {
-    shareLinkInput.value = shareLink();
-    copyWithFeedback(shareLinkCopyBtn, shareLinkInput.value);
-});
+// Copies the link as shown, which is current: it is rebuilt whenever the
+// panel opens. Rebuilding it here would await the compression first, and some
+// browsers refuse a clipboard write that far from the click.
+shareLinkCopyBtn.addEventListener("click", () =>
+    copyWithFeedback(shareLinkCopyBtn, shareLinkInput.value),
+);
 shareLinkInput.addEventListener("focus", () => shareLinkInput.select());
 
 

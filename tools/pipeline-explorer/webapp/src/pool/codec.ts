@@ -450,6 +450,16 @@ async function pipe(
     return new Uint8Array(out);
 }
 
+/** `bytes` compressed with raw deflate. */
+export function deflate(bytes: Uint8Array): Promise<Uint8Array> {
+    return pipe(bytes, new CompressionStream("deflate-raw"));
+}
+
+/** What `deflate` made of some bytes, back as they were. */
+export function inflate(bytes: Uint8Array): Promise<Uint8Array> {
+    return pipe(bytes, new DecompressionStream("deflate-raw"));
+}
+
 /** A page encoded and deflated. */
 export function compressPage(kind: PageKind, page: Page): Promise<Uint8Array> {
     const encoded = kind === "pipeline"
