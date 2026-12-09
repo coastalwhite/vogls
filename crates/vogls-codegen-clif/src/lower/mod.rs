@@ -620,12 +620,12 @@ impl<'a> Compiler<'a> {
         process_idx: usize,
         tr_idx: usize,
         entry_bb: BasicBlockKey,
-        bb_phis: &VgHashMap<BasicBlockKey, Vec<(VariableKey, VariableKey)>>,
+        bb_arg_copies: &VgHashMap<BasicBlockKey, Vec<(VariableKey, VariableKey)>>,
     ) {
         let func_id = self.tr_funcs[&TemporalRegionKey::from_entry(entry_bb)];
         let mut ctx = self.module.make_context();
         let mut builder = TrBuilder::new(&mut ctx, self, fb, func_id, entry_bb);
-        builder.lower(bb_phis);
+        builder.lower(bb_arg_copies);
         builder.finalize();
         if let Some(writer) = self.emit_clif.as_mut() {
             let mut writer = writer.lock().unwrap();
@@ -1771,12 +1771,18 @@ pub fn compile<'a>(
 
     // Lower TR bodies.
     for (pi, (_k, process)) in gl.processes.iter().enumerate() {
-        let mut bb_phis = VgHashMap::default();
+        let mut bb_arg_copies = VgHashMap::default();
         let mut stack = Vec::new();
         let mut seen = vogls_utils::VgHashSet::default();
-        vogls_codegen::insert_bb_phis(&process.regions, gl, &mut stack, &mut seen, &mut bb_phis);
+        vogls_codegen::insert_bb_arg_copies(
+            &process.regions,
+            gl,
+            &mut stack,
+            &mut seen,
+            &mut bb_arg_copies,
+        );
         for (ti, tr) in process.regions.iter().enumerate() {
-            c.build_tr(&mut fb, pi, ti, tr.entry(), &bb_phis);
+            c.build_tr(&mut fb, pi, ti, tr.entry(), &bb_arg_copies);
         }
     }
 

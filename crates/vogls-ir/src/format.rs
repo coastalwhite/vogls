@@ -7,7 +7,7 @@ use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
     Instruction, IntrinsicOp, LogicMode, Process, RandomKind, ResizeOp, SCALAR_VSIZE, SelectImmArm,
     SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalKey, Time, UnaryOp, VariableKey,
-    WatchCondition, WatchEdge,
+    VectorSize, WatchCondition, WatchEdge,
 };
 
 const INDENT: &str = "  ";
@@ -174,9 +174,10 @@ impl Process {
                     bb,
                 }
                 .ctx_fmt(f, ctx)?;
+                let bb = ctx.gl.bbs.get(bb).unwrap();
+                fmt_block_params(f, &bb.args)?;
                 writeln!(f, ":")?;
 
-                let bb = ctx.gl.bbs.get(bb).unwrap();
                 bb.ctx_fmt(f, ctx)?;
                 bb.terminator.for_each_non_temporal_bb(|bb_key| {
                     if bb_seen.insert(bb_key) {
@@ -639,23 +640,54 @@ impl ContextFormat for Instruction {
                 offset.ctx_fmt(f, ctx)?;
             }
 
-            Self::Phi(dst, srcs) => {
+            Self::BlockArg(dst, index) => {
                 dst.ctx_fmt(f, ctx)?;
-                f.write_str(" = phi [")?;
-                for (i, (bb, var)) in srcs.iter().enumerate() {
-                    if i != 0 {
-                        f.write_str(", ")?;
-                    }
-                    var.ctx_fmt(f, ctx)?;
-                    f.write_str(" ")?;
-                    LabelDisplay::new_angled(*bb).ctx_fmt(f, ctx)?;
-                }
-                f.write_char(']')?;
+                write!(f, " = blockarg {index}")?;
             }
         }
 
         Ok(())
     }
+}
+
+/// Format the parameters of a basic block as `(tv[1], fv[8])`, or nothing without parameters.
+fn fmt_block_params(f: &mut fmt::Formatter<'_>, params: &[(VectorSize, LogicMode)]) -> fmt::Result {
+    if params.is_empty() {
+        return Ok(());
+    }
+    f.write_char('(')?;
+    for (i, (size, mode)) in params.iter().enumerate() {
+        if i != 0 {
+            f.write_str(", ")?;
+        }
+        let mode = match mode {
+            LogicMode::TwoValue => "tv",
+            LogicMode::FourValue => "fv",
+        };
+        write!(f, "{mode}[{size}]")?;
+    }
+    f.write_char(')')
+}
+
+/// Format the target of a jump as `<L1>(%t0, %t1)`, or `<L1>` without block arguments.
+fn fmt_block_call(
+    f: &mut fmt::Formatter<'_>,
+    ctx: &DisplayContext<'_>,
+    bb: BasicBlockKey,
+    args: &[VariableKey],
+) -> fmt::Result {
+    LabelDisplay::new_angled(bb).ctx_fmt(f, ctx)?;
+    if args.is_empty() {
+        return Ok(());
+    }
+    f.write_char('(')?;
+    for (i, arg) in args.iter().enumerate() {
+        if i != 0 {
+            f.write_str(", ")?;
+        }
+        arg.ctx_fmt(f, ctx)?;
+    }
+    f.write_char(')')
 }
 
 fn fmt_signal_bounds(
@@ -724,17 +756,17 @@ impl ContextFormat for BasicBlockTerminator {
                 f.write_str("], ")?;
                 LabelDisplay::new_angled(bb.entry()).ctx_fmt(f, ctx)?;
             }
-            Self::Jump(bb) => {
+            Self::Jump(bb, args) => {
                 f.write_char(' ')?;
-                LabelDisplay::new_angled(*bb).ctx_fmt(f, ctx)?;
+                fmt_block_call(f, ctx, *bb, args)?;
             }
-            Self::Branch(var, true_bb, false_bb) => {
+            Self::Branch(var, true_bb, true_args, false_bb, false_args) => {
                 f.write_char(' ')?;
                 var.ctx_fmt(f, ctx)?;
                 f.write_str(", ")?;
-                LabelDisplay::new_angled(*true_bb).ctx_fmt(f, ctx)?;
+                fmt_block_call(f, ctx, *true_bb, true_args)?;
                 f.write_str(", ")?;
-                LabelDisplay::new_angled(*false_bb).ctx_fmt(f, ctx)?;
+                fmt_block_call(f, ctx, *false_bb, false_args)?;
             }
             Self::Halt => {}
         }

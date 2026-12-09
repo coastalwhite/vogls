@@ -26,11 +26,9 @@ pub struct ProcessBuilder {
 
 impl ProcessBuilder {
     pub fn new_anonymous(gl: &'_ mut GlobalContext) -> (Self, BasicBlockBuilder) {
-        let bb_key = gl.bbs.insert(BasicBlock {
-            instrs: Vec::new(),
-            region: TemporalRegionKey::default(),
-            terminator: BasicBlockTerminator::Halt,
-        });
+        let bb_key = gl
+            .bbs
+            .insert(BasicBlock::empty(TemporalRegionKey::default()));
         let entry = TemporalRegionKey::from_entry(bb_key);
         gl.bbs[bb_key].region = entry;
         (
@@ -51,11 +49,9 @@ impl ProcessBuilder {
         kind: ProcessKind,
         origin: TokenRange,
     ) -> (Self, BasicBlockBuilder) {
-        let bb_key = gl.bbs.insert(BasicBlock {
-            instrs: Vec::new(),
-            region: TemporalRegionKey::default(),
-            terminator: BasicBlockTerminator::Halt,
-        });
+        let bb_key = gl
+            .bbs
+            .insert(BasicBlock::empty(TemporalRegionKey::default()));
         let entry = TemporalRegionKey::from_entry(bb_key);
         gl.bbs[bb_key].region = entry;
         let process_key = gl.processes.insert(Process {
@@ -92,11 +88,9 @@ impl ProcessBuilder {
     }
 
     pub fn next_temporal_region(&mut self, gl: &mut GlobalContext) -> TemporalRegionKey {
-        let entry = gl.bbs.insert(BasicBlock {
-            instrs: Vec::new(),
-            region: TemporalRegionKey::default(),
-            terminator: BasicBlockTerminator::Halt,
-        });
+        let entry = gl
+            .bbs
+            .insert(BasicBlock::empty(TemporalRegionKey::default()));
         let tr = TemporalRegionKey::from_entry(entry);
         gl.bbs[entry].region = tr;
         self.trs.push(tr);
@@ -149,7 +143,6 @@ impl ProcessBuilder {
     }
 }
 
-pub struct PhiRef(BasicBlockKey, usize);
 pub struct BranchRef(BasicBlockKey);
 
 impl BranchRef {
@@ -242,19 +235,11 @@ impl BasicBlockBuilder {
     }
 
     pub fn next_bb_non_temporal(&mut self, gl: &mut GlobalContext) -> BasicBlockKey {
-        gl.bbs.insert(BasicBlock {
-            instrs: Vec::new(),
-            region: self.tr,
-            terminator: BasicBlockTerminator::Halt,
-        })
+        gl.bbs.insert(BasicBlock::empty(self.tr))
     }
 
     pub fn next_bb_temporal(&mut self, gl: &mut GlobalContext) -> BasicBlockKey {
-        let key = gl.bbs.insert(BasicBlock {
-            instrs: Vec::new(),
-            region: self.tr,
-            terminator: BasicBlockTerminator::Halt,
-        });
+        let key = gl.bbs.insert(BasicBlock::empty(self.tr));
         let region = TemporalRegionKey::from_entry(key);
         gl.bbs[key].region = region;
         key
@@ -269,45 +254,23 @@ impl BasicBlockBuilder {
         }
     }
 
-    pub fn phi(
+    /// A new non-temporal basic block with parameters `args`.
+    pub fn next_bb_non_temporal_with_args(
         &mut self,
         gl: &mut GlobalContext,
-        srcs: Box<[(BasicBlockKey, VariableKey)]>,
-    ) -> (VariableKey, PhiRef) {
-        assert!(!srcs.is_empty());
-        let (_, var) = srcs.first().unwrap();
-        let size = gl.vars.size(*var);
-        let mode = srcs.iter().fold(LogicMode::TwoValue, |acc, (_, v)| {
-            if matches!((acc, v.mode()), (LogicMode::TwoValue, LogicMode::TwoValue)) {
-                LogicMode::TwoValue
-            } else {
-                LogicMode::FourValue
-            }
-        });
-        assert!(srcs.iter().all(|(_, v)| size == gl.vars.size(*v)));
-        let dst = gl.vars.insert(mode, size);
-        let offset = self.instrs.len();
-        self.instrs.push(Instruction::Phi(dst, srcs));
-        (dst, PhiRef(self.key(), offset))
+        args: Box<[(VectorSize, LogicMode)]>,
+    ) -> BasicBlockKey {
+        let key = self.next_bb_non_temporal(gl);
+        gl.bbs[key].args = args;
+        key
     }
 
-    pub fn update_phi_ref(
-        &mut self,
-        gl: &mut GlobalContext,
-        phi_ref: PhiRef,
-        idx: usize,
-        bb: BasicBlockKey,
-        var: VariableKey,
-    ) {
-        let instr = if self.key() == phi_ref.0 {
-            &mut self.instrs[phi_ref.1]
-        } else {
-            &mut gl.bbs[phi_ref.0].instrs[phi_ref.1]
-        };
-        let Instruction::Phi(_, srcs) = instr else {
-            panic!("not a phi");
-        };
-        srcs[idx] = (bb, var);
+    /// Read the block argument at `index` of the basic block that is being built.
+    pub fn block_arg(&mut self, gl: &mut GlobalContext, index: u64) -> VariableKey {
+        let (size, mode) = gl.bbs[self.key].args[index as usize];
+        let dst = gl.vars.insert(mode, size);
+        self.instrs.push(Instruction::BlockArg(dst, index));
+        dst
     }
 
     pub fn update_branch_truthy(
@@ -317,10 +280,12 @@ impl BasicBlockBuilder {
         bb: BasicBlockKey,
     ) {
         debug_assert_eq!(gl.bbs[branch_ref.0].region, gl.bbs[bb].region);
-        let BasicBlockTerminator::Branch(_, truthy, _) = &mut gl.bbs[branch_ref.0].terminator
+        let BasicBlockTerminator::Branch(_, truthy, truthy_args, _, _) =
+            &mut gl.bbs[branch_ref.0].terminator
         else {
             panic!("not a branch");
         };
+        debug_assert!(truthy_args.is_empty());
         *truthy = bb;
     }
 
@@ -331,9 +296,12 @@ impl BasicBlockBuilder {
         bb: BasicBlockKey,
     ) {
         debug_assert_eq!(gl.bbs[branch_ref.0].region, gl.bbs[bb].region);
-        let BasicBlockTerminator::Branch(_, _, falsy) = &mut gl.bbs[branch_ref.0].terminator else {
+        let BasicBlockTerminator::Branch(_, _, _, falsy, falsy_args) =
+            &mut gl.bbs[branch_ref.0].terminator
+        else {
             panic!("not a branch");
         };
+        debug_assert!(falsy_args.is_empty());
         *falsy = bb;
     }
 
@@ -999,12 +967,26 @@ impl BasicBlockBuilder {
 
     pub fn jump(&mut self, gl: &mut GlobalContext) -> BasicBlockBuilder {
         let next_builder = self.next_builder_non_temporal(gl);
-        self.finalize(gl, BasicBlockTerminator::Jump(next_builder.key()));
+        self.finalize(
+            gl,
+            BasicBlockTerminator::Jump(next_builder.key(), Box::default()),
+        );
         next_builder
     }
     pub fn jump_to(&mut self, gl: &mut GlobalContext, bb: BasicBlockKey) {
+        self.jump_to_with_args(gl, bb, Box::default());
+    }
+
+    /// Jump to `bb`, passing `args` as its block arguments.
+    pub fn jump_to_with_args(
+        &mut self,
+        gl: &mut GlobalContext,
+        bb: BasicBlockKey,
+        args: Box<[VariableKey]>,
+    ) {
         debug_assert_eq!(self.tr, gl.bbs[bb].region);
-        self.finalize(gl, BasicBlockTerminator::Jump(bb));
+        debug_assert_eq!(gl.bbs[bb].args.len(), args.len());
+        self.finalize(gl, BasicBlockTerminator::Jump(bb, args));
     }
 
     pub fn next_terminate_later(&mut self, gl: &mut GlobalContext) -> BasicBlockBuilder {
@@ -1048,7 +1030,13 @@ impl BasicBlockBuilder {
         let next_key = next_builder.key();
         self.finalize(
             gl,
-            BasicBlockTerminator::Branch(condition, next_key, next_key),
+            BasicBlockTerminator::Branch(
+                condition,
+                next_key,
+                Box::default(),
+                next_key,
+                Box::default(),
+            ),
         );
         (BranchRef(branch_bb), next_builder)
     }
@@ -1066,7 +1054,9 @@ impl BasicBlockBuilder {
             BasicBlockTerminator::Branch(
                 condition,
                 next_builder_truthy.key(),
+                Box::default(),
                 next_builder_falsy.key(),
+                Box::default(),
             ),
         );
         (next_builder_truthy, next_builder_falsy)
@@ -1381,7 +1371,7 @@ impl BasicBlockBuilder {
 
     pub fn jump_to_tr(&mut self, gl: &mut GlobalContext, tr: TemporalRegionKey) {
         if self.tr == tr {
-            self.finalize(gl, BasicBlockTerminator::Jump(tr.entry()));
+            self.finalize(gl, BasicBlockTerminator::Jump(tr.entry(), Box::default()));
         } else {
             self.wait_to(gl, Time(0), tr);
         }
@@ -1390,7 +1380,7 @@ impl BasicBlockBuilder {
     pub fn jump_to_any(&mut self, gl: &mut GlobalContext, bb: BasicBlockKey) {
         let target_tr = gl.bbs[bb].region;
         if self.tr == target_tr {
-            self.finalize(gl, BasicBlockTerminator::Jump(bb));
+            self.finalize(gl, BasicBlockTerminator::Jump(bb, Box::default()));
         } else {
             debug_assert_eq!(target_tr.entry(), bb);
             self.wait_to(gl, Time(0), target_tr);

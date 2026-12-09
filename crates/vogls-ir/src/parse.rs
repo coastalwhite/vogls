@@ -313,11 +313,9 @@ fn parse_process<'a>(
                 entry.get().1
             }
             Entry::Vacant(entry) => {
-                let bb_key = gl.bbs.insert(BasicBlock {
-                    instrs: Vec::new(),
-                    region: TemporalRegionKey::default(),
-                    terminator: BasicBlockTerminator::Halt,
-                });
+                let bb_key = gl
+                    .bbs
+                    .insert(BasicBlock::empty(TemporalRegionKey::default()));
                 if is_new_temporal_region {
                     current_tr = TemporalRegionKey(bb_key);
                     regions.push(current_tr);
@@ -327,9 +325,10 @@ fn parse_process<'a>(
                 bb_key
             }
         };
+        let params = parse_block_params(c)?;
         c.expect_char(':')?;
 
-        parse_bb(c, symbols, gl, bb_key)?;
+        parse_bb(c, symbols, gl, bb_key, params)?;
         c.trim_cursor();
     }
 
@@ -516,19 +515,7 @@ fn parse_process<'a>(
                         num_unresolved_vars -= 1;
                     }
                 }
-                I::Phi(_, items) => {
-                    if let Some((src_mode, src_size)) = items.iter().find_map(|(_, v)| {
-                        if let VarSize::Resolved(mode, size) = symbols.var_sizes[&v.identifier()] {
-                            return Some((mode, size));
-                        }
-                        None
-                    }) {
-                        symbols
-                            .var_sizes
-                            .insert(key, VarSize::Resolved(src_mode, src_size));
-                        num_unresolved_vars -= 1;
-                    }
-                }
+                I::BlockArg(..) => unreachable!(),
             }
         }
         assert!(num_unresolved_vars < start_length);
@@ -575,6 +562,7 @@ fn parse_bb<'a>(
     symbols: &mut Symbols<'a>,
     gl: &mut GlobalContext,
     bb_key: BasicBlockKey,
+    params: Box<[(VectorSize, LogicMode)]>,
 ) -> Result<(), Box<ParseError>> {
     let mut terminator: Option<BasicBlockTerminator> = None;
     let mut instrs: Vec<Instruction> = Vec::new();
@@ -625,7 +613,7 @@ fn parse_bb<'a>(
             gl.vars.insert(LogicMode::TwoValue, SCALAR_VSIZE)
         };
 
-        if let Some(i) = parse_instr(c, symbols, gl, dst, region, &mut terminator)? {
+        if let Some(i) = parse_instr(c, symbols, gl, dst, region, &params, &mut terminator)? {
             symbols
                 .var_sizes
                 .entry(dst.identifier())
@@ -644,6 +632,7 @@ fn parse_bb<'a>(
         instrs,
         terminator,
         region,
+        args: params,
     };
 
     Ok(())
@@ -655,6 +644,7 @@ fn parse_instr<'a>(
     gl: &mut GlobalContext,
     dst: VariableKey,
     region: TemporalRegionKey,
+    params: &[(VectorSize, LogicMode)],
     terminator: &mut Option<BasicBlockTerminator>,
 ) -> Result<Option<Instruction>, Box<ParseError>> {
     c.trim_cursor();
@@ -1018,36 +1008,23 @@ fn parse_instr<'a>(
             Instruction::Intrinsic(dst, Box::new(op), [].into())
         }
 
-        "phi" => {
+        "blockarg" => {
             c.trim_cursor();
-            c.expect_char('[')?;
-            let mut srcs = Vec::new();
-            c.trim_cursor();
-            while !c.next_if_equals(']') {
-                if !srcs.is_empty() {
-                    c.expect_char(',')?;
-                    c.trim_cursor();
-                }
-
-                let var = parse_var(c, symbols, gl)?;
-                c.trim_cursor();
-                let bb = parse_label_ref(c, symbols, gl, region)?;
-                srcs.push((bb, var));
-
-                c.trim_cursor();
-            }
-            if let Some((src_mode, src_size)) = srcs.iter().find_map(|(_, v)| {
-                if let Some(VarSize::Resolved(mode, size)) = symbols.var_sizes.get(&v.identifier())
-                {
-                    return Some((*mode, *size));
-                }
-                None
-            }) {
-                symbols
-                    .var_sizes
-                    .insert(dst.identifier(), VarSize::Resolved(src_mode, src_size));
-            }
-            Instruction::Phi(dst, srcs.into())
+            let at = c.offset;
+            let index = parse_u64(c)?;
+            let Some(&(size, mode)) = params.get(index as usize) else {
+                return Err(Box::new(ParseError {
+                    at,
+                    error: format!(
+                        "block argument {index} is out of range for {} parameters",
+                        params.len()
+                    ),
+                }));
+            };
+            symbols
+                .var_sizes
+                .insert(dst.identifier(), VarSize::Resolved(mode, size));
+            Instruction::BlockArg(dst, index)
         }
 
         "wait" | "varwait" | "waitregion" | "watch" | "jump" | "branch" | "halt"
@@ -1142,7 +1119,8 @@ fn parse_instr<'a>(
         "jump" => {
             c.trim_cursor();
             let next = parse_label_ref(c, symbols, gl, region)?;
-            *terminator = Some(T::Jump(next));
+            let args = parse_block_args(c, symbols, gl)?;
+            *terminator = Some(T::Jump(next, args));
             return Ok(None);
         }
         "branch" => {
@@ -1151,11 +1129,13 @@ fn parse_instr<'a>(
             c.expect_char(',')?;
             c.trim_cursor();
             let truthy = parse_label_ref(c, symbols, gl, region)?;
+            let truthy_args = parse_block_args(c, symbols, gl)?;
             c.trim_cursor();
             c.expect_char(',')?;
             c.trim_cursor();
             let falsy = parse_label_ref(c, symbols, gl, region)?;
-            *terminator = Some(T::Branch(condition, truthy, falsy));
+            let falsy_args = parse_block_args(c, symbols, gl)?;
+            *terminator = Some(T::Branch(condition, truthy, truthy_args, falsy, falsy_args));
             return Ok(None);
         }
         "halt" => {
@@ -1405,6 +1385,60 @@ fn parse_braced_size(c: &mut Cursor) -> Result<NonZeroU32, Box<ParseError>> {
     Ok(size)
 }
 
+/// Parse the optional parameters of a basic block: `(tv[1], fv[8])`.
+fn parse_block_params(
+    c: &mut Cursor<'_>,
+) -> Result<Box<[(VectorSize, LogicMode)]>, Box<ParseError>> {
+    let mut params = Vec::new();
+    if !c.next_if_equals('(') {
+        return Ok(params.into());
+    }
+    c.trim_cursor();
+    while !c.next_if_equals(')') {
+        if !params.is_empty() {
+            c.expect_char(',')?;
+            c.trim_cursor();
+        }
+        let at = c.offset;
+        let mode = match c.take_ident()? {
+            "tv" => LogicMode::TwoValue,
+            "fv" => LogicMode::FourValue,
+            mode => {
+                return Err(Box::new(ParseError {
+                    at,
+                    error: format!("expected 'tv' or 'fv', got '{mode}'"),
+                }));
+            }
+        };
+        let size = parse_braced_size(c)?;
+        params.push((size, mode));
+        c.trim_cursor();
+    }
+    Ok(params.into())
+}
+
+/// Parse the optional block arguments after the target of a jump: `(%t0, %t1)`.
+fn parse_block_args<'a>(
+    c: &mut Cursor<'a>,
+    symbols: &mut Symbols<'a>,
+    gl: &mut GlobalContext,
+) -> Result<Box<[VariableKey]>, Box<ParseError>> {
+    let mut args = Vec::new();
+    if !c.next_if_equals('(') {
+        return Ok(args.into());
+    }
+    c.trim_cursor();
+    while !c.next_if_equals(')') {
+        if !args.is_empty() {
+            c.expect_char(',')?;
+            c.trim_cursor();
+        }
+        args.push(parse_var(c, symbols, gl)?);
+        c.trim_cursor();
+    }
+    Ok(args.into())
+}
+
 fn parse_label_ref<'a>(
     c: &mut Cursor<'a>,
     symbols: &mut Symbols<'a>,
@@ -1418,16 +1452,7 @@ fn parse_label_ref<'a>(
     Ok(symbols
         .bbs
         .entry(name)
-        .or_insert_with(|| {
-            (
-                false,
-                gl.bbs.insert(BasicBlock {
-                    instrs: Vec::new(),
-                    region,
-                    terminator: BasicBlockTerminator::Halt,
-                }),
-            )
-        })
+        .or_insert_with(|| (false, gl.bbs.insert(BasicBlock::empty(region))))
         .1)
 }
 

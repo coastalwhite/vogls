@@ -3,7 +3,6 @@ use vogls_bits::Bits;
 use vogls_bits::arithmetic::FvLogicValue;
 use vogls_utils::{VgHashMap, VgHashSet};
 
-use crate::optimize::remove_bbs;
 use crate::orders::post_order_keys;
 use crate::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification, BinaryOp,
@@ -31,6 +30,7 @@ pub fn constant_propagation(
     let mut scratch_stack2 = Vec::new();
     let mut additional = Vec::new();
     let mut altered_cfg = false;
+    let mut incoming = VgHashMap::<BasicBlockKey, Vec<Box<[VariableKey]>>>::default();
 
     scratch_mfr.clear();
 
@@ -48,8 +48,20 @@ pub fn constant_propagation(
 
         scratch_mfr.extend(post_order.iter().copied());
 
+        incoming.clear();
+        for &bb_key in &post_order {
+            gl.bbs[bb_key]
+                .terminator
+                .for_each_block_call(|target, args| {
+                    if !args.is_empty() {
+                        incoming.entry(target).or_default().push(args.into());
+                    }
+                });
+        }
+
         for bb_key in post_order.drain(..) {
             let bb = &mut gl.bbs[bb_key];
+            let bb_incoming = incoming.get(&bb_key).map_or(&[][..], Vec::as_slice);
 
             // @Performance: Do this in-place where possible.
             let mut output = Vec::with_capacity(bb.instrs.len());
@@ -60,6 +72,7 @@ pub fn constant_propagation(
                     &mut gl.signals,
                     scratch_map,
                     &mut additional,
+                    bb_incoming,
                 );
                 if result.replace {
                     output.append(&mut additional);
@@ -82,16 +95,14 @@ pub fn constant_propagation(
                         }
                     }
                 }
-                T::Branch(var, truthy, falsy) => {
+                T::Branch(var, truthy, truthy_args, falsy, falsy_args) => {
                     if let Some(Some(value)) = scratch_map.get(var) {
-                        let (truthy, falsy) = (*truthy, *falsy);
-                        if value.eq_one() {
-                            bb.terminator = T::Jump(truthy);
-                            altered_cfg = true;
+                        bb.terminator = if value.eq_one() {
+                            T::Jump(*truthy, truthy_args.clone())
                         } else {
-                            bb.terminator = T::Jump(falsy);
-                            altered_cfg = true;
-                        }
+                            T::Jump(*falsy, falsy_args.clone())
+                        };
+                        altered_cfg = true;
                     }
                 }
                 T::Wait(..) | T::WaitRegion(..) | T::Watch(..) | T::Jump(..) | T::Halt => {}
@@ -112,14 +123,17 @@ pub fn constant_propagation(
             });
         }
 
-        remove_bbs(
-            gl,
-            process,
-            scratch_mfr,
-            scratch_stack,
-            scratch_seen,
-            &mut Vec::new(),
-        );
+        let process = &mut gl.processes[process];
+        if !scratch_mfr.is_empty() {
+            assert!(!scratch_mfr.contains(&process.regions[0].entry()));
+
+            for bb in scratch_mfr.iter() {
+                gl.bbs.remove(*bb);
+            }
+            process
+                .regions
+                .retain(|tr| !scratch_mfr.contains(&tr.entry()));
+        }
     }
 }
 
@@ -133,6 +147,7 @@ fn constant_propagate_instruction(
     signals: &mut SlotMap<SignalKey, Signal>,
     scratch_map: &mut VgHashMap<VariableKey, Option<Bits>>,
     additional: &mut Vec<Instruction>,
+    incoming: &[Box<[VariableKey]>],
 ) -> PropagateResult {
     use Instruction as I;
 
@@ -840,12 +855,12 @@ fn constant_propagate_instruction(
 
             PropagateResult { replace: false }
         }
-        I::Phi(dst, srcs) => {
-            assert!(!srcs.is_empty());
+        I::BlockArg(dst, index) => {
+            assert!(!incoming.is_empty());
             let mut acc = None;
             let mut is_all_equal_constant = true;
             let mut is_all_complete = true;
-            for (_, src) in srcs.iter() {
+            for src in incoming.iter().map(|args| &args[*index as usize]) {
                 let Some(bits) = scratch_map.get(src) else {
                     is_all_complete = false;
                     continue;

@@ -13,7 +13,7 @@ pub fn evaluate(
     signals: &mut HashMap<SignalKey, Bits>,
     variables: &mut HashMap<VariableKey, Bits>,
 ) {
-    evaluate_impl(gl, bb, signals, variables, None);
+    evaluate_impl(gl, bb, signals, variables, Vec::new());
 }
 
 fn evaluate_impl(
@@ -21,7 +21,7 @@ fn evaluate_impl(
     bb: BasicBlockKey,
     signals: &mut HashMap<SignalKey, Bits>,
     variables: &mut HashMap<VariableKey, Bits>,
-    prev_bb: Option<BasicBlockKey>,
+    block_args: Vec<Bits>,
 ) {
     let BasicBlock {
         instrs, terminator, ..
@@ -156,34 +156,29 @@ fn evaluate_impl(
                 variables.insert(*dst, update_mask);
                 signals.insert(*dst_signal, new_value);
             }
-            I::Phi(dst, items) => {
-                let prev_bb = prev_bb.unwrap();
-                let src = items
-                    .iter()
-                    .find_map(|(i_bb, i_key)| (prev_bb == *i_bb).then_some(*i_key))
-                    .unwrap();
-                let bits = variables[&src].clone();
-                _ = variables.insert(*dst, bits.clone());
+            I::BlockArg(dst, index) => {
+                _ = variables.insert(*dst, block_args[*index as usize].clone());
             }
         }
     }
 
-    let next_bb = match terminator {
+    let (next_bb, args) = match terminator {
         BasicBlockTerminator::Wait(..)
         | BasicBlockTerminator::VariableWait(..)
         | BasicBlockTerminator::WaitRegion(..)
         | BasicBlockTerminator::Watch(..) => todo!(),
-        BasicBlockTerminator::Jump(bb) => *bb,
-        BasicBlockTerminator::Branch(condition, truthy, falsy) => {
+        BasicBlockTerminator::Jump(bb, args) => (*bb, args),
+        BasicBlockTerminator::Branch(condition, truthy, truthy_args, falsy, falsy_args) => {
             if variables[condition].not_eq_zero() {
-                *truthy
+                (*truthy, truthy_args)
             } else {
-                *falsy
+                (*falsy, falsy_args)
             }
         }
         BasicBlockTerminator::Halt => return,
     };
-    evaluate_impl(gl, next_bb, signals, variables, Some(bb))
+    let block_args = args.iter().map(|v| variables[v].clone()).collect();
+    evaluate_impl(gl, next_bb, signals, variables, block_args)
 }
 
 /// The current value of `signal`, which is its initial value if it was not yet driven.

@@ -9,12 +9,12 @@ proc other {
 	branch %t0, <L1>, <L2>
 .L1:
 	%t1 = prb[1] $a
-	jump <L3>
+	jump <L3>(%t1)
 .L2:
 	%t2 = prb[1] $b
-	jump <L3>
-.L3:
-    %t3 = phi [%t1 <L1>, %t2 <L2>]
+	jump <L3>(%t2)
+.L3(tv[1]):
+    %t3 = blockarg 0
     halt
 }
 
@@ -24,15 +24,15 @@ proc other {
 	branch %t0, <L1>, <L2>
 .L1:
 	%t1 = prb[1] $a
-	branch %t0, <L4>, <L3>
+	branch %t0, <L4>(%t1), <L3>
 .L2:
 	%t2 = prb[1] $b
-	jump <L4>
+	jump <L4>(%t2)
 .L3:
 	%t3 = prb[1] $a
-	jump <L4>
-.L4:
-    %t4 = phi [%t1 <L1>, %t2 <L2>, %t3 <L3>]
+	jump <L4>(%t3)
+.L4(tv[1]):
+    %t4 = blockarg 0
     halt
 }
 
@@ -42,14 +42,14 @@ proc other {
 	branch %t0, <L1>, <L2>
 .L1:
 	%t1 = prb[1] $a
-	branch %t1, <L3>, <L4>
+	branch %t1, <L3>, <L4>(%t1)
 .L2:
 	%t2 = prb[1] $b
-	jump <L4>
+	jump <L4>(%t2)
 .L3:
 	%t3 = prb[1] $a
-	jump <L4>
-.L4:
-    %t4 = phi [%t1 <L1>, %t2 <L2>, %t3 <L3>]
+	jump <L4>(%t3)
+.L4(tv[1]):
+    %t4 = blockarg 0
     halt
 }
