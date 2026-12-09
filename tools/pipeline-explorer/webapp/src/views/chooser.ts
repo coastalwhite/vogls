@@ -5,6 +5,7 @@ import type {
     ViewSpec,
     ViewType,
 } from "../layout/types.ts";
+import { el } from "../dom.ts";
 
 export type ChooserOption = { type: ViewType; label: string };
 
@@ -27,21 +28,13 @@ export function setChooserHandler(next: ChooserHandler) {
  * placeholder so the two never drift apart.
  */
 export function renderPicker(choose: (type: ViewType) => void): HTMLElement {
-    const wrap = document.createElement("div");
-    wrap.className = "ws-chooser";
+    const wrap = el("div", "ws-chooser");
+    wrap.appendChild(el("p", "ws-chooser__hint", "Choose a view"));
 
-    const hint = document.createElement("p");
-    hint.className = "ws-chooser__hint";
-    hint.innerText = "Choose a view";
-    wrap.appendChild(hint);
-
-    const options = document.createElement("div");
-    options.className = "ws-chooser__options";
+    const options = el("div", "ws-chooser__options");
     for (const option of handler?.options() ?? []) {
-        const btn = document.createElement("button");
+        const btn = el("button", "ws-chooser__option", option.label);
         btn.type = "button";
-        btn.className = "ws-chooser__option";
-        btn.innerText = option.label;
         btn.addEventListener("click", () => choose(option.type));
         options.appendChild(btn);
     }

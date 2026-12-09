@@ -10,6 +10,7 @@ import type {
     ViewSpec,
 } from "../layout/types.ts";
 import { cycleCount } from "../layout/types.ts";
+import { el } from "../dom.ts";
 
 /**
  * Per stage, the percentage of the cycles in `range` it held an instruction.
@@ -39,15 +40,6 @@ async function occupancy(
         for (const [stage, n] of counts.entries()) busy[stage] += n;
     }
     return busy.map((n) => Math.round((n / (to - from + 1)) * 10000) / 100);
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className?: string,
-): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    if (className !== undefined) node.className = className;
-    return node;
 }
 
 /** Selected cycles and per-stage occupancy across them. */

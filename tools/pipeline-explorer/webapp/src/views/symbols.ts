@@ -3,15 +3,7 @@ import type { Trace } from "../types.ts";
 import { Table } from "../table.ts";
 import type { Row as TableRow } from "../table.ts";
 import type { ViewContext, ViewInstance, ViewSpec } from "../layout/types.ts";
-
-function el<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className?: string,
-): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    if (className !== undefined) node.className = className;
-    return node;
-}
+import { el } from "../dom.ts";
 
 const hex = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, "0")}`;
 
