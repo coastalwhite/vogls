@@ -1,0 +1,7 @@
+error: defparam target `u.missing.P` not found
+   --> {path}:10
+  8 | module tb;
+  9 |     leaf u ();
+ 10 >     defparam u.missing.P = 2;
+                   ^^^^^^^^^^^
+ 11 | endmodule

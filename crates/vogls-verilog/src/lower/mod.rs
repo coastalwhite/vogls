@@ -269,7 +269,7 @@ impl ResolveError {
 
 /// Converts the value of an index expression to an integer, `None` if it has `x` or `z` bits or is
 /// a real.
-fn vvalue_to_index(value: &VValue) -> Option<i64> {
+pub(crate) fn vvalue_to_index(value: &VValue) -> Option<i64> {
     match value {
         VValue::SignedNet(bits) => bits.as_i64(),
         VValue::UnsignedNet(bits) => bits.as_u64().and_then(|v| i64::try_from(v).ok()),

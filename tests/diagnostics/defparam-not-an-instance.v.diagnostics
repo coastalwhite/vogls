@@ -1,0 +1,7 @@
+error: defparam target `blk.P` is not in a module instance
+   --> {path}:9
+  7 |         localparam P = 1;
+  8 |     end
+  9 >     defparam blk.P = 2;
+                   ^^^^^
+ 10 | endmodule

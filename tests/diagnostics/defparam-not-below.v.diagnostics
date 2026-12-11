@@ -1,0 +1,16 @@
+error: defparam target `ua.P` is not below the defparam, only defparams into the hierarchy below them are supported
+   --> {path}:10
+  8 | module b;
+  9 |     // Resolves upwards to the sibling instance `tb.ua`.
+ 10 >     defparam ua.P = 2;
+                   ^^^^
+ 11 | endmodule
+ 12 | 
+error: defparam target `ua.P` is not below the defparam, only defparams into the hierarchy below them are supported
+   --> {path}:19
+ 17 |     // A defparam in a generate block can only change parameters below that block.
+ 18 |     if (1) begin : g
+ 19 >         defparam ua.P = 3;
+                       ^^^^
+ 20 |     end
+ 21 | endmodule

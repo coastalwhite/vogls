@@ -40,6 +40,7 @@ use crate::lower::{
 };
 use crate::parser::{AstArenas, DefaultNettype};
 
+use super::defparam::Defparams;
 use super::{
     EventSymbol, GenBlocksMapping, ModuleSymbol, NetResolution, SignalKind, SignalSymbol,
     Terminals, VSymbol, VSymbolTable, VectorTransform, evaluate_net_msb_lsb,
@@ -117,6 +118,8 @@ pub struct ElaborationState<'a, 'b> {
 
     /// Whether any procedural code calls `$dumpfile` or `$dumpvars`.
     has_vcd: bool,
+
+    defparams: Defparams<'a>,
 }
 
 /// What elaboration found out about the design as a whole.
@@ -184,6 +187,7 @@ pub fn elaborate<'a>(
         module_lut,
         default_nettype: None,
         has_vcd: false,
+        defparams: Defparams::default(),
     };
 
     assert!(ctx.table.is_empty());
@@ -221,7 +225,9 @@ pub fn elaborate<'a>(
 
         st.lvl_symbols.clear();
         st.needs_adjacency_list_items.clear();
+        st.defparams.clear_level();
 
+        let is_module_range = matches!(lvl, ElabLevel::ModuleRange(..));
         let mut lvl_error = false;
         match lvl {
             ElabLevel::GenerateIf(id) => {
@@ -315,6 +321,19 @@ pub fn elaborate<'a>(
         }
         st.implicit_nets.clear();
 
+        // The symbols of this level now exist, so pending defparams can continue down into them,
+        // and the ones that target this instance are applied. This has to happen before the needs
+        // are collected, as an overridden parameter does not need its default expression.
+        //
+        // The instances of an array are all elaborated in the level of the array.
+        error |= st.defparams.advance(ctx, scope, diagnostics).is_err();
+        if is_module_range {
+            for i in 0..ctx.table[scope].children().len() {
+                let instance = ctx.table[scope].children()[i];
+                error |= st.defparams.advance(ctx, instance, diagnostics).is_err();
+            }
+        }
+
         // Evaluate the level symbols in the topological order.
         {
             assert!(st.needs_adjacency_list.is_empty());
@@ -390,6 +409,15 @@ pub fn elaborate<'a>(
                 }
             }
         }
+
+        // All symbols of the level are final, so the defparams can be evaluated. The levels of the
+        // instances below are only queued, so the defparams are in time for them.
+        error |= st.defparams.evaluate_level(gl, ctx, diagnostics).is_err();
+    }
+
+    // Defparams that never reached their target are most likely caused by an earlier error.
+    if !error {
+        error |= st.defparams.report_unreached(gl, ctx, diagnostics).is_err();
     }
 
     if error {
@@ -1327,7 +1355,13 @@ fn extend_module_or_generate_item_sids<'a, 'b>(
                 diagnostics,
             )
         }
-        ModuleOrGenerateItemContent::ParameterOverride(_) => todo!(),
+        ModuleOrGenerateItemContent::ParameterOverride(id) => {
+            // Evaluated once all symbols of this level are final, see `Defparams::evaluate_level`.
+            for assignment in id.list_of_defparam_assignments.iter() {
+                st.defparams.push(scope, assignment);
+            }
+            Ok(())
+        }
         ModuleOrGenerateItemContent::ContinuousAssign(id) => {
             let Some(nettype) = st.default_nettype else {
                 return Ok(());

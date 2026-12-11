@@ -38,6 +38,17 @@ pub enum LowerErrorReason {
         values: usize,
         parameters: usize,
     },
+    /// The path of a `defparam` does not lead to a module instance below the `defparam`.
+    DefparamTargetNotFound(String),
+    /// The path of a `defparam` resolves, but only upwards or sideways from the `defparam`.
+    DefparamTargetNotBelow(String),
+    /// The path of a `defparam` ends in a scope that is not a module instance.
+    DefparamTargetNotAnInstance(String),
+    /// A `defparam` names something that is not a (non-local) parameter of the target instance.
+    DefparamNotAParameter(IdentId),
+    /// One `defparam` statement assigns different values to the same parameter, because it is
+    /// elaborated in more than one instance.
+    DefparamConflict(IdentId),
     /// A terminal of an array of `instances` gate instances has `width` bits, not `1` or
     /// `instances`.
     GateArrayTerminalWidth {
@@ -219,6 +230,46 @@ impl Diagnostics {
             Vec::new(),
         ));
     }
+    pub fn defparam_target_not_found(&mut self, at: TokenRange, path: String) {
+        self.errors.push((
+            at,
+            LowerErrorReason::DefparamTargetNotFound(path),
+            Vec::new(),
+        ));
+    }
+    pub fn defparam_target_not_below(&mut self, at: TokenRange, path: String) {
+        self.errors.push((
+            at,
+            LowerErrorReason::DefparamTargetNotBelow(path),
+            Vec::new(),
+        ));
+    }
+    pub fn defparam_target_not_an_instance(&mut self, at: TokenRange, path: String) {
+        self.errors.push((
+            at,
+            LowerErrorReason::DefparamTargetNotAnInstance(path),
+            Vec::new(),
+        ));
+    }
+    pub fn defparam_not_a_parameter(&mut self, at: TokenRange, param: IdentId) {
+        self.errors.push((
+            at,
+            LowerErrorReason::DefparamNotAParameter(param),
+            Vec::new(),
+        ));
+    }
+    pub fn defparam_conflict(&mut self, at: TokenRange, param: IdentId) {
+        self.errors
+            .push((at, LowerErrorReason::DefparamConflict(param), Vec::new()));
+    }
+    pub fn warn_multiple_defparams(&mut self, at: TokenRange, param: &str) {
+        self.warnings.push((
+            at,
+            format!(
+                "parameter `{param}` is overridden by more than one defparam, the last one in the source is used"
+            ),
+        ));
+    }
     pub fn gate_array_terminal_width(&mut self, at: TokenRange, width: u32, instances: u32) {
         self.errors.push((
             at,
@@ -365,6 +416,26 @@ impl<'a> fmt::Display for LowerErrorDisplay<'a> {
             LowerErrorReason::TooManyParameterValues { values, parameters } => write!(
                 f,
                 "{values} parameter values given, but the module has only {parameters} parameters"
+            ),
+            LowerErrorReason::DefparamTargetNotFound(path) => {
+                write!(f, "defparam target `{path}` not found")
+            }
+            LowerErrorReason::DefparamTargetNotBelow(path) => write!(
+                f,
+                "defparam target `{path}` is not below the defparam, only defparams into the hierarchy below them are supported"
+            ),
+            LowerErrorReason::DefparamTargetNotAnInstance(path) => {
+                write!(f, "defparam target `{path}` is not in a module instance")
+            }
+            LowerErrorReason::DefparamNotAParameter(iid) => write!(
+                f,
+                "`{}` is not a parameter of the target instance, a `localparam` cannot be overridden",
+                &ident_table[*iid]
+            ),
+            LowerErrorReason::DefparamConflict(iid) => write!(
+                f,
+                "this defparam assigns different values to `{}` from different instances",
+                &ident_table[*iid]
             ),
             LowerErrorReason::GateArrayTerminalWidth { width, instances } => write!(
                 f,

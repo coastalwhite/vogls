@@ -1,0 +1,7 @@
+error: `L` is not a parameter of the target instance, a `localparam` cannot be overridden
+   --> {path}:11
+  9 | module tb;
+ 10 |     leaf u ();
+ 11 >     defparam u.L = 2;
+                     ^
+ 12 | endmodule

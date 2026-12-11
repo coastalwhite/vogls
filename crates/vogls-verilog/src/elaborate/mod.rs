@@ -19,6 +19,7 @@ use crate::ast::{AstId, AstIdRange, AstItem, Identifier};
 use crate::lower::{Diagnostics, VType, VValue, create_nba_process, eval_constant_expr};
 use crate::parser::{AstArenas, DefaultNettype};
 
+pub mod defparam;
 pub mod function;
 pub mod next;
 

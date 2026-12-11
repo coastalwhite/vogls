@@ -1,0 +1,7 @@
+error: `u` has no instance with index `2`
+   --> {path}:10
+  8 | module tb;
+  9 |     leaf u[1:0] ();
+ 10 >     defparam u[2].P = 2;
+                     ^
+ 11 | endmodule

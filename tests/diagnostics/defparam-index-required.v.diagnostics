@@ -1,0 +1,7 @@
+error: `u` is an array of instances, select an instance with an index
+   --> {path}:10
+  8 | module tb;
+  9 |     leaf u[1:0] ();
+ 10 >     defparam u.P = 2;
+                   ^
+ 11 | endmodule
