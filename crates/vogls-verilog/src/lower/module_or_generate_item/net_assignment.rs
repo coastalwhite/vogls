@@ -52,7 +52,9 @@ pub fn lower<'a>(
                 let mut error = false;
                 for assignment in assignments.iter() {
                     let NetDeclAssignment { ident, expr } = &*assignment;
-                    let Some(net_sid) = resolve_hident(scope, &ctx.table, *ident) else {
+                    let Some(net_sid) =
+                        resolve_hident(&mctx.gl, ctx.arenas, &ctx.table, scope, *ident)
+                    else {
                         unreachable!(
                             "The net for net assignment should always be defined in elaboration"
                         );

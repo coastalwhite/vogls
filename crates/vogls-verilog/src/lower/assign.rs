@@ -12,7 +12,7 @@ use crate::lower::addressing::{
 use crate::lower::expression::{self, truncate_or_extend};
 use crate::lower::try_resolve_hident;
 
-use super::{LowerContext, try_resolve_signal};
+use super::{LowerContext, try_resolve_signal_with_sid};
 use super::{MutLowerContext, VType};
 
 pub fn assign_variable_lvalue<'a>(
@@ -91,8 +91,14 @@ pub fn variable_lvalue_flat_ty<'a>(
         range_expression,
     } = &*ast_lvalue;
 
-    let symbol_key =
-        try_resolve_hident(scope, &ctx.table, ctx.arenas, *ident, &mut mctx.diagnostics)?;
+    let symbol_key = try_resolve_hident(
+        &mctx.gl,
+        ctx.arenas,
+        &ctx.table,
+        scope,
+        &mut mctx.diagnostics,
+        *ident,
+    )?;
 
     let exprs = *exprs;
     let (ty, array_dims, transform) = match &ctx.table[symbol_key].content {
@@ -146,8 +152,14 @@ pub fn assign_variable_lvalue_flat<'a>(
         range_expression,
     } = &*ast_lvalue;
 
-    let symbol_key =
-        try_resolve_hident(scope, &ctx.table, ctx.arenas, *ident, &mut mctx.diagnostics)?;
+    let symbol_key = try_resolve_hident(
+        &mctx.gl,
+        ctx.arenas,
+        &ctx.table,
+        scope,
+        &mut mctx.diagnostics,
+        *ident,
+    )?;
 
     let VSymbol::Signal(s) = &ctx.table[symbol_key].content else {
         mctx.diagnostics
@@ -219,7 +231,14 @@ pub fn net_lvalue_flat_ty<'a>(
         constant_range_expression,
     } = &*ast_lvalue;
 
-    let s = try_resolve_signal(scope, &ctx.table, ctx.arenas, *ident, &mut mctx.diagnostics)?;
+    let (_, s) = try_resolve_signal_with_sid(
+        &mctx.gl,
+        ctx.arenas,
+        &ctx.table,
+        scope,
+        &mut mctx.diagnostics,
+        *ident,
+    )?;
 
     if !s.kind.is_net() {
         mctx.diagnostics

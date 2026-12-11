@@ -21,11 +21,12 @@ pub fn lower<'a>(
 
     let scope_key = match block {
         Some(blk) => try_resolve_hident(
-            scope,
-            &ctx.table,
+            &mctx.gl,
             ctx.arenas,
-            blk.block_identifier,
+            &ctx.table,
+            scope,
             &mut mctx.diagnostics,
+            blk.block_identifier,
         )?,
         None => scope,
     };

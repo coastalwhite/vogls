@@ -300,7 +300,7 @@ where
         RequiredSignalKind::Net => None,
     };
 
-    let symbol_id = try_resolve_hident(scope, &ctx.table, ctx.arenas, ident, diagnostics)?;
+    let symbol_id = try_resolve_hident(gl, ctx.arenas, &ctx.table, scope, diagnostics, ident)?;
     let symbol = match &ctx.table[symbol_id].content {
         VSymbol::Signal(n) => n,
         VSymbol::Parameter(_) if let Some(expr) = expr => {

@@ -1,0 +1,7 @@
+error: `u` is an array of instances, select an instance with an index
+   --> {path}:11
+  9 | module tb;
+ 10 |     leaf u[1:0] ();
+ 11 >     initial $display(u.w);
+                           ^
+ 12 | endmodule

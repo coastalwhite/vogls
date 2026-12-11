@@ -107,8 +107,8 @@ fn extend_symbol_table_to_vcd_scope(
             S::Module(_)
             | S::NamedBlock
             | S::GenerateBlock(_)
-            | S::GenerateBlocks
-            | S::ModuleRange(_) => {
+            | S::GenerateBlocks(_)
+            | S::ModuleRange(..) => {
                 let mut subscope = VcdScope {
                     name: name.to_string(),
                     items: Vec::new(),
@@ -240,13 +240,96 @@ pub fn resolve_hier_symbol_id(
     }
 }
 
-fn resolve_hident_impl<'a>(
-    scope: SymbolId,
-    table: &VSymbolTable,
-    ident: impl Into<HIdent<'a>>,
-) -> Result<SymbolId, AstItem<Identifier>> {
-    let ident = ident.into();
+enum ResolveError {
+    NotFound(AstItem<Identifier>),
+    /// A component names an array of instances, but does not select one.
+    IndexRequired(AstItem<Identifier>),
+    /// A component is indexed, but does not name an array of instances.
+    NotIndexable(AstItem<Identifier>),
+    OutOfRange(TokenRange, IdentId, i64),
+    NotInteger(TokenRange),
+    /// Evaluating the index failed, which already reported a diagnostic.
+    Reported,
+}
 
+impl ResolveError {
+    fn report(self, arenas: &AstArenas, diagnostics: &mut Diagnostics) {
+        match self {
+            Self::NotFound(ident) => diagnostics.var_not_found(arenas, ident),
+            Self::IndexRequired(ident) => diagnostics.scope_index_required(arenas, ident),
+            Self::NotIndexable(ident) => diagnostics.scope_not_indexable(arenas, ident),
+            Self::OutOfRange(at, ident, index) => {
+                diagnostics.scope_index_out_of_range(at, ident, index)
+            }
+            Self::NotInteger(at) => diagnostics.scope_index_not_integer(at),
+            Self::Reported => {}
+        }
+    }
+}
+
+/// Converts the value of an index expression to an integer, `None` if it has `x` or `z` bits or is
+/// a real.
+fn vvalue_to_index(value: &VValue) -> Option<i64> {
+    match value {
+        VValue::SignedNet(bits) => bits.as_i64(),
+        VValue::UnsignedNet(bits) => bits.as_u64().and_then(|v| i64::try_from(v).ok()),
+        VValue::Real(_) => None,
+    }
+}
+
+/// Steps from the symbol `sid`, named by `component`, into the instance selected by the index of
+/// `component`, if any. The index is evaluated in `scope`, the scope that contains the name.
+fn select_component<'a>(
+    gl: &GlobalContext,
+    arenas: &'a AstArenas,
+    table: &VSymbolTable,
+    scope: SymbolId,
+    diagnostics: &mut Diagnostics,
+    sid: SymbolId,
+    component: &HIdentComponent<'a>,
+) -> Result<SymbolId, ResolveError> {
+    let symbol = &table[sid];
+    let is_array = matches!(
+        symbol.content,
+        VSymbol::ModuleRange(..) | VSymbol::GenerateBlocks(_)
+    );
+    let Some(expr) = component.constant_expr else {
+        return match is_array {
+            true => Err(ResolveError::IndexRequired(component.ident)),
+            false => Ok(sid),
+        };
+    };
+    if !is_array {
+        return Err(ResolveError::NotIndexable(component.ident));
+    }
+
+    let at = arenas.get_span(expr);
+    let value = eval_constant_expr(gl, arenas, table, scope, diagnostics, expr, None)
+        .map_err(|()| ResolveError::Reported)?;
+    let index = vvalue_to_index(&value).ok_or(ResolveError::NotInteger(at))?;
+
+    let children = symbol.children();
+    let position = match &symbol.content {
+        VSymbol::ModuleRange(_, transform) => transform.child_position(index, children.len()),
+        VSymbol::GenerateBlocks(mapping) => mapping.child_position(index, children.len()),
+        _ => unreachable!(),
+    };
+    position
+        .and_then(|p| children.get(p).copied())
+        .ok_or(ResolveError::OutOfRange(at, component.ident.item.0, index))
+}
+
+fn resolve_hident_impl<'a: 'r, 'r>(
+    gl: &GlobalContext,
+    arenas: &'r AstArenas,
+    table: &VSymbolTable,
+    scope: SymbolId,
+    diagnostics: &mut Diagnostics,
+    ident: impl Into<HIdent<'a>>,
+) -> Result<SymbolId, ResolveError> {
+    let ident: HIdent<'r> = ident.into();
+
+    let reference_scope = scope;
     let mut scope = scope;
 
     // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 196
@@ -260,48 +343,65 @@ fn resolve_hident_impl<'a>(
     // """
 
     let Some(fst) = ident.components.first() else {
-        return resolve_symbol_id(scope, table, ident.ident.item.0).ok_or(ident.ident);
+        return resolve_symbol_id(scope, table, ident.ident.item.0)
+            .ok_or(ResolveError::NotFound(ident.ident));
     };
 
     // @TODO: Allow module names as well if the next line fails.
-    scope = resolve_hier_symbol_id(scope, table, fst.ident.item.0).ok_or(fst.ident)?;
+    scope = resolve_hier_symbol_id(scope, table, fst.ident.item.0)
+        .ok_or(ResolveError::NotFound(fst.ident))?;
+    scope = select_component(gl, arenas, table, reference_scope, diagnostics, scope, &fst)?;
     for component in ident.components.iter().skip(1) {
         scope = table
             .resolve(scope, component.ident.item.0)
-            .ok_or(component.ident)?;
+            .ok_or(ResolveError::NotFound(component.ident))?;
+        scope = select_component(
+            gl,
+            arenas,
+            table,
+            reference_scope,
+            diagnostics,
+            scope,
+            &component,
+        )?;
     }
-    table.resolve(scope, ident.ident.item.0).ok_or(ident.ident)
+    table
+        .resolve(scope, ident.ident.item.0)
+        .ok_or(ResolveError::NotFound(ident.ident))
 }
 
 pub fn resolve_hident<'a>(
-    scope: SymbolId,
+    gl: &GlobalContext,
+    arenas: &AstArenas,
     table: &VSymbolTable,
+    scope: SymbolId,
     ident: impl Into<HIdent<'a>>,
 ) -> Option<SymbolId> {
-    resolve_hident_impl(scope, table, ident).ok()
+    resolve_hident_impl(gl, arenas, table, scope, &mut Diagnostics::default(), ident).ok()
 }
 
 pub fn try_resolve_hident<'a>(
-    scope: SymbolId,
-    table: &VSymbolTable,
+    gl: &GlobalContext,
     arenas: &AstArenas,
-    ident: impl Into<HIdent<'a>>,
+    table: &VSymbolTable,
+    scope: SymbolId,
     diagnostics: &mut Diagnostics,
+    ident: impl Into<HIdent<'a>>,
 ) -> Result<SymbolId, ()> {
-    resolve_hident_impl(scope, table, ident).map_err(|ident| {
-        diagnostics.var_not_found(arenas, ident);
-    })
+    resolve_hident_impl(gl, arenas, table, scope, diagnostics, ident)
+        .map_err(|error| error.report(arenas, diagnostics))
 }
 
 pub fn try_resolve_module<'a, 's>(
-    scope: SymbolId,
-    table: &'s VSymbolTable,
+    gl: &GlobalContext,
     arenas: &AstArenas,
-    ident: impl Into<HIdent<'a>>,
+    table: &'s VSymbolTable,
+    scope: SymbolId,
     diagnostics: &mut Diagnostics,
+    ident: impl Into<HIdent<'a>>,
 ) -> Result<&'s ModuleSymbol, ()> {
     let ident = ident.into();
-    let sid = try_resolve_hident(scope, table, arenas, ident, diagnostics)?;
+    let sid = try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)?;
     let VSymbol::Module(n) = &table[sid].content else {
         diagnostics.not_yet_implemented(hident_span(arenas, ident), "symbol is not a module");
         return Err(());
@@ -310,14 +410,15 @@ pub fn try_resolve_module<'a, 's>(
 }
 
 pub fn try_resolve_signal<'a, 's>(
-    scope: SymbolId,
-    table: &'s VSymbolTable,
+    gl: &GlobalContext,
     arenas: &AstArenas,
-    ident: impl Into<HIdent<'a>>,
+    table: &'s VSymbolTable,
+    scope: SymbolId,
     diagnostics: &mut Diagnostics,
+    ident: impl Into<HIdent<'a>>,
 ) -> Result<&'s SignalSymbol, ()> {
     let ident = ident.into();
-    let sid = try_resolve_hident(scope, table, arenas, ident, diagnostics)?;
+    let sid = try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)?;
     let VSymbol::Signal(n) = &table[sid].content else {
         diagnostics.not_yet_implemented(hident_span(arenas, ident), "cannot be used as signal");
         return Err(());
@@ -326,14 +427,15 @@ pub fn try_resolve_signal<'a, 's>(
 }
 
 pub fn try_resolve_signal_mut<'a, 's>(
-    scope: SymbolId,
-    table: &'s mut VSymbolTable,
+    gl: &GlobalContext,
     arenas: &AstArenas,
-    ident: impl Into<HIdent<'a>>,
+    table: &'s mut VSymbolTable,
+    scope: SymbolId,
     diagnostics: &mut Diagnostics,
+    ident: impl Into<HIdent<'a>>,
 ) -> Result<&'s mut SignalSymbol, ()> {
     let ident = ident.into();
-    let sid = try_resolve_hident(scope, table, arenas, ident, diagnostics)?;
+    let sid = try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)?;
     let VSymbol::Signal(n) = &mut table[sid].content else {
         diagnostics.not_yet_implemented(hident_span(arenas, ident), "cannot be used as signal");
         return Err(());
@@ -341,14 +443,15 @@ pub fn try_resolve_signal_mut<'a, 's>(
     Ok(n)
 }
 pub fn try_resolve_signal_with_sid<'a, 's>(
-    scope: SymbolId,
-    table: &'s VSymbolTable,
+    gl: &GlobalContext,
     arenas: &AstArenas,
-    ident: impl Into<HIdent<'a>>,
+    table: &'s VSymbolTable,
+    scope: SymbolId,
     diagnostics: &mut Diagnostics,
+    ident: impl Into<HIdent<'a>>,
 ) -> Result<(SymbolId, &'s SignalSymbol), ()> {
     let ident = ident.into();
-    let sid = try_resolve_hident(scope, table, arenas, ident, diagnostics)?;
+    let sid = try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)?;
     let VSymbol::Signal(n) = &table[sid].content else {
         diagnostics.not_yet_implemented(hident_span(arenas, ident), "cannot be used as signal");
         return Err(());
@@ -435,14 +538,15 @@ fn hident_span(arenas: &AstArenas, ident: HIdent) -> TokenRange {
 }
 
 pub fn try_resolve_constant<'a, 's>(
-    scope: SymbolId,
-    table: &'s VSymbolTable,
+    gl: &GlobalContext,
     arenas: &AstArenas,
-    ident: impl Into<HIdent<'a>>,
+    table: &'s VSymbolTable,
+    scope: SymbolId,
     diagnostics: &mut Diagnostics,
+    ident: impl Into<HIdent<'a>>,
 ) -> Result<&'s VValue, ()> {
     let ident = ident.into();
-    let sid = try_resolve_hident(scope, table, arenas, ident, diagnostics)?;
+    let sid = try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)?;
     let VSymbol::Parameter(value) = &table[sid].content else {
         diagnostics.not_yet_implemented(hident_span(arenas, ident), "cannot be used as constant");
         return Err(());
@@ -470,7 +574,7 @@ use crate::ast::module::{
 };
 use crate::ast::statement::{Statement, StatementContent, StatementOrNull};
 use crate::ast::udp::UdpDeclaration;
-use crate::ast::{AstId, AstIdRange, AstItem, HIdent, Identifier};
+use crate::ast::{AstId, AstIdRange, AstItem, HIdent, HIdentComponent, Identifier};
 use crate::elaborate::{
     EventSymbol, FunctionSymbol, ModuleSymbol, SignalSymbol, SymbolAstRefs, TaskSymbol, VSymbol,
     VSymbolTable,
@@ -508,7 +612,7 @@ pub fn for_each_module_item<'a>(
     let is_generate_scope = |c: &&SymbolId| {
         matches!(
             ctx.table[**c].content,
-            VSymbol::GenerateBlock(_) | VSymbol::GenerateBlocks
+            VSymbol::GenerateBlock(_) | VSymbol::GenerateBlocks(_)
         )
     };
     let mut scopes = Vec::new();
@@ -569,11 +673,12 @@ fn assign_task_output<'a>(
             }
             Expr::Ident(ast_ident, exprs, range_expression) => {
                 let symbol_key = try_resolve_hident(
-                    scope,
-                    &ctx.table,
+                    &mctx.gl,
                     ctx.arenas,
-                    *ast_ident,
+                    &ctx.table,
+                    scope,
                     &mut mctx.diagnostics,
+                    *ast_ident,
                 )?;
                 let VSymbol::Signal(s) = &ctx.table[symbol_key].content else {
                     mctx.diagnostics
@@ -781,7 +886,7 @@ pub fn instantiate_nba_signals<'a>(
     scopes.extend(ctx.table[scope].children().iter().filter(|c| {
         matches!(
             ctx.table[**c].content,
-            VSymbol::GenerateBlock(_) | VSymbol::GenerateBlocks
+            VSymbol::GenerateBlock(_) | VSymbol::GenerateBlocks(_)
         )
     }));
     while let Some(scope_key) = scopes.pop() {
@@ -800,7 +905,7 @@ pub fn instantiate_nba_signals<'a>(
         scopes.extend(ctx.table[scope_key].children().iter().filter(|c| {
             matches!(
                 ctx.table[**c].content,
-                VSymbol::GenerateBlock(_) | VSymbol::GenerateBlocks
+                VSymbol::GenerateBlock(_) | VSymbol::GenerateBlocks(_)
             )
         }));
     }
@@ -881,11 +986,12 @@ pub fn instantiate_stmts_nba_signals<'a>(
             StatementContent::NonBlockingAssignment(nba) => {
                 for vlvalue in nba.variable_lvalue.0 {
                     let (sid, net) = try_resolve_signal_with_sid(
-                        scope,
-                        &ctx.table,
+                        gl,
                         ctx.arenas,
-                        vlvalue.ident,
+                        &ctx.table,
+                        scope,
                         diagnostics,
+                        vlvalue.ident,
                     )?;
                     let needs_mask =
                         !vlvalue.exprs.is_empty() && vlvalue.range_expression.is_some();

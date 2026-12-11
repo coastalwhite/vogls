@@ -264,7 +264,8 @@ pub fn get_expr_type<'a>(
                 result_stack.push(Some(coerce_to_max_size_ty(t, f)));
             }
             Expr::Ident(ident, exprs, range_expr) => {
-                let Ok(symbol_id) = try_resolve_hident(scope, table, arenas, ident, diagnostics)
+                let Ok(symbol_id) =
+                    try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)
                 else {
                     error = true;
                     result_stack.push(None);
@@ -349,7 +350,8 @@ pub fn get_expr_type<'a>(
                 result_stack.push(Some(ty));
             }
             Expr::FunctionCall(ident, _) => {
-                let Ok(fn_symbol) = try_resolve_hident(scope, table, arenas, ident, diagnostics)
+                let Ok(fn_symbol) =
+                    try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)
                 else {
                     error = true;
                     result_stack.push(None);
@@ -367,6 +369,7 @@ pub fn get_expr_type<'a>(
             Expr::SystemFunctionCall(ident, exprs) => {
                 if !item.dispatched {
                     match system_function_call::lower_unevaluated_system_function_call_ty(
+                        gl,
                         arenas,
                         table,
                         scope,

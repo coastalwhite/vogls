@@ -9,7 +9,7 @@ use vogls_ir::{
     ProcessKey, SCALAR_VSIZE, Signal, SignalBounds, SignalFlags, SignalKey, SignalSlice,
     VariableKey, VectorSize,
 };
-use vogls_utils::{Entry, IndexMap, Table, VgHashMap, new_table_key};
+use vogls_utils::{Entry, IndexMap, IndexSet, Table, VgHashMap, new_table_key};
 
 use crate::ast::module::{
     Dimension, FunctionDeclaration, ModuleOrGenerateItem, NetType, OutputNet, PortDeclaration,
@@ -47,9 +47,99 @@ pub enum VSymbol {
     Function(FunctionSymbol),
     Event(EventSymbol),
 
-    GenerateBlocks,
-    ModuleRange(ModuleSymbol),
+    /// The array of generate block instances of a loop generate construct. Its children are the
+    /// instances, in elaboration order.
+    GenerateBlocks(GenBlocksMapping),
+    /// An array of module instances. Its children are the instances, from the lowest to the
+    /// highest index.
+    ModuleRange(ModuleSymbol, VectorTransform),
 }
+
+/// Maps the index of a generate block instance, i.e. the value of the genvar, to its child.
+///
+/// IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 183
+///
+/// """
+/// If the generate block is named, it is a declaration of an array of generate block instances.
+/// The index values in this array are the values assumed by the genvar during elaboration. This can
+/// be a sparse array because the genvar values do not have to form a contiguous range of integers.
+/// """
+#[derive(Clone, Debug)]
+pub enum GenBlocksMapping {
+    /// The child at position `i` has the index at position `i`.
+    Sparse(IndexSet<i64>),
+    /// The child at position `i` has index `lsb + i`.
+    Dense { lsb: i64 },
+}
+
+impl Default for GenBlocksMapping {
+    fn default() -> Self {
+        Self::Dense { lsb: 0 }
+    }
+}
+
+impl GenBlocksMapping {
+    /// Add the `index` of the next instance, after `num_children` instances. The mapping stays
+    /// dense as long as the indices count up by one.
+    ///
+    /// Returns `false` if an instance with `index` already exists.
+    #[must_use]
+    pub fn push(&mut self, index: i64, num_children: usize) -> bool {
+        let Self::Dense { lsb } = *self else {
+            let Self::Sparse(indices) = self else {
+                unreachable!()
+            };
+            return indices.insert(index);
+        };
+
+        if num_children == 0 {
+            *self = Self::Dense { lsb: index };
+            return true;
+        }
+        if self.child_position(index, num_children).is_some() {
+            return false;
+        }
+        if i64::try_from(num_children)
+            .ok()
+            .and_then(|n| lsb.checked_add(n))
+            == Some(index)
+        {
+            return true;
+        }
+
+        let mut indices = IndexSet::new();
+        indices.reserve(num_children + 1);
+        for i in 0..num_children as i64 {
+            indices.insert(lsb + i);
+        }
+        indices.insert(index);
+        *self = Self::Sparse(indices);
+        true
+    }
+
+    /// The position of the child with the given `index` among `num_children` children.
+    pub fn child_position(&self, index: i64, num_children: usize) -> Option<usize> {
+        match self {
+            Self::Sparse(indices) => indices.get_index(&index),
+            Self::Dense { lsb } => index
+                .checked_sub(*lsb)
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|&i| i < num_children),
+        }
+    }
+}
+
+impl VectorTransform {
+    /// The position of the instance with the given `index` among an array of `num_children`
+    /// instances.
+    pub fn child_position(&self, index: i64, num_children: usize) -> Option<usize> {
+        index
+            .checked_sub(self.lsb)
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|&i| i < num_children)
+    }
+}
+
 impl VSymbol {
     pub fn as_signal(&self) -> Option<&SignalSymbol> {
         match self {
@@ -86,8 +176,8 @@ impl fmt::Debug for VSymbol {
             VSymbol::Task(_) => "task",
             VSymbol::Function(_) => "function",
             VSymbol::Event(_) => "event",
-            VSymbol::GenerateBlocks => "generate_blocks",
-            VSymbol::ModuleRange(_) => "module_range",
+            VSymbol::GenerateBlocks(_) => "generate_blocks",
+            VSymbol::ModuleRange(..) => "module_range",
         })
     }
 }

@@ -689,11 +689,12 @@ pub fn lower_expr<'a>(
                         Some(BitSlice::PlusWidth(..) | BitSlice::MinusWidth(..))
                     ));
                 let Ok(symbol_key) = try_resolve_hident(
-                    scope,
-                    &ctx.table,
+                    &mctx.gl,
                     ctx.arenas,
-                    ast_ident,
+                    &ctx.table,
+                    scope,
                     &mut mctx.diagnostics,
+                    ast_ident,
                 ) else {
                     error = true;
                     result_stack.truncate(end_result_stack_len);
@@ -724,8 +725,8 @@ pub fn lower_expr<'a>(
                     | VSymbol::Module(_)
                     | VSymbol::NamedBlock
                     | VSymbol::GenerateBlock(_)
-                    | VSymbol::GenerateBlocks
-                    | VSymbol::ModuleRange(_)
+                    | VSymbol::GenerateBlocks(_)
+                    | VSymbol::ModuleRange(..)
                     | VSymbol::Event(_) => {
                         mctx.diagnostics.not_yet_implemented(
                             ctx.arenas.get_span(expr),
@@ -965,11 +966,12 @@ pub fn lower_expr<'a>(
                 if !item.dispatched {
                     item.dispatched = true;
                     let Ok(fn_symbol) = try_resolve_hident(
-                        scope,
-                        &ctx.table,
+                        &mctx.gl,
                         ctx.arenas,
-                        ident,
+                        &ctx.table,
+                        scope,
                         &mut mctx.diagnostics,
+                        ident,
                     ) else {
                         error = true;
                         result_stack.push(None);
@@ -1324,9 +1326,14 @@ pub fn get_used_ident_signals<'a>(
     signals: &mut OrderedSet<SignalKey>,
     ident: impl Into<HIdent<'a>>,
 ) -> Result<(), ()> {
-    let Ok(symbol_key) =
-        try_resolve_hident(scope, &ctx.table, ctx.arenas, ident, &mut mctx.diagnostics)
-    else {
+    let Ok(symbol_key) = try_resolve_hident(
+        &mctx.gl,
+        ctx.arenas,
+        &ctx.table,
+        scope,
+        &mut mctx.diagnostics,
+        ident,
+    ) else {
         return Err(());
     };
     match &ctx.table[symbol_key].content {
@@ -1340,8 +1347,8 @@ pub fn get_used_ident_signals<'a>(
         | VSymbol::NamedBlock
         | VSymbol::Function(_)
         | VSymbol::GenerateBlock(_)
-        | VSymbol::GenerateBlocks
-        | VSymbol::ModuleRange(_)
+        | VSymbol::GenerateBlocks(_)
+        | VSymbol::ModuleRange(..)
         | VSymbol::Event(_) => {}
     }
     Ok(())

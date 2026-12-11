@@ -131,11 +131,12 @@ fn extract_standing_signals<'a>(
                 }
 
                 let Ok(symbol) = try_resolve_signal(
-                    scope,
-                    &ctx.table,
+                    &mctx.gl,
                     ctx.arenas,
-                    *ast_ident,
+                    &ctx.table,
+                    scope,
                     &mut Diagnostics::default(),
+                    *ast_ident,
                 ) else {
                     return Ok(None);
                 };

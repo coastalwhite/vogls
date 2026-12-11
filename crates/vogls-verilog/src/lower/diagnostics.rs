@@ -25,6 +25,14 @@ pub enum LowerErrorReason {
     NetWidthOverflow,
     ZeroWidthNet,
     IfnoneWithUnconditionalPath,
+    GenvarNotInteger,
+    GenvarValueRepeated(i64),
+    /// A hierarchical name continues into an array of instances without selecting one.
+    ScopeIndexRequired(IdentId),
+    /// A hierarchical name indexes a scope that is not an array of instances.
+    ScopeNotIndexable(IdentId),
+    ScopeIndexOutOfRange(IdentId, i64),
+    ScopeIndexNotInteger,
     MixedNetResolution(NetResolution, NetResolution),
     UwireMultipleDrivers,
     MemoryNotAVariable(&'static str),
@@ -160,6 +168,39 @@ impl Diagnostics {
         self.errors
             .push((at, LowerErrorReason::MemoryNotAVariable(task), Vec::new()));
     }
+    pub fn genvar_not_integer(&mut self, at: TokenRange) {
+        self.errors
+            .push((at, LowerErrorReason::GenvarNotInteger, Vec::new()));
+    }
+    pub fn genvar_value_repeated(&mut self, at: TokenRange, value: i64) {
+        self.errors
+            .push((at, LowerErrorReason::GenvarValueRepeated(value), Vec::new()));
+    }
+    pub fn scope_index_required(&mut self, arenas: &AstArenas, ident: AstItem<Identifier>) {
+        self.errors.push((
+            arenas.get_item_span(ident),
+            LowerErrorReason::ScopeIndexRequired(ident.item.0),
+            Vec::new(),
+        ));
+    }
+    pub fn scope_not_indexable(&mut self, arenas: &AstArenas, ident: AstItem<Identifier>) {
+        self.errors.push((
+            arenas.get_item_span(ident),
+            LowerErrorReason::ScopeNotIndexable(ident.item.0),
+            Vec::new(),
+        ));
+    }
+    pub fn scope_index_out_of_range(&mut self, at: TokenRange, ident: IdentId, index: i64) {
+        self.errors.push((
+            at,
+            LowerErrorReason::ScopeIndexOutOfRange(ident, index),
+            Vec::new(),
+        ));
+    }
+    pub fn scope_index_not_integer(&mut self, at: TokenRange) {
+        self.errors
+            .push((at, LowerErrorReason::ScopeIndexNotInteger, Vec::new()));
+    }
     pub fn ifnone_with_unconditional_path(&mut self, at: TokenRange) {
         self.errors.push((
             at,
@@ -274,6 +315,28 @@ impl<'a> fmt::Display for LowerErrorDisplay<'a> {
                 f,
                 "`ifnone` path combined with an unconditional path for the same module path"
             ),
+            LowerErrorReason::GenvarNotInteger => {
+                write!(f, "genvar is not an integer, it contains `x` or `z` bits")
+            }
+            LowerErrorReason::GenvarValueRepeated(value) => {
+                write!(f, "genvar takes the value `{value}` more than once")
+            }
+            LowerErrorReason::ScopeIndexRequired(iid) => write!(
+                f,
+                "`{}` is an array of instances, select an instance with an index",
+                &ident_table[*iid]
+            ),
+            LowerErrorReason::ScopeNotIndexable(iid) => {
+                write!(f, "`{}` is not an array of instances", &ident_table[*iid])
+            }
+            LowerErrorReason::ScopeIndexOutOfRange(iid, index) => write!(
+                f,
+                "`{}` has no instance with index `{index}`",
+                &ident_table[*iid]
+            ),
+            LowerErrorReason::ScopeIndexNotInteger => {
+                write!(f, "instance index is not an integer")
+            }
             LowerErrorReason::MixedNetResolution(net, other) => write!(
                 f,
                 "this `{net}` net is connected bidirectionally to a `{other}` net, nets of different types cannot be resolved together"

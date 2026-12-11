@@ -2,8 +2,9 @@ use vogls_frontend::symbol_table::SymbolId;
 use vogls_ir::dyn_format_string::{DynFormatArgument, DynFormatString};
 use vogls_ir::token_range::TokenRange;
 use vogls_ir::{
-    BasicBlockBuilder, Bits, INTEGER_VSIZE, IntrinsicOp, LogicMode, RandomKind, SCALAR_VSIZE,
-    Signal, SignalFlags, SignalKey, TIME_VSIZE, VSIZE_32, VSIZE_64, VariableKey, VectorSize,
+    BasicBlockBuilder, Bits, GlobalContext, INTEGER_VSIZE, IntrinsicOp, LogicMode, RandomKind,
+    SCALAR_VSIZE, Signal, SignalFlags, SignalKey, TIME_VSIZE, VSIZE_32, VSIZE_64, VariableKey,
+    VectorSize,
 };
 
 use crate::ast::expr::Expr;
@@ -677,11 +678,12 @@ pub fn lower_unevaluated_system_function_call<'a>(
             }
 
             let symbol = try_resolve_signal(
-                scope,
-                &ctx.table,
+                &mctx.gl,
                 ctx.arenas,
-                *arg_ident,
+                &ctx.table,
+                scope,
                 &mut mctx.diagnostics,
+                *arg_ident,
             )?;
             let signal = symbol.terminals.probe_signal();
             Ok(Some((
@@ -707,11 +709,12 @@ pub fn lower_unevaluated_system_function_call<'a>(
                 return Err(());
             };
             let symbol = try_resolve_signal(
-                scope,
-                &ctx.table,
+                &mctx.gl,
                 ctx.arenas,
-                *arg_ident,
+                &ctx.table,
+                scope,
                 &mut mctx.diagnostics,
+                *arg_ident,
             )?;
             let signal = symbol.terminals.probe_signal();
 
@@ -808,6 +811,7 @@ pub fn lower_unevaluated_system_function_call<'a>(
 }
 
 pub fn lower_unevaluated_system_function_call_ty<'a>(
+    gl: &GlobalContext,
     arenas: &'a AstArenas,
     table: &VSymbolTable,
     scope: SymbolId,
@@ -852,7 +856,7 @@ pub fn lower_unevaluated_system_function_call_ty<'a>(
                 );
                 return Err(());
             };
-            let net = try_resolve_signal(scope, table, arenas, *arg_ident, diagnostics)?;
+            let net = try_resolve_signal(gl, arenas, table, scope, diagnostics, *arg_ident)?;
             Ok(Some(VType::UnsignedNet(net.ty.bit_length())))
         }
         "vogls_slice" => {
@@ -1103,11 +1107,12 @@ fn get_prob_dist_fn_seed_signals<'a, 'b>(
     }
 
     let symbol = try_resolve_signal(
-        scope,
-        &ctx.table,
+        &mctx.gl,
         ctx.arenas,
-        *arg_ident,
+        &ctx.table,
+        scope,
         &mut mctx.diagnostics,
+        *arg_ident,
     )?;
     Ok((
         symbol.terminals.probe_signal(),

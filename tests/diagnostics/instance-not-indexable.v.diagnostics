@@ -1,0 +1,7 @@
+error: `u` is not an array of instances
+   --> {path}:11
+  9 | module tb;
+ 10 |     leaf u ();
+ 11 >     initial $display(u[0].w);
+                           ^
+ 12 | endmodule

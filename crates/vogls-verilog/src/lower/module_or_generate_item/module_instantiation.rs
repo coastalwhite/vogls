@@ -37,7 +37,7 @@ pub fn lower<'a>(
         let instance_symbol = &ctx.table[instance_sid];
         let (module, module_sid, range_spec) = match &instance_symbol.content {
             VSymbol::Module(module) => (module, instance_sid, None),
-            VSymbol::ModuleRange(_) => {
+            VSymbol::ModuleRange(..) => {
                 let module_sid = instance_symbol.children()[0];
                 let module = ctx.table[module_sid]
                     .content
@@ -155,6 +155,9 @@ fn assign_port<'a>(
     .bit_length();
     let assigned_bit_length = port_symbol.ty.bit_length();
 
+    let VSymbol::ModuleRange(_, transform) = &ctx.table[modules_sid].content else {
+        unreachable!();
+    };
     let module_instances = ctx.table[modules_sid].children();
 
     let mut split_width = 0u32;
@@ -171,11 +174,25 @@ fn assign_port<'a>(
         split_width = assigned_bit_length.get();
     }
 
-    // Get the SymbolId of the actual module instance.
+    // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 78
+    //
+    // """
+    // If bit lengths are different, each instance shall get a part-select of the port expression
+    // as specified in the range, starting with the right-hand index.
+    // """
+    //
+    // The instances are ordered from the lowest to the highest index, so when the range is
+    // reversed, e.g. `[0:3]`, the right-hand index is the last instance.
+    let num_instances = module_instances.len();
     for (i, &module_sid) in module_instances.iter().enumerate() {
         let port = ctx.table.resolve(module_sid, port_ident).unwrap();
         let port_symbol = unwrap_get_signal(&ctx.table, port);
-        let lsb = i as u32 * split_width;
+        let part = if transform.bit_reversed {
+            num_instances - 1 - i
+        } else {
+            i
+        };
+        let lsb = part as u32 * split_width;
         let slice = SignalSlice::from_width(lsb, assigned_bit_length).unwrap();
         match direction {
             ConnectionDirection::In => {
