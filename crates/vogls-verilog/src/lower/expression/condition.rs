@@ -9,7 +9,8 @@ use crate::elaborate::VSymbol;
 use crate::lower::addressing::{ConstantAddressingContext, lower_addressing};
 use crate::lower::cond_expr::{CondExpr, CondExprBuilder};
 use crate::lower::expression::{coerce_to_max_size_ty, get_expr_type};
-use crate::lower::{Diagnostics, LowerContext, VType, eval_constant_expr, try_resolve_hident};
+use crate::lower::try_resolve_hident;
+use crate::lower::{Diagnostics, LowerContext, VType, eval_constant_expr};
 use crate::number::Sign;
 
 use super::StackItem;
@@ -347,11 +348,12 @@ fn lower_subexpr_to_cond_expr<'a>(
         }
         Expr::Ident(ast_ident, exprs, range_expression) => {
             let Ok(symbol_key) = try_resolve_hident(
-                scope,
-                &ctx.table,
+                gl,
                 ctx.arenas,
-                ast_ident,
+                &ctx.table,
+                scope,
                 &mut Diagnostics::default(),
+                ast_ident,
             ) else {
                 return Err(StepErr::Unsupported);
             };

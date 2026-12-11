@@ -56,7 +56,7 @@ impl From<VSymbol> for Symbol {
             VSymbol::GenVar => Self::Parameter(Bits::new_zeroed(SCALAR_VSIZE)),
             VSymbol::Task(..) => Self::Task,
             VSymbol::Function(..) => Self::Function,
-            VSymbol::GenerateBlocks => Self::GenerateBlocks,
+            VSymbol::GenerateBlocks(_) => Self::GenerateBlocks,
             VSymbol::Event(s) => Self::Event(s),
         }
     }

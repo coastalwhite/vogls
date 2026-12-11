@@ -219,7 +219,8 @@ pub fn eval_constant_expr<'a>(
                 let end_length = result_stack.len()
                     - exprs.len()
                     - if range_expression.is_some() { 2 } else { 0 };
-                let Ok(value) = try_resolve_constant(scope, table, arenas, ast_ident, diagnostics)
+                let Ok(value) =
+                    try_resolve_constant(gl, arenas, table, scope, diagnostics, ast_ident)
                 else {
                     result_stack.truncate(end_length);
                     result_stack.push(None);
@@ -536,7 +537,8 @@ pub fn eval_constant_expr<'a>(
                 if !item.dispatched {
                     item.dispatched = true;
 
-                    let Ok(fn_sid) = try_resolve_hident(scope, table, arenas, ident, diagnostics)
+                    let Ok(fn_sid) =
+                        try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)
                     else {
                         result_stack.push(None);
                         error = true;
@@ -564,7 +566,7 @@ pub fn eval_constant_expr<'a>(
 
                 let return_stack_length = result_stack.len() - arguments.len();
 
-                let Ok(fn_sid) = try_resolve_hident(scope, table, arenas, ident, diagnostics)
+                let Ok(fn_sid) = try_resolve_hident(gl, arenas, table, scope, diagnostics, ident)
                 else {
                     result_stack.truncate(return_stack_length);
                     result_stack.push(None);

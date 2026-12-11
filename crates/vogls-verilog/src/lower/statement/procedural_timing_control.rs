@@ -18,7 +18,8 @@ use crate::lower::addressing::{ConstantAddressingContext, lower_addressing};
 use crate::lower::delay::{f64_delay_to_ticks, typed_var_delay_to_ticks, u64_delay_to_ticks};
 use crate::lower::expression::{get_used_signals, lower_expr};
 use crate::lower::try_resolve_constant;
-use crate::lower::{Diagnostics, LowerContext, MutLowerContext, try_resolve_hident};
+use crate::lower::try_resolve_hident;
+use crate::lower::{Diagnostics, LowerContext, MutLowerContext};
 
 use super::Region;
 
@@ -95,11 +96,12 @@ pub fn lower<'a>(
                         continue;
                     };
                     let sid = try_resolve_hident(
-                        scope,
-                        &ctx.table,
+                        &mctx.gl,
                         ctx.arenas,
-                        *ident,
+                        &ctx.table,
+                        scope,
                         &mut mctx.diagnostics,
+                        *ident,
                     )?;
                     has_event |= matches!(ctx.table[sid].content, VSymbol::Event(_));
                 }
@@ -153,11 +155,12 @@ pub fn lower<'a>(
                     };
 
                     let sid = try_resolve_hident(
-                        scope,
-                        &ctx.table,
+                        &mctx.gl,
                         ctx.arenas,
-                        *ident,
+                        &ctx.table,
+                        scope,
                         &mut mctx.diagnostics,
+                        *ident,
                     )?;
 
                     let (dims, elem_width, transform, signal) = match &ctx.table[sid].content {
@@ -328,8 +331,14 @@ pub fn evaluate_delay_value_as_ticks<'a>(
                 item: *ident,
                 loc: ast_delay_value.loc,
             };
-            let value =
-                try_resolve_constant(scope, &ctx.table, ctx.arenas, ident, &mut mctx.diagnostics)?;
+            let value = try_resolve_constant(
+                &mctx.gl,
+                ctx.arenas,
+                &ctx.table,
+                scope,
+                &mut mctx.diagnostics,
+                ident,
+            )?;
             value.delay_to_ticks(time_scale, time_resolution)
         }
     })

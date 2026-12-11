@@ -369,11 +369,12 @@ pub fn lower_system_task_enable<'a>(
                     }
 
                     let sid = try_resolve_hident(
-                        scope,
-                        &ctx.table,
+                        &mctx.gl,
                         ctx.arenas,
-                        *ident,
+                        &ctx.table,
+                        scope,
                         &mut mctx.diagnostics,
+                        *ident,
                     )?;
 
                     let VSymbol::Module(n) = &ctx.table[sid].content else {
@@ -568,11 +569,12 @@ pub fn lower_system_task_enable<'a>(
                     if exprs.is_empty() && range_exprs.is_none() =>
                 {
                     let sid = try_resolve_hident(
-                        scope,
-                        &ctx.table,
+                        &mctx.gl,
                         ctx.arenas,
-                        *ident,
+                        &ctx.table,
+                        scope,
                         &mut mctx.diagnostics,
+                        *ident,
                     )?;
                     let VSymbol::Parameter(v) = &ctx.table[sid].content else {
                         mctx.diagnostics.warnings.push((
@@ -610,8 +612,14 @@ pub fn lower_system_task_enable<'a>(
                 );
                 return Err(());
             }
-            let symbol =
-                try_resolve_signal(scope, &ctx.table, ctx.arenas, *ident, &mut mctx.diagnostics)?;
+            let symbol = try_resolve_signal(
+                &mctx.gl,
+                ctx.arenas,
+                &ctx.table,
+                scope,
+                &mut mctx.diagnostics,
+                *ident,
+            )?;
             // IEEE Std 1364-2005, 17.2.9: the data is loaded into a memory, which is a variable.
             if symbol.kind != SignalKind::Variable {
                 mctx.diagnostics.memory_not_a_variable(

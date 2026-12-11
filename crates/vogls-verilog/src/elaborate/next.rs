@@ -35,15 +35,15 @@ use crate::elaborate::{ExtHandleOptions, FunctionSymbol, TaskSymbol};
 use crate::lower::drivers::DriverResolution;
 use crate::lower::{
     Diagnostics, LowerContext, MutLowerContext, VType, VValue, eval_constant_expr,
-    event_or_panic_mut, resolve_hident, try_resolve_hident, unwrap_get_module,
+    event_or_panic_mut, resolve_hident, resolve_symbol_id, try_resolve_hident, unwrap_get_module,
     unwrap_get_module_mut, unwrap_get_param_mut, unwrap_get_signal_mut,
 };
-use crate::parser::DefaultNettype;
+use crate::parser::{AstArenas, DefaultNettype};
 
 use super::{
-    EventSymbol, ModuleSymbol, NetResolution, SignalKind, SignalSymbol, Terminals, VSymbol,
-    VSymbolTable, VectorTransform, evaluate_net_msb_lsb, port_declaration_to_info,
-    try_table_insert,
+    EventSymbol, GenBlocksMapping, ModuleSymbol, NetResolution, SignalKind, SignalSymbol,
+    Terminals, VSymbol, VSymbolTable, VectorTransform, evaluate_net_msb_lsb,
+    port_declaration_to_info, try_table_insert,
 };
 
 pub enum ElabLevel<'a> {
@@ -328,7 +328,7 @@ pub fn elaborate<'a>(
                     st.needs_adjacency_list_items.len(),
                     st.needs_adjacency_list_items.len(),
                 ));
-                symbol.extend_needs(sid, &ctx.table, &mut st);
+                symbol.extend_needs(gl, ctx.arenas, sid, &ctx.table, &mut st);
                 st.needs_adjacency_list.last_mut().unwrap().2 = st.needs_adjacency_list_items.len();
                 st.marked.clear();
             }
@@ -530,11 +530,12 @@ fn extend_generate_loop_sids<'a, 'b>(
         return Err(());
     }
     let genvar_sid = try_resolve_hident(
-        scope,
-        &ctx.table,
+        gl,
         ctx.arenas,
-        *initialization_ident,
+        &ctx.table,
+        scope,
         diagnostics,
+        *initialization_ident,
     )?;
     let VSymbol::GenVar = &ctx.table[genvar_sid].content else {
         diagnostics.not_yet_implemented(
@@ -565,14 +566,14 @@ fn extend_generate_loop_sids<'a, 'b>(
             &mut ctx.table,
             scope,
             block_ident,
-            VSymbol::GenerateBlocks,
+            VSymbol::GenerateBlocks(GenBlocksMapping::default()),
             diagnostics,
         )?,
         None => ctx.table.insert_unlinked(
             IdentTable::EMPTY_IDENT,
             scope,
             ctx.arenas.get_range_span(mod_or_gen_items),
-            VSymbol::GenerateBlocks,
+            VSymbol::GenerateBlocks(GenBlocksMapping::default()),
         ),
     };
 
@@ -608,6 +609,28 @@ fn extend_generate_loop_sids<'a, 'b>(
             ctx.table.pop_last_inserted(genvar_constant);
             ctx.table.pop_last_inserted(iter_sid);
             break;
+        }
+
+        // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 183
+        //
+        // """
+        // It shall be an error if a genvar value is repeated during the evaluation of the loop
+        // generate scheme. It shall be an error if any bit of the genvar is set to x or z during
+        // the evaluation of the loop generate scheme.
+        // """
+        let span = ctx.arenas.get_item_span(*initialization_ident);
+        let Some(index) = value.as_integer() else {
+            diagnostics.genvar_not_integer(span);
+            return Err(());
+        };
+        // The instance of this iteration is already a child.
+        let num_children = ctx.table[loop_sid].children().len() - 1;
+        let VSymbol::GenerateBlocks(mapping) = &mut ctx.table[loop_sid].content else {
+            unreachable!();
+        };
+        if !mapping.push(index, num_children) {
+            diagnostics.genvar_value_repeated(span, index);
+            return Err(());
         }
 
         st.next_levels.push_back((
@@ -734,7 +757,7 @@ fn elaborate_module_range<'a, 'b>(
     let module_range_symbol = &ctx.table[scope];
     let name = module_range_symbol.name();
     let origin = module_range_symbol.origin();
-    let VSymbol::ModuleRange(s) = &module_range_symbol.content else {
+    let VSymbol::ModuleRange(s, _) = &module_range_symbol.content else {
         unreachable!();
     };
 
@@ -1549,7 +1572,7 @@ fn extend_module_or_generate_item_sids<'a, 'b>(
                 };
                 let symbol = match module_instance.range {
                     None => VSymbol::Module(symbol),
-                    Some(_) => VSymbol::ModuleRange(symbol),
+                    Some(_) => VSymbol::ModuleRange(symbol, VectorTransform::default()),
                 };
                 let Ok(sid) = try_table_insert(
                     ctx.arenas,
@@ -1832,6 +1855,8 @@ fn extend_variable_type_sids<'a, 'b>(
 impl<'a> InLevelSymbol<'a> {
     pub fn extend_needs<'b>(
         &self,
+        gl: &GlobalContext,
+        arenas: &AstArenas,
         sid: SymbolId,
         table: &VSymbolTable,
         st: &mut ElaborationState<'a, 'b>,
@@ -1855,7 +1880,7 @@ impl<'a> InLevelSymbol<'a> {
                     ParameterDeclarationTyping::None(_, Some(range)) => {
                         let Range { msb, lsb } = &**range;
                         for e in [*msb, *lsb] {
-                            extend_expr_needs(scope, table, st, e);
+                            extend_expr_needs(gl, arenas, scope, table, st, e);
                         }
                     }
                     ParameterDeclarationTyping::None(..)
@@ -1870,7 +1895,7 @@ impl<'a> InLevelSymbol<'a> {
                     ConstantMinTypMaxExpression::MinTypMax { min, typ, max } => &[*min, *typ, *max],
                 };
                 for e in exprs {
-                    extend_expr_needs(scope, table, st, *e);
+                    extend_expr_needs(gl, arenas, scope, table, st, *e);
                 }
             }
             InLevelSymbol::ModuleInstance(parameter_value_assignment, range, _) => {
@@ -1878,7 +1903,7 @@ impl<'a> InLevelSymbol<'a> {
                     match &**parameter_value_assignment {
                         ParameterValueAssignment::Ordered(exprs) => {
                             for e in exprs.iter() {
-                                extend_expr_needs(scope, table, st, e);
+                                extend_expr_needs(gl, arenas, scope, table, st, e);
                             }
                         }
                         ParameterValueAssignment::Named(named_exprs) => {
@@ -1893,15 +1918,15 @@ impl<'a> InLevelSymbol<'a> {
                                     }
                                 };
                                 for e in exprs {
-                                    extend_expr_needs(scope, table, st, *e);
+                                    extend_expr_needs(gl, arenas, scope, table, st, *e);
                                 }
                             }
                         }
                     }
                 }
                 if let Some(range) = range {
-                    extend_expr_needs(scope, table, st, range.msb);
-                    extend_expr_needs(scope, table, st, range.lsb);
+                    extend_expr_needs(gl, arenas, scope, table, st, range.msb);
+                    extend_expr_needs(gl, arenas, scope, table, st, range.lsb);
                 }
             }
             InLevelSymbol::Net(NetInLevelSymbol {
@@ -1920,14 +1945,14 @@ impl<'a> InLevelSymbol<'a> {
                 if let Some(range) = range {
                     let Range { msb, lsb } = &**range;
                     for e in [*msb, *lsb] {
-                        extend_expr_needs(scope, table, st, e);
+                        extend_expr_needs(gl, arenas, scope, table, st, e);
                     }
                 }
                 if let Some(dims) = dim {
                     for dim in dims.iter() {
                         let Dimension { lhs, rhs } = &*dim;
                         for e in [*lhs, *rhs] {
-                            extend_expr_needs(scope, table, st, e);
+                            extend_expr_needs(gl, arenas, scope, table, st, e);
                         }
                     }
                 }
@@ -1940,15 +1965,21 @@ impl<'a> InLevelSymbol<'a> {
                 if let Some(range) = range {
                     let Range { msb, lsb } = &**range;
                     for e in [*msb, *lsb] {
-                        extend_expr_needs(scope, table, st, e);
+                        extend_expr_needs(gl, arenas, scope, table, st, e);
                     }
                 }
 
-                extend_var_type_needs(scope, table, st, *variable_type)
+                extend_var_type_needs(gl, arenas, scope, table, st, *variable_type)
             }
-            InLevelSymbol::Integer(var_type) => extend_var_type_needs(scope, table, st, *var_type),
-            InLevelSymbol::Time(var_type) => extend_var_type_needs(scope, table, st, *var_type),
-            InLevelSymbol::Real(var_type) => extend_var_type_needs(scope, table, st, *var_type),
+            InLevelSymbol::Integer(var_type) => {
+                extend_var_type_needs(gl, arenas, scope, table, st, *var_type)
+            }
+            InLevelSymbol::Time(var_type) => {
+                extend_var_type_needs(gl, arenas, scope, table, st, *var_type)
+            }
+            InLevelSymbol::Real(var_type) => {
+                extend_var_type_needs(gl, arenas, scope, table, st, *var_type)
+            }
             InLevelSymbol::Port(PortInLevelSymbol { decl, .. }) => {
                 let range = match &**decl {
                     PortDeclaration::Inout(id) => id.range,
@@ -1959,7 +1990,7 @@ impl<'a> InLevelSymbol<'a> {
                 if let Some(range) = range {
                     let Range { msb, lsb } = &*range;
                     for e in [*msb, *lsb] {
-                        extend_expr_needs(scope, table, st, e);
+                        extend_expr_needs(gl, arenas, scope, table, st, e);
                     }
                 }
             }
@@ -1983,7 +2014,7 @@ impl<'a> InLevelSymbol<'a> {
                         TaskPortItemContent::Inout(decl) => &decl.tf_type,
                     };
 
-                    extend_tf_type_needs(scope, table, st, tf_type);
+                    extend_tf_type_needs(gl, arenas, scope, table, st, tf_type);
                 }
             }
             InLevelSymbol::Function(id) => {
@@ -2001,19 +2032,26 @@ impl<'a> InLevelSymbol<'a> {
                 {
                     let Range { msb, lsb } = &**range;
                     for e in [*msb, *lsb] {
-                        extend_expr_needs(scope, table, st, e);
+                        extend_expr_needs(gl, arenas, scope, table, st, e);
                     }
                 }
                 for tf_input_decl in tf_input_decls.iter() {
-                    extend_tf_type_needs(sid, table, st, &tf_input_decl.tf_type);
+                    extend_tf_type_needs(gl, arenas, sid, table, st, &tf_input_decl.tf_type);
                 }
-                extend_fn_statement_needs(sid, table, st, AstIdRange::single(*statement));
+                extend_fn_statement_needs(
+                    gl,
+                    arenas,
+                    sid,
+                    table,
+                    st,
+                    AstIdRange::single(*statement),
+                );
             }
             InLevelSymbol::Event(id) => {
                 let EventIdent { ident: _, dims } = &**id;
                 for dim in dims.iter() {
-                    extend_expr_needs(scope, table, st, dim.lhs);
-                    extend_expr_needs(scope, table, st, dim.rhs);
+                    extend_expr_needs(gl, arenas, scope, table, st, dim.lhs);
+                    extend_expr_needs(gl, arenas, scope, table, st, dim.rhs);
                 }
             }
         }
@@ -2021,6 +2059,8 @@ impl<'a> InLevelSymbol<'a> {
 }
 
 fn extend_tf_type_needs<'a, 'b>(
+    gl: &GlobalContext,
+    arenas: &AstArenas,
     scope: SymbolId,
     table: &VSymbolTable,
     st: &mut ElaborationState<'a, 'b>,
@@ -2034,12 +2074,14 @@ fn extend_tf_type_needs<'a, 'b>(
     {
         let Range { msb, lsb } = &**range;
         for e in [*msb, *lsb] {
-            extend_expr_needs(scope, table, st, e);
+            extend_expr_needs(gl, arenas, scope, table, st, e);
         }
     }
 }
 
 pub fn extend_var_type_needs<'a, 'b>(
+    gl: &GlobalContext,
+    arenas: &AstArenas,
     scope: SymbolId,
     table: &VSymbolTable,
     st: &mut ElaborationState<'a, 'b>,
@@ -2050,17 +2092,19 @@ pub fn extend_var_type_needs<'a, 'b>(
             for dim in dims.iter() {
                 let Dimension { lhs, rhs } = &*dim;
                 for e in [*lhs, *rhs] {
-                    extend_expr_needs(scope, table, st, e);
+                    extend_expr_needs(gl, arenas, scope, table, st, e);
                 }
             }
         }
         VariableTypeVariant::ConstantExpr(e) => {
-            extend_expr_needs(scope, table, st, e);
+            extend_expr_needs(gl, arenas, scope, table, st, e);
         }
     }
 }
 
 pub fn extend_expr_needs<'a, 'b>(
+    gl: &GlobalContext,
+    arenas: &AstArenas,
     scope: SymbolId,
     table: &VSymbolTable,
     st: &mut ElaborationState<'a, 'b>,
@@ -2094,8 +2138,21 @@ pub fn extend_expr_needs<'a, 'b>(
                 if let Some(bit_slice) = bit_slice {
                     dispatch_stack.extend(bit_slice.exprs());
                 }
+                // The indices of the instances, e.g. the `P` in `u[P].w`.
+                dispatch_stack.extend(
+                    ident
+                        .components
+                        .iter()
+                        .filter_map(|c| c.constant_expr)
+                        .map(|e| e.into_expr()),
+                );
 
-                if let Some(ident_sid) = resolve_hident(scope, table, *ident)
+                // Parameters are not yet evaluated, so an index cannot be evaluated either. Its
+                // dependencies are pushed above, and the instances of an array are elaborated in a
+                // later level anyway.
+                let is_indexed = ident.components.iter().any(|c| c.constant_expr.is_some());
+                if !is_indexed
+                    && let Some(ident_sid) = resolve_hident(gl, arenas, table, scope, *ident)
                     && st.marked.insert(ident_sid)
                     && st.lvl_symbols.contains_key(&ident_sid)
                 {
@@ -2105,7 +2162,7 @@ pub fn extend_expr_needs<'a, 'b>(
             Expr::FunctionCall(ident, exprs) => {
                 dispatch_stack.extend(exprs.iter());
 
-                if let Some(ident_sid) = resolve_hident(scope, table, *ident)
+                if let Some(ident_sid) = resolve_hident(gl, arenas, table, scope, *ident)
                     && st.marked.insert(ident_sid)
                     && st.lvl_symbols.contains_key(&ident_sid)
                 {
@@ -2121,6 +2178,8 @@ pub fn extend_expr_needs<'a, 'b>(
 }
 
 fn extend_fn_statement_needs<'a, 'b>(
+    gl: &GlobalContext,
+    arenas: &AstArenas,
     scope: SymbolId,
     table: &VSymbolTable,
     st: &mut ElaborationState<'a, 'b>,
@@ -2171,7 +2230,7 @@ fn extend_fn_statement_needs<'a, 'b>(
                         expr,
                         items,
                     } = &*id;
-                    extend_expr_needs(scope, table, st, (*expr).into_constant());
+                    extend_expr_needs(gl, arenas, scope, table, st, (*expr).into_constant());
                     for item in items.iter() {
                         dispatch_stmt_or_null!(item.statement_or_null)
                     }
@@ -2183,10 +2242,24 @@ fn extend_fn_statement_needs<'a, 'b>(
                         else_branch,
                     } = &*id;
 
-                    extend_expr_needs(scope, table, st, if_branch.condition.into_constant());
+                    extend_expr_needs(
+                        gl,
+                        arenas,
+                        scope,
+                        table,
+                        st,
+                        if_branch.condition.into_constant(),
+                    );
                     dispatch_stmt_or_null!(if_branch.statement);
                     for else_if in else_ifs.iter() {
-                        extend_expr_needs(scope, table, st, else_if.condition.into_constant());
+                        extend_expr_needs(
+                            gl,
+                            arenas,
+                            scope,
+                            table,
+                            st,
+                            else_if.condition.into_constant(),
+                        );
                         dispatch_stmt_or_null!(else_if.statement);
                     }
                     if let Some(stmt_or_null) = else_branch {
@@ -2198,7 +2271,7 @@ fn extend_fn_statement_needs<'a, 'b>(
                     match variant {
                         LoopStatementVariant::Forever => {}
                         LoopStatementVariant::Repeat(expr) | LoopStatementVariant::While(expr) => {
-                            extend_expr_needs(scope, table, st, (*expr).into_constant())
+                            extend_expr_needs(gl, arenas, scope, table, st, (*expr).into_constant())
                         }
                         LoopStatementVariant::For(_, _, _) => {
                             // @TODO: Actually use the expressions here.
@@ -2216,7 +2289,7 @@ fn extend_fn_statement_needs<'a, 'b>(
                         expression,
                         statement_or_null,
                     } = &*id;
-                    extend_expr_needs(scope, table, st, (*expression).into_constant());
+                    extend_expr_needs(gl, arenas, scope, table, st, (*expression).into_constant());
                     dispatch_stmt_or_null!(*statement_or_null)
                 }
 
@@ -2228,11 +2301,11 @@ fn extend_fn_statement_needs<'a, 'b>(
                         expression,
                     } = &*id;
                     // @TODO: Use the expressions here.
-                    extend_expr_needs(scope, table, st, (*expression).into_constant());
+                    extend_expr_needs(gl, arenas, scope, table, st, (*expression).into_constant());
                 }
                 StatementContent::EventTrigger(id) => {
                     for expr in id.exprs.iter() {
-                        extend_expr_needs(scope, table, st, expr.into_constant());
+                        extend_expr_needs(gl, arenas, scope, table, st, expr.into_constant());
                     }
                 }
                 StatementContent::NonBlockingAssignment(_)
@@ -2727,16 +2800,26 @@ pub fn finalize_symbol<'a>(
                         None,
                     )?;
 
-                    let VSymbol::ModuleRange(module_symbol) = &mut ctx.table[sid].content else {
-                        unreachable!();
-                    };
-                    module_symbol.parameter_overrides = Arc::new(parameter_overrides);
-                    module_symbol.parameter_override_values = Arc::new(parameter_override_values);
-
                     let (Some(msb), Some(lsb)) = (msb.as_integer(), lsb.as_integer()) else {
                         diagnostics.not_yet_implemented(ctx.arenas.get_span(*range), "not integer");
                         return Err(());
                     };
+                    let Some(transform) = VectorTransform::from_msb_lsb(msb, lsb) else {
+                        diagnostics.not_yet_implemented(
+                            ctx.arenas.get_span(*range),
+                            "instance array range out of bounds",
+                        );
+                        return Err(());
+                    };
+
+                    let VSymbol::ModuleRange(module_symbol, module_transform) =
+                        &mut ctx.table[sid].content
+                    else {
+                        unreachable!();
+                    };
+                    module_symbol.parameter_overrides = Arc::new(parameter_overrides);
+                    module_symbol.parameter_override_values = Arc::new(parameter_override_values);
+                    *module_transform = transform;
 
                     let num_instances = (msb.abs_diff(lsb) + 1) as usize;
 
@@ -2832,13 +2915,13 @@ fn define_implicit_net_lvalue<'a>(
     diagnostics: &mut Diagnostics,
 ) -> Result<(), ()> {
     for net_lvalue in net_lvalue.0.iter() {
-        if resolve_hident(scope, &ctx.table, net_lvalue.ident).is_none() {
-            if !net_lvalue.ident.components.is_empty() {
-                diagnostics
-                    .not_yet_implemented(ctx.arenas.get_span(net_lvalue), "net is not defined.");
-                return Err(());
-            }
+        // A hierarchical name never declares an implicit net. It can refer into an instance that
+        // is not yet elaborated, so it is resolved when lowering.
+        if !net_lvalue.ident.components.is_empty() {
+            continue;
+        }
 
+        if resolve_symbol_id(scope, &ctx.table, net_lvalue.ident.ident.item.0).is_none() {
             if !net_lvalue.constant_exprs.is_empty()
                 || net_lvalue.constant_range_expression.is_some()
             {
@@ -2871,12 +2954,13 @@ fn define_implicit_net_expr<'a>(
         return Ok(());
     };
 
-    if resolve_hident(scope, &ctx.table, ident).is_none() {
-        if !ident.components.is_empty() {
-            diagnostics.not_yet_implemented(ctx.arenas.get_span(expr), "net is not defined.");
-            return Err(());
-        }
+    // A hierarchical name never declares an implicit net. It can refer into an instance that is
+    // not yet elaborated, so it is resolved when lowering.
+    if !ident.components.is_empty() {
+        return Ok(());
+    }
 
+    if resolve_symbol_id(scope, &ctx.table, ident.ident.item.0).is_none() {
         if !exprs.is_empty() || range_expr.is_some() {
             diagnostics.not_yet_implemented(
                 ctx.arenas.get_span(expr),

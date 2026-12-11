@@ -1,0 +1,7 @@
+error: `u` has no instance with index `0`
+   --> {path}:11
+  9 | module tb;
+ 10 |     leaf u[3:1] ();
+ 11 >     initial $display(u[0].w);
+                             ^
+ 12 | endmodule

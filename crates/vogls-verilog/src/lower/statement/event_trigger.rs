@@ -9,7 +9,8 @@ use crate::ast::statement::EventTrigger;
 use crate::elaborate::{VSymbol, VectorTransform};
 use crate::lower::addressing::{AddressingContext, index_to_i32, lower_addressing};
 use crate::lower::expression::lower_expr;
-use crate::lower::{LowerContext, MutLowerContext, eval_constant_expr, try_resolve_hident};
+use crate::lower::try_resolve_hident;
+use crate::lower::{LowerContext, MutLowerContext, eval_constant_expr};
 
 pub(crate) fn lower_event_trigger<'a>(
     ctx: &LowerContext<'a, '_>,
@@ -134,11 +135,12 @@ pub(crate) fn lower_event_trigger<'a>(
     }
 
     let symbol = try_resolve_hident(
-        scope,
-        &ctx.table,
+        &mctx.gl,
         ctx.arenas,
-        *et.ident,
+        &ctx.table,
+        scope,
         &mut mctx.diagnostics,
+        *et.ident,
     )?;
     let VSymbol::Event(s) = &ctx.table[symbol].content else {
         mctx.diagnostics

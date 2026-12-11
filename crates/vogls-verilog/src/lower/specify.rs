@@ -232,11 +232,12 @@ pub fn lower_specify<'a>(
                 };
 
                 let input_sid = try_resolve_hident(
-                    scope,
-                    &ctx.table,
+                    &mctx.gl,
                     ctx.arenas,
-                    input.ident,
+                    &ctx.table,
+                    scope,
                     &mut mctx.diagnostics,
+                    input.ident,
                 )?;
                 let VSymbol::Signal(input_net) = &ctx.table[input_sid].content else {
                     mctx.diagnostics.not_yet_implemented(
@@ -247,11 +248,12 @@ pub fn lower_specify<'a>(
                 };
                 let input = input_net.terminals.probe_signal();
                 let output_sid = try_resolve_hident(
-                    scope,
-                    &ctx.table,
+                    &mctx.gl,
                     ctx.arenas,
-                    output.ident,
+                    &ctx.table,
+                    scope,
                     &mut mctx.diagnostics,
+                    output.ident,
                 )?;
                 let VSymbol::Signal(output_net) = &ctx.table[output_sid].content else {
                     mctx.diagnostics.not_yet_implemented(

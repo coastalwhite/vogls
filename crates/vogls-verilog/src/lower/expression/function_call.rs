@@ -23,8 +23,14 @@ pub fn lower_function_call<'a>(
     ident: HIdent,
     arguments: &[Option<(VariableKey, VType)>],
 ) -> Result<(VariableKey, VType), ()> {
-    let fn_symbol =
-        try_resolve_hident(scope, &ctx.table, ctx.arenas, ident, &mut mctx.diagnostics)?;
+    let fn_symbol = try_resolve_hident(
+        &mctx.gl,
+        ctx.arenas,
+        &ctx.table,
+        scope,
+        &mut mctx.diagnostics,
+        ident,
+    )?;
     let VSymbol::Function(fn_symbol) = &ctx.table[fn_symbol].content else {
         mctx.diagnostics
             .not_yet_implemented(hident_span(ctx.arenas, ident), "not calling a function");
@@ -129,8 +135,14 @@ pub fn lower_task_enable<'a>(
     task_enable: AstId<'a, TaskEnable<'a>>,
 ) -> Result<BasicBlockBuilder, ()> {
     let TaskEnable { ident, exprs } = *task_enable;
-    let fn_symbol =
-        try_resolve_hident(scope, &ctx.table, ctx.arenas, ident, &mut mctx.diagnostics)?;
+    let fn_symbol = try_resolve_hident(
+        &mctx.gl,
+        ctx.arenas,
+        &ctx.table,
+        scope,
+        &mut mctx.diagnostics,
+        ident,
+    )?;
     let VSymbol::Task(task_symbol) = &ctx.table[fn_symbol].content else {
         mctx.diagnostics
             .not_yet_implemented(ctx.arenas.get_item_span(ident), "not enabling a task");

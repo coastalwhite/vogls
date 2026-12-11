@@ -177,7 +177,8 @@ impl Scan {
                                     // Only plain identifiers are lowered.
                                     if let Expr::Ident(ident, exprs, None) = &*expr
                                         && exprs.is_empty()
-                                        && let Some(signal) = resolve_signal(ctx, scope, *ident)
+                                        && let Some(signal) =
+                                            resolve_signal(ctx, &mctx.gl, scope, *ident)
                                     {
                                         self.watched.insert(signal);
                                     }
@@ -191,7 +192,13 @@ impl Scan {
             StatementContent::SeqBlock(id) => {
                 let scope = match id.block {
                     None => Some(scope),
-                    Some(block) => resolve_hident(scope, &ctx.table, block.block_identifier),
+                    Some(block) => resolve_hident(
+                        &mctx.gl,
+                        ctx.arenas,
+                        &ctx.table,
+                        scope,
+                        block.block_identifier,
+                    ),
                 };
                 if let Some(scope) = scope {
                     for s in id.statements.iter() {
@@ -202,7 +209,13 @@ impl Scan {
             StatementContent::ParBlock(id) => {
                 let scope = match id.block {
                     None => Some(scope),
-                    Some(block) => resolve_hident(scope, &ctx.table, block.block_identifier),
+                    Some(block) => resolve_hident(
+                        &mctx.gl,
+                        ctx.arenas,
+                        &ctx.table,
+                        scope,
+                        block.block_identifier,
+                    ),
                 };
                 if let Some(scope) = scope {
                     for s in id.statements.iter() {
@@ -243,7 +256,7 @@ impl Scan {
                 }
             }
             StatementContent::TaskEnable(id) => {
-                if let Some(sid) = resolve_hident(scope, &ctx.table, id.ident)
+                if let Some(sid) = resolve_hident(&mctx.gl, ctx.arenas, &ctx.table, scope, id.ident)
                     && matches!(ctx.table[sid].content, VSymbol::Task(_))
                 {
                     self.calls.insert(sid);
@@ -314,7 +327,7 @@ impl Scan {
                 Expr::Ternary(c, t, f) => stack.extend([*c, *t, *f]),
                 Expr::Concatenation(exprs) => stack.extend(exprs.iter()),
                 Expr::FunctionCall(ident, exprs) => {
-                    if let Some(sid) = resolve_hident(scope, &ctx.table, *ident)
+                    if let Some(sid) = resolve_hident(gl, ctx.arenas, &ctx.table, scope, *ident)
                         && matches!(ctx.table[sid].content, VSymbol::Function(_))
                     {
                         self.calls.insert(sid);
@@ -333,7 +346,7 @@ impl Scan {
                         && arguments.len() == 1
                         && let Expr::Ident(arg, exprs, None) = &*arguments.get(0)
                         && exprs.is_empty()
-                        && let Some(signal) = resolve_signal(ctx, scope, *arg)
+                        && let Some(signal) = resolve_signal(ctx, gl, scope, *arg)
                     {
                         self.lupdt.insert(signal);
                         continue;
@@ -394,7 +407,7 @@ impl Scan {
                 SourceSiteContent::Constant(_) | SourceSiteContent::OutOfBounds { .. } => {}
             }
         }
-        if is_whole && let Some(signal) = resolve_signal(ctx, scope, ident) {
+        if is_whole && let Some(signal) = resolve_signal(ctx, gl, scope, ident) {
             self.probed
                 .push((signal, SignalSlice::with_end(gl.signals[signal].size)));
         }
@@ -404,10 +417,11 @@ impl Scan {
 /// The signal that probing the identifier `ident` in `scope` reads, if it names a signal.
 fn resolve_signal<'a>(
     ctx: &LowerContext<'a, '_>,
+    gl: &GlobalContext,
     scope: SymbolId,
     ident: HIdent<'a>,
 ) -> Option<SignalKey> {
-    let sid = resolve_hident(scope, &ctx.table, ident)?;
+    let sid = resolve_hident(gl, ctx.arenas, &ctx.table, scope, ident)?;
     match &ctx.table[sid].content {
         VSymbol::Signal(symbol) => Some(symbol.terminals.probe_signal()),
         _ => None,

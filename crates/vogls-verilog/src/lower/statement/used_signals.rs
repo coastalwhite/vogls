@@ -180,11 +180,12 @@ pub fn get_used_signals<'a>(
             let SeqBlock { block, statements } = &*id;
             let scope_key = match block {
                 Some(blk) => try_resolve_hident(
-                    scope,
-                    &ctx.table,
+                    &mctx.gl,
                     ctx.arenas,
-                    blk.block_identifier,
+                    &ctx.table,
+                    scope,
                     &mut mctx.diagnostics,
+                    blk.block_identifier,
                 )?,
                 None => scope,
             };
@@ -196,11 +197,12 @@ pub fn get_used_signals<'a>(
             let ParBlock { block, statements } = &*id;
             let scope_key = match block {
                 Some(blk) => try_resolve_hident(
-                    scope,
-                    &ctx.table,
+                    &mctx.gl,
                     ctx.arenas,
-                    blk.block_identifier,
+                    &ctx.table,
+                    scope,
                     &mut mctx.diagnostics,
+                    blk.block_identifier,
                 )?,
                 None => scope,
             };
