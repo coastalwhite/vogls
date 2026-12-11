@@ -1,0 +1,188 @@
+name: "Release Python"
+
+# The `vogls` Python wheel for Linux, macOS and Windows. Push a
+# `python-v<version>` tag to build, check and publish it as a GitHub release; a
+# `python-v<version>-alpha.<n>` tag publishes a pre-release, for the PEP 440
+# version `<version>a<n>`. Run it by hand on any branch for a dry run: it builds
+# and checks the same way and keeps the wheels as workflow artifacts, but only
+# prints the release it would publish.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["python-v*"]
+
+concurrency:
+  group: "release-python-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # Check out the repository.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # tag=v7.1.0
+      with:
+        python-version: "3.x"
+    - name: Compare the tag to the package version
+      id: version
+      env:
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        version=$(python -c 'import tomllib; print(tomllib.load(open("crates/vogls-python/pyproject.toml", "rb"))["project"]["version"])')
+        if [ "$REF_TYPE" = tag ]; then
+          if ! [[ "$REF_NAME" =~ ^python-v([0-9]+\.[0-9]+\.[0-9]+)(-alpha\.([0-9]+))?$ ]]; then
+            echo "::error::Tag $REF_NAME is not python-vX.Y.Z or python-vX.Y.Z-alpha.N"
+            exit 1
+          fi
+          expected="${BASH_REMATCH[1]}${BASH_REMATCH[3]:+a${BASH_REMATCH[3]}}"
+          if [ "$expected" != "$version" ]; then
+            echo "::error::Tag $REF_NAME needs package version $expected, not $version"
+            exit 1
+          fi
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        if [[ "$version" =~ (a|b|rc|\.dev)[0-9]+ ]]; then
+          echo "prerelease=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "prerelease=false" >> "$GITHUB_OUTPUT"
+        fi
+
+  build:
+    name: Build for ${{ matrix.platform }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # The oldest supported Ubuntu, so the wheel gets the oldest manylinux tag.
+        - { os: ubuntu-22.04, platform: linux-x86_64 }
+        - { os: macos-latest, platform: macos-aarch64 }
+        - { os: windows-latest, platform: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read # Check out the repository.
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+    - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # tag=v3
+      with:
+        just-version: 1.43.1
+    # The wheel is abi3, so the oldest supported Python builds one for all.
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # tag=v7.1.0
+      with:
+        python-version: "3.11"
+    - name: Install maturin
+      # Matches `build-system.requires` in crates/vogls-python/pyproject.toml.
+      run: python -m pip install "maturin>=1.9.4,<2"
+
+    - name: Build the wheel
+      run: just build-dist-wheel
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
+      with:
+        name: vogls-python-${{ matrix.platform }}
+        if-no-files-found: error
+        path: target/wheels/*.whl
+
+  # The Python tests, run against each wheel on its own platform, for the oldest
+  # and the newest supported Python.
+  check:
+    name: Check on ${{ matrix.platform }} / Python ${{ matrix.python }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x86_64, macos-aarch64, windows-x86_64]
+        python: ["3.11", "3.x"]
+        include:
+        - { platform: linux-x86_64, os: ubuntu-22.04 }
+        - { platform: macos-aarch64, os: macos-latest }
+        - { platform: windows-x86_64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read # Check out the repository.
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # tag=v3
+      with:
+        just-version: 1.43.1
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # tag=v7.1.0
+      with:
+        python-version: ${{ matrix.python }}
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+      with:
+        name: vogls-python-${{ matrix.platform }}
+        path: dist
+    - name: Install the wheel and the test dependencies
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install --group crates/vogls-python/pyproject.toml:dev
+        python -m pip install --no-index --find-links dist vogls
+        # The tests have to import the wheel, not the sources.
+        python -c 'import vogls; print(vogls.__file__)'
+
+    - name: Python Tests
+      run: just python-test
+
+  # Publishes only for a pushed tag; a run by hand is a dry run.
+  release:
+    name: Publish the release
+    needs: [version, check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Create the release and upload the wheels to it.
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+      with:
+        pattern: vogls-python-*
+        merge-multiple: true
+        path: dist
+    - name: Publish the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ needs.version.outputs.version }}
+        PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        DRY_RUN: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
+      run: |
+        (cd dist && sha256sum -- * > SHA256SUMS)
+        flags=()
+        if [ "$PRERELEASE" = true ]; then
+          flags+=(--prerelease)
+        fi
+        if [ "$DRY_RUN" = true ]; then
+          echo "Dry run: would publish \"Vogls Python $VERSION\" (pre-release: $PRERELEASE) with:"
+          ls -l dist
+          cat dist/SHA256SUMS
+          exit 0
+        fi
+        gh release create "$GITHUB_REF_NAME" dist/* \
+          --repo "$GITHUB_REPOSITORY" \
+          --title "Vogls Python $VERSION" \
+          --verify-tag \
+          --generate-notes \
+          "${flags[@]}"

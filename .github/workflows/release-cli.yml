@@ -1,0 +1,210 @@
+name: "Release CLI"
+
+# The `vogls` CLI for Linux, macOS and Windows. Push a `cli-v<version>` tag to
+# build, check and publish it as a GitHub release; a `cli-v<version>-alpha.<n>`
+# tag publishes a pre-release. Run it by hand on any branch for a dry run: it
+# builds and checks the same way and keeps the binaries as workflow artifacts,
+# but only prints the release it would publish.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["cli-v*"]
+
+concurrency:
+  group: "release-cli-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # Check out the repository.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - name: Compare the tag to the crate version
+      id: version
+      env:
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        version=$(cargo metadata --no-deps --format-version 1 \
+          | jq -r '.packages[] | select(.name == "vogls-cli") | .version')
+        if [ "$REF_TYPE" = tag ]; then
+          if ! [[ "$REF_NAME" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]]; then
+            echo "::error::Tag $REF_NAME is not cli-vX.Y.Z or cli-vX.Y.Z-alpha.N"
+            exit 1
+          fi
+          if [ "${REF_NAME#cli-v}" != "$version" ]; then
+            echo "::error::Tag $REF_NAME does not match the vogls-cli version $version"
+            exit 1
+          fi
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        if [[ "$version" == *-* ]]; then
+          echo "prerelease=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "prerelease=false" >> "$GITHUB_OUTPUT"
+        fi
+
+  build:
+    name: Build for ${{ matrix.platform }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # The oldest supported Ubuntu, so the binary runs on any newer glibc.
+        - { os: ubuntu-22.04, platform: linux-x86_64 }
+        - { os: macos-latest, platform: macos-aarch64 }
+        - { os: windows-latest, platform: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read # Check out the repository.
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+    - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # tag=v3
+      with:
+        just-version: 1.43.1
+
+    - name: Build the CLI
+      run: just build-dist-cli
+
+    # The archive keeps the executable bit, which a workflow artifact loses.
+    - name: Package the CLI
+      env:
+        NAME: vogls-cli-${{ needs.version.outputs.version }}-${{ matrix.platform }}
+      run: |
+        mkdir -p "dist/$NAME"
+        cp README.md LICENSE "dist/$NAME/"
+        if [ "$RUNNER_OS" = Windows ]; then
+          cp target/dist/vogls.exe "dist/$NAME/"
+          (cd dist && 7z a "$NAME.zip" "$NAME")
+        else
+          cp target/dist/vogls "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+        fi
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
+      with:
+        name: vogls-cli-${{ matrix.platform }}
+        if-no-files-found: error
+        path: |
+          dist/*.tar.gz
+          dist/*.zip
+
+  # The integration suite, run through each packaged binary on its own platform.
+  check:
+    name: Check on ${{ matrix.platform }}
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { os: ubuntu-22.04, platform: linux-x86_64 }
+        - { os: macos-latest, platform: macos-aarch64 }
+        - { os: windows-latest, platform: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read # Check out the repository.
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+    - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # tag=v3
+      with:
+        just-version: 1.43.1
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # tag=v7.1.0
+      with:
+        python-version: "3.x"
+    # `integration-test-setup` calls `python3`, which Windows does not have.
+    - name: Provide python3 on Windows
+      if: runner.os == 'Windows'
+      run: |
+        mkdir -p "$HOME/bin"
+        printf '#!/bin/sh\nexec python "$@"\n' > "$HOME/bin/python3"
+        echo "$HOME/bin" >> "$GITHUB_PATH"
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+      with:
+        name: vogls-cli-${{ matrix.platform }}
+        path: dist
+    - name: Unpack the CLI
+      env:
+        NAME: vogls-cli-${{ needs.version.outputs.version }}-${{ matrix.platform }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then
+          (cd dist && 7z x "$NAME.zip")
+          echo "VOGLS_CLI=dist/$NAME/vogls.exe" >> "$GITHUB_ENV"
+        else
+          tar -C dist -xzf "dist/$NAME.tar.gz"
+          echo "VOGLS_CLI=dist/$NAME/vogls" >> "$GITHUB_ENV"
+        fi
+    - name: Run the CLI
+      run: '"$VOGLS_CLI" --version'
+
+    - name: Integration Tests
+      run: |
+        just integration-test-setup
+        just integration-test --cli "$VOGLS_CLI"
+
+  # Publishes only for a pushed tag; a run by hand is a dry run.
+  release:
+    name: Publish the release
+    needs: [version, check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Create the release and upload the binaries to it.
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+      with:
+        pattern: vogls-cli-*
+        merge-multiple: true
+        path: dist
+    - name: Publish the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ needs.version.outputs.version }}
+        PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        DRY_RUN: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
+      run: |
+        (cd dist && sha256sum -- * > SHA256SUMS)
+        flags=()
+        if [ "$PRERELEASE" = true ]; then
+          flags+=(--prerelease)
+        fi
+        if [ "$DRY_RUN" = true ]; then
+          echo "Dry run: would publish \"Vogls CLI $VERSION\" (pre-release: $PRERELEASE) with:"
+          ls -l dist
+          cat dist/SHA256SUMS
+          exit 0
+        fi
+        gh release create "$GITHUB_REF_NAME" dist/* \
+          --repo "$GITHUB_REPOSITORY" \
+          --title "Vogls CLI $VERSION" \
+          --verify-tag \
+          --generate-notes \
+          "${flags[@]}"
