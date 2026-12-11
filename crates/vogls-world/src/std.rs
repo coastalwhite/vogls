@@ -9,20 +9,30 @@ use crate::{World, WorldFile, WorldResult};
 
 impl WorldFile for File {
     fn close(self: Box<Self>) -> io::Result<()> {
-        use std::os::fd::IntoRawFd;
-        let fd = self.into_raw_fd();
+        #[cfg(unix)]
+        {
+            use std::os::fd::IntoRawFd;
+            let fd = self.into_raw_fd();
 
-        // SAFETY:
-        // - `fd` originates from `File::into_raw_fd`. Therefore, fd has sole ownership over this
-        //   file descriptor.
-        // - After this function, this file descriptor is gone and therefore it is closed exactly
-        //   once.
-        let close_result = unsafe { libc::close(fd) };
+            // SAFETY:
+            // - `fd` originates from `File::into_raw_fd`. Therefore, fd has sole ownership over this
+            //   file descriptor.
+            // - After this function, this file descriptor is gone and therefore it is closed exactly
+            //   once.
+            let close_result = unsafe { libc::close(fd) };
 
-        // @NOTE: We don't retry closing ever. If it asks for a retry, just return an error.
-        match close_result {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
+            // @NOTE: We don't retry closing ever. If it asks for a retry, just return an error.
+            match close_result {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+
+        // @NOTE: `into_raw_fd` is not available on Windows.
+        #[cfg(not(unix))]
+        {
+            drop(self);
+            Ok(())
         }
     }
 }
