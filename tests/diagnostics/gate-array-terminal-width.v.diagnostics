@@ -1,0 +1,7 @@
+error: a terminal of 3 bits cannot be connected to an array of 4 instances, it must have 1 or 4 bits
+  --> {path}:8
+ 6 |     wire [3:0] y;
+ 7 |     wire [2:0] a;
+ 8 >     and g[3:0] (y, a, 1'b1);
+                        ^
+ 9 | endmodule
