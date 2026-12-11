@@ -13,10 +13,10 @@ check:
 precommit: check lint format
 
 test-bytecode *FLAGS:
-    {{just_executable()}} --justfile {{justfile()}} test -B
+    {{quote(just_executable())}} --justfile {{quote(justfile())}} test -B
 
 test-cranelift *FLAGS:
-    {{just_executable()}} --justfile {{justfile()}} test --cranelift
+    {{quote(just_executable())}} --justfile {{quote(justfile())}} test --cranelift
 
 test *FLAGS:
     cargo build --bin vogls-test --profile=fast-dev
@@ -27,11 +27,11 @@ cargo-test:
 
 # Expects the Python environment of `nix develop .#testing`.
 python-test *FLAGS:
-    python -m pytest {{justfile_directory()}}/crates/vogls-python/tests {{FLAGS}}
+    python -m pytest {{quote(justfile_directory())}}/crates/vogls-python/tests {{FLAGS}}
 
 integration-test-setup:
     git submodule update --init
-    {{just_executable()}} -f tests/bench/prime/Justfile build
+    {{quote(just_executable())}} -f tests/bench/prime/Justfile build
 
 integration-test *FLAGS:
     cargo build --bin vogls-test --profile=release
@@ -48,8 +48,8 @@ build-site: build-site-pipeline-explorer build-site-python-docs build-site-docs
 build-site-docs:
     rm -rf site/docs
     cd docs && mdbook build --dest-dir ../site/docs
-    {{just_executable()}} {{justfile_directory()}}/tools/pipeline-explorer/build-site
-    cp -r {{justfile_directory()}}/tools/pipeline-explorer/webapp/dist site/pipeline-explorer
+    {{quote(just_executable())}} {{quote(justfile_directory())}}/tools/pipeline-explorer/build-site
+    cp -r {{quote(justfile_directory())}}/tools/pipeline-explorer/webapp/dist site/pipeline-explorer
 
 build-site-python-docs:
     rm -rf site/py-docs
@@ -57,8 +57,8 @@ build-site-python-docs:
 
 build-site-pipeline-explorer:
     rm -rf site/pipeline-explorer
-    {{just_executable()}} {{justfile_directory()}}/tools/pipeline-explorer/build-site
-    cp -r {{justfile_directory()}}/tools/pipeline-explorer/webapp/dist site/pipeline-explorer
+    {{quote(just_executable())}} {{quote(justfile_directory())}}/tools/pipeline-explorer/build-site
+    cp -r {{quote(justfile_directory())}}/tools/pipeline-explorer/webapp/dist site/pipeline-explorer
 
 build-dist-wheel:
     maturin build --profile dist --config .cargo/dist.toml --manifest-path crates/vogls-python/Cargo.toml --features tailcall
@@ -84,5 +84,5 @@ deps-py:
 	uv --version
 	uv venv --allow-existing
 	uv pip install pdoc
-	uv pip install -e {{justfile_directory()}}/crates/vogls-python
+	uv pip install -e {{quote(justfile_directory())}}/crates/vogls-python
 
