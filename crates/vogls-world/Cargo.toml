@@ -2,6 +2,9 @@
 name = "vogls-world"
 version.workspace = true
 edition.workspace = true
+description = "The interface between Vogls Verilog simulations and the outside world"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 libc = { workspace = true, optional = true }

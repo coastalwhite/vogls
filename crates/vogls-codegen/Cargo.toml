@@ -2,6 +2,9 @@
 name = "vogls-codegen"
 version.workspace = true
 edition.workspace = true
+description = "Shared code generation and register allocation for the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 vogls-ir.workspace = true

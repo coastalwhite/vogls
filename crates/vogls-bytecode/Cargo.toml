@@ -2,6 +2,9 @@
 name = "vogls-bytecode"
 version.workspace = true
 edition.workspace = true
+description = "The bytecode virtual machine backend of the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 libc = { workspace = true, optional = true }

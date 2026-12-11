@@ -2,6 +2,9 @@
 name = "vogls"
 version.workspace = true
 edition.workspace = true
+description = "A full-timing Verilog simulator for side-channel analysis, interactive and gate-level simulation"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 slotmap.workspace = true

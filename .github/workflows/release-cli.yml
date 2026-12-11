@@ -1,14 +1,15 @@
 name: "Release CLI"
 
-# The `vogls` CLI for Linux, macOS and Windows. Push a `cli-v<version>` tag to
-# build, check and publish it as a GitHub release; a `cli-v<version>-alpha.<n>`
-# tag publishes a pre-release. Run it by hand on any branch for a dry run: it
-# builds and checks the same way and keeps the binaries as workflow artifacts,
-# but only prints the release it would publish.
+# The `vogls` CLI for Linux, macOS and Windows. Push a `rust-v<version>` tag to
+# build, check and publish it as a GitHub release and publish the crates to
+# crates.io; a `rust-v<version>-alpha.<n>` tag publishes a pre-release. Run it
+# by hand on any branch for a dry run: it builds and checks the same way, keeps
+# the binaries as workflow artifacts and packages the crates, but only prints
+# the release it would publish.
 on:
   workflow_dispatch:
   push:
-    tags: ["cli-v*"]
+    tags: ["rust-v*"]
 
 concurrency:
   group: "release-cli-${{ github.ref }}"
@@ -38,11 +39,11 @@ jobs:
         version=$(cargo metadata --no-deps --format-version 1 \
           | jq -r '.packages[] | select(.name == "vogls-cli") | .version')
         if [ "$REF_TYPE" = tag ]; then
-          if ! [[ "$REF_NAME" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]]; then
-            echo "::error::Tag $REF_NAME is not cli-vX.Y.Z or cli-vX.Y.Z-alpha.N"
+          if ! [[ "$REF_NAME" =~ ^rust-v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]]; then
+            echo "::error::Tag $REF_NAME is not rust-vX.Y.Z or rust-vX.Y.Z-alpha.N"
             exit 1
           fi
-          if [ "${REF_NAME#cli-v}" != "$version" ]; then
+          if [ "${REF_NAME#rust-v}" != "$version" ]; then
             echo "::error::Tag $REF_NAME does not match the vogls-cli version $version"
             exit 1
           fi
@@ -171,10 +172,27 @@ jobs:
         just integration-test-setup
         just integration-test --cli "$VOGLS_CLI"
 
+  # Builds every crate from the package crates.io would get.
+  crates-package:
+    name: Package the crates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # Check out the repository.
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+    - name: Package the crates
+      run: cargo publish --workspace --dry-run
+
   # Publishes only for a pushed tag; a run by hand is a dry run.
   release:
     name: Publish the release
-    needs: [version, check]
+    needs: [version, check, crates-package]
     runs-on: ubuntu-latest
     permissions:
       contents: write # Create the release and upload the binaries to it.
@@ -208,3 +226,31 @@ jobs:
           --verify-tag \
           --generate-notes \
           "${flags[@]}"
+
+  # Last, as a crate on crates.io can only be yanked, not removed. A rerun after
+  # a partial publish fails on the first crate that is already up.
+  crates-io:
+    name: Publish the crates
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/vogls-cli
+    permissions:
+      contents: read # Check out the repository.
+      id-token: write # Trusted publishing to crates.io.
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+    - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # tag=v1.0.6
+      id: auth
+    - name: Publish the crates
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      run: cargo publish --workspace

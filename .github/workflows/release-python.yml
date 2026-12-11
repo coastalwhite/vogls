@@ -1,11 +1,11 @@
 name: "Release Python"
 
 # The `vogls` Python wheel for Linux, macOS and Windows. Push a
-# `python-v<version>` tag to build, check and publish it as a GitHub release; a
-# `python-v<version>-alpha.<n>` tag publishes a pre-release, for the PEP 440
-# version `<version>a<n>`. Run it by hand on any branch for a dry run: it builds
-# and checks the same way and keeps the wheels as workflow artifacts, but only
-# prints the release it would publish.
+# `python-v<version>` tag to build, check and publish it as a GitHub release and
+# to PyPI; a `python-v<version>-alpha.<n>` tag publishes a pre-release, for the
+# PEP 440 version `<version>a<n>`. Run it by hand on any branch for a dry run:
+# it builds and checks the same way and keeps the wheels as workflow artifacts,
+# but only prints the release it would publish.
 on:
   workflow_dispatch:
   push:
@@ -162,6 +162,14 @@ jobs:
         pattern: vogls-python-*
         merge-multiple: true
         path: dist
+    - name: Check the wheels for PyPI
+      run: |
+        # PyPI refuses a Linux wheel without a manylinux tag.
+        if ls dist/*-linux_*.whl 2>/dev/null; then
+          echo "::error::The Linux wheel is not tagged manylinux"
+          exit 1
+        fi
+        pipx run twine check --strict dist/*.whl
     - name: Publish the release
       env:
         GH_TOKEN: ${{ github.token }}
@@ -186,3 +194,24 @@ jobs:
           --verify-tag \
           --generate-notes \
           "${flags[@]}"
+
+  # Last, as a version on PyPI can never be uploaded again, even when deleted.
+  pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/vogls/
+    permissions:
+      id-token: write # Trusted publishing to PyPI.
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+      with:
+        pattern: vogls-python-*
+        merge-multiple: true
+        path: dist
+    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # tag=v1.14.3
+      with:
+        packages-dir: dist/

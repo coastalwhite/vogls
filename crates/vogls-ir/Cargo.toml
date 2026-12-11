@@ -2,6 +2,9 @@
 name = "vogls-ir"
 version.workspace = true
 edition.workspace = true
+description = "The intermediate representation and optimizer of the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 vogls-bits.workspace = true

@@ -2,6 +2,9 @@
 name = "vogls-trace"
 version.workspace = true
 edition.workspace = true
+description = "Power and switching-activity tracing plugins for the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 vogls-runtime.workspace = true

@@ -2,6 +2,9 @@
 name = "vogls-verilog"
 version.workspace = true
 edition.workspace = true
+description = "Verilog parser and elaborator of the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 vogls-ir.workspace = true

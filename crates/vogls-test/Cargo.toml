@@ -1,5 +1,6 @@
 [package]
 name = "vogls-test"
+publish = false
 version.workspace = true
 edition.workspace = true
 

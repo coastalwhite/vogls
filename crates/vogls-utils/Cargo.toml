@@ -2,6 +2,9 @@
 name = "vogls-utils"
 version.workspace = true
 edition.workspace = true
+description = "Data structures shared by the crates of the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 foldhash.workspace = true

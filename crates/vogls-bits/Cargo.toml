@@ -2,6 +2,9 @@
 name = "vogls-bits"
 version.workspace = true
 edition.workspace = true
+description = "Two- and four-valued bit-vector arithmetic for the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

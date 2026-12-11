@@ -1,7 +1,7 @@
 [workspace]
 members = [
     "crates/*",
-    
+
     "tools/pipeline-explorer",
     "tools/trva/trva",
     "tools/trva/cli",
@@ -12,6 +12,8 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0-alpha.1"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/coastalwhite/vogls"
 
 [workspace.dependencies]
 slotmap = "1"
@@ -32,20 +34,20 @@ cranelift-module = { version = "0.134", default-features = false }
 cranelift-jit = { version = "0.134", default-features = false }
 cranelift-native = { version = "0.134", default-features = false }
 
-vogls = { path = "crates/vogls", default-features = false }
-vogls-frontend.path = "crates/vogls-frontend"
-vogls-bytecode.path = "crates/vogls-bytecode"
-vogls-ir.path = "crates/vogls-ir"
-vogls-bits.path = "crates/vogls-bits"
-vogls-verilog.path = "crates/vogls-verilog"
-vogls-utils.path = "crates/vogls-utils"
-vogls-codegen.path = "crates/vogls-codegen"
-vogls-codegen-clif.path = "crates/vogls-codegen-clif"
-vogls-runtime.path = "crates/vogls-runtime"
-vogls-vcd.path = "crates/vogls-vcd"
-vogls-sdf.path = "crates/vogls-sdf"
-vogls-trace.path = "crates/vogls-trace"
-vogls-world = { path = "crates/vogls-world", default-features = false }
+vogls = { path = "crates/vogls", default-features = false, version = "=0.1.0-alpha.1" }
+vogls-frontend = { path = "crates/vogls-frontend", version = "=0.1.0-alpha.1" }
+vogls-bytecode = { path = "crates/vogls-bytecode", version = "=0.1.0-alpha.1" }
+vogls-ir = { path = "crates/vogls-ir", version = "=0.1.0-alpha.1" }
+vogls-bits = { path = "crates/vogls-bits", version = "=0.1.0-alpha.1" }
+vogls-verilog = { path = "crates/vogls-verilog", version = "=0.1.0-alpha.1" }
+vogls-utils = { path = "crates/vogls-utils", version = "=0.1.0-alpha.1" }
+vogls-codegen = { path = "crates/vogls-codegen", version = "=0.1.0-alpha.1" }
+vogls-codegen-clif = { path = "crates/vogls-codegen-clif", version = "=0.1.0-alpha.1" }
+vogls-runtime = { path = "crates/vogls-runtime", version = "=0.1.0-alpha.1" }
+vogls-vcd = { path = "crates/vogls-vcd", version = "=0.1.0-alpha.1" }
+vogls-sdf = { path = "crates/vogls-sdf", version = "=0.1.0-alpha.1" }
+vogls-trace = { path = "crates/vogls-trace", version = "=0.1.0-alpha.1" }
+vogls-world = { path = "crates/vogls-world", default-features = false, version = "=0.1.0-alpha.1" }
 
 trva.path = "tools/trva/trva"
 minelf.path = "tools/minelf"

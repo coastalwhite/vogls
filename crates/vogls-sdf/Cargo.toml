@@ -2,6 +2,9 @@
 name = "vogls-sdf"
 version.workspace = true
 edition.workspace = true
+description = "Standard Delay Format (SDF) parser for the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 vogls-frontend.workspace = true

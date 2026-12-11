@@ -2,6 +2,9 @@
 name = "vogls-codegen-clif"
 version.workspace = true
 edition.workspace = true
+description = "The Cranelift JIT backend of the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 vogls-ir.workspace = true

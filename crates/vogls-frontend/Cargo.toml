@@ -2,6 +2,9 @@
 name = "vogls-frontend"
 version.workspace = true
 edition.workspace = true
+description = "Diagnostics and symbol tables for the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 foldhash.workspace = true

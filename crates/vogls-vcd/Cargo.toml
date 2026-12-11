@@ -2,6 +2,9 @@
 name = "vogls-vcd"
 version.workspace = true
 edition.workspace = true
+description = "Value Change Dump (VCD) output for the Vogls Verilog simulator"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 vogls-codegen.workspace = true
