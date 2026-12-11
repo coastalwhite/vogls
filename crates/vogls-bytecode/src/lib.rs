@@ -124,6 +124,7 @@ pub struct ColdContext<'a> {
     heap_scratch: Vec<u64>,
 
     txs: &'a mut Transactions,
+    txs_out: Vec<RtSignalKey>,
 
     /// The error that ended the simulation.
     error: Option<RuntimeError>,
@@ -154,6 +155,7 @@ impl<'a> ColdContext<'a> {
             heap_scratch: Vec::new(),
             plugins,
             txs,
+            txs_out: Vec::new(),
             error: None,
             time_resolution,
             max_time,
@@ -1161,11 +1163,10 @@ impl Design {
         );
 
         if !cldctx.plugins.is_empty() {
-            let txs = cldctx.txs.flush_as_slice();
+            let txs = cldctx.txs.drain(&mut cldctx.txs_out);
             for plugin in cldctx.plugins.iter_mut() {
                 plugin.finish(&mut state.runtime, txs);
             }
-            cldctx.txs.clear();
         }
 
         state.runtime.stats = cldctx.stats;
@@ -1231,11 +1232,10 @@ impl Design {
             );
 
             if !cldctx.plugins.is_empty() {
-                let txs = cldctx.txs.flush_as_slice();
+                let txs = cldctx.txs.drain(&mut cldctx.txs_out);
                 for plugin in cldctx.plugins.iter_mut() {
                     plugin.finish(&mut state.runtime, txs);
                 }
-                cldctx.txs.clear();
             }
 
             state.runtime.stats = cldctx.stats;
@@ -1382,13 +1382,13 @@ fn schedule_advance(
     let max_time = cldctx.max_time;
     let plugins = &mut *cldctx.plugins;
     let txs = &mut *cldctx.txs;
+    let txs_out = &mut cldctx.txs_out;
     let advance = schedule.advance(state.time, max_time, || {
         if !plugins.is_empty() {
-            let txs_slice = txs.flush_as_slice();
+            let txs_slice = txs.drain(txs_out);
             for plugin in plugins.iter_mut() {
                 plugin.timestep(state, txs_slice);
             }
-            txs.clear();
         }
     });
 
