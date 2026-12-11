@@ -1327,7 +1327,7 @@ fn extend_module_or_generate_item_sids<'a, 'b>(
                 diagnostics,
             )
         }
-        ModuleOrGenerateItemContent::ParameterOverride => todo!(),
+        ModuleOrGenerateItemContent::ParameterOverride(_) => todo!(),
         ModuleOrGenerateItemContent::ContinuousAssign(id) => {
             let Some(nettype) = st.default_nettype else {
                 return Ok(());

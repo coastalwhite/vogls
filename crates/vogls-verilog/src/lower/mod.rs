@@ -946,7 +946,7 @@ pub fn instantiate_module_or_generate_item_nba_signals<'a>(
     match item.content {
         ModuleOrGenerateItemContent::ModuleOrGenerateItemDeclaration(_)
         | ModuleOrGenerateItemContent::LocalParameterDeclaration(_)
-        | ModuleOrGenerateItemContent::ParameterOverride
+        | ModuleOrGenerateItemContent::ParameterOverride(_)
         | ModuleOrGenerateItemContent::ContinuousAssign(_)
         | ModuleOrGenerateItemContent::GateInstantiation(_)
         | ModuleOrGenerateItemContent::UdpInstantiation(_)

@@ -6,7 +6,7 @@ use super::expr::Expr;
 use super::specify::SpecifyBlock;
 use super::statement::{Delay2, Delay3, NetLValue, Statement, StatementOrNull};
 use super::udp::{UdpDeclaration, UdpInstantiation};
-use super::{AstId, AstIdRange, AstItem, AttributeInstance, DriveStrength, Identifier};
+use super::{AstId, AstIdRange, AstItem, AttributeInstance, DriveStrength, HIdent, Identifier};
 
 // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 487
 // description ::=
@@ -204,7 +204,7 @@ pub struct ModuleOrGenerateItem<'a> {
 pub enum ModuleOrGenerateItemContent<'a> {
     ModuleOrGenerateItemDeclaration(AstId<'a, ModuleOrGenerateItemDeclaration<'a>>),
     LocalParameterDeclaration(AstId<'a, LocalParameterDeclaration<'a>>),
-    ParameterOverride,
+    ParameterOverride(AstId<'a, ParameterOverride<'a>>),
     ContinuousAssign(AstId<'a, ContinousAssign<'a>>),
     GateInstantiation(AstId<'a, GateInstantiation<'a>>),
     UdpInstantiation(AstId<'a, UdpInstantiation<'a>>),
@@ -214,6 +214,22 @@ pub enum ModuleOrGenerateItemContent<'a> {
     LoopGenerateConstruct(AstId<'a, LoopGenerateConstruct<'a>>),
     IfGenerateConstruct(AstId<'a, IfGenerateConstruct<'a>>),
     CaseGenerateConstruct(AstId<'a, CaseGenerateConstruct<'a>>),
+}
+
+// IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 488
+// parameter_override ::= defparam list_of_defparam_assignments ;
+// list_of_defparam_assignments ::= defparam_assignment { , defparam_assignment }
+#[derive(Clone, Copy)]
+pub struct ParameterOverride<'a> {
+    pub list_of_defparam_assignments: AstIdRange<'a, DefParamAssignment<'a>>,
+}
+
+// IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 488
+// defparam_assignment ::= hierarchical_parameter_identifier = constant_mintypmax_expression
+#[derive(Clone, Copy)]
+pub struct DefParamAssignment<'a> {
+    pub ident: AstId<'a, HIdent<'a>>,
+    pub expr: AstId<'a, ConstantMinTypMaxExpression<'a>>,
 }
 
 // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 493

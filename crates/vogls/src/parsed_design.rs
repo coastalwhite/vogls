@@ -300,7 +300,7 @@ fn append_referenced_modules<'a>(
         }
         ModuleOrGenerateItemContent::ModuleOrGenerateItemDeclaration(_) => {}
         ModuleOrGenerateItemContent::LocalParameterDeclaration(_) => {}
-        ModuleOrGenerateItemContent::ParameterOverride => {}
+        ModuleOrGenerateItemContent::ParameterOverride(_) => {}
         ModuleOrGenerateItemContent::ContinuousAssign(_) => {}
         ModuleOrGenerateItemContent::GateInstantiation(_) => {}
         ModuleOrGenerateItemContent::UdpInstantiation(_) => {}

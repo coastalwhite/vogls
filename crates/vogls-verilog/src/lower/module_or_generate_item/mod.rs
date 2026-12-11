@@ -43,7 +43,7 @@ pub fn lower_structural<'a>(
         I::InitialConstruct(id) => scan_stmt = Some(id.0),
         I::AlwaysConstruct(id) => scan_stmt = Some(id.0),
 
-        I::ParameterOverride => todo!(),
+        I::ParameterOverride(_) => {}
 
         // Fully handled during elaboration.
         I::LocalParameterDeclaration(_) => {}
@@ -76,12 +76,11 @@ pub fn lower_procedural<'a>(
         I::InitialConstruct(id) => initial::lower(ctx, mctx, scope, id)?,
         I::AlwaysConstruct(id) => always::lower(ctx, mctx, scope, id)?,
 
-        I::ParameterOverride => todo!(),
-
         // Handled during structural phase.
         I::ModuleOrGenerateItemDeclaration(_) => {}
         I::ContinuousAssign(_) => {}
         I::GateInstantiation(_) => {}
+        I::ParameterOverride(_) => {}
         I::UdpInstantiation(_) => {}
         I::ModuleInstantiation(_) => {}
 

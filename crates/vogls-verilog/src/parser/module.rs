@@ -6,10 +6,10 @@ use crate::ast::expr::Expr;
 use crate::ast::module::{
     AlwaysConstruct, BlockItemDeclaration, CaseGenerateConstruct, CaseGenerateItem,
     CaseGeneratePattern, CmosSwitchInstance, CmosSwitchInstantiation, CmosSwitchType,
-    ContinousAssign, Dimension, EnableGateInstance, EnableGateInstantiation, EnableGateType,
-    EventDeclaration, EventIdent, FunctionDeclaration, FunctionRangeOrType, GateInstantiation,
-    GenerateBlock, GenerateRegion, GenvarAssignment, GenvarDeclaration, IfGenerateConstruct,
-    InitialConstruct, InoutDeclaration, InputDeclaration, IntegerDeclaration,
+    ContinousAssign, DefParamAssignment, Dimension, EnableGateInstance, EnableGateInstantiation,
+    EnableGateType, EventDeclaration, EventIdent, FunctionDeclaration, FunctionRangeOrType,
+    GateInstantiation, GenerateBlock, GenerateRegion, GenvarAssignment, GenvarDeclaration,
+    IfGenerateConstruct, InitialConstruct, InoutDeclaration, InputDeclaration, IntegerDeclaration,
     ListOfPortConnections, LocalParameterDeclaration, LoopGenerateConstruct, Module,
     ModuleInstance, ModuleInstantiation, ModuleItem, ModuleOrGenerateItem,
     ModuleOrGenerateItemContent, ModuleOrGenerateItemDeclaration, ModulePorts, MosSwitchInstance,
@@ -18,7 +18,7 @@ use crate::ast::module::{
     NameOfGateInstance, NamedParameterAssignment, NamedPortConnection, NetAssignment,
     NetDeclAssignment, NetDeclaration, NetDeclarationNets, NetIdent, NetType, NonPortModuleItem,
     OutputDeclaration, OutputNet, ParamAssignment, ParameterDeclaration,
-    ParameterDeclarationTyping, ParameterValueAssignment, PassEnSwitchInstance,
+    ParameterDeclarationTyping, ParameterOverride, ParameterValueAssignment, PassEnSwitchInstance,
     PassEnSwitchInstantiation, PassEnSwitchType, PassSwitchInstance, PassSwitchInstantiation,
     PassSwitchType, Port, PortDeclaration, PortExpression, PortReference, PullGateInstance,
     PullGateInstantiation, Range, RealDeclaration, RealtimeDeclaration, RegDeclaration,
@@ -34,7 +34,7 @@ use crate::ast::statement::{
     Delay2, Delay3, NetLValue, Statement, StatementOrNull, SystemTaskIdentifier,
 };
 use crate::ast::udp::UdpInstantiation;
-use crate::ast::{AstIdRange, AttributeInstance, DriveStrength, Identifier};
+use crate::ast::{AstIdRange, AttributeInstance, DriveStrength, HIdent, Identifier};
 use crate::parser::{TokenRange, is_drive_strength_kw};
 use crate::tokenizer::Token;
 
@@ -1110,7 +1110,6 @@ impl<'a> Consumable<'a> for ModuleOrGenerateItemContent<'a> {
         // | { attribute_instance } conditional_generate_construct
 
         // @Incomplete: { attribute_instance }
-        // @Incomplete
 
         let peeked = tkw.try_get(tkw.offset, diagnostics.as_deref_mut())?;
         match peeked.kind {
@@ -1128,6 +1127,11 @@ impl<'a> Consumable<'a> for ModuleOrGenerateItemContent<'a> {
                 let continous_assign =
                     parse::<ContinousAssign>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
                 Ok(Self::ContinuousAssign(continous_assign))
+            }
+            T::KeywordDefParam => {
+                let parameter_override =
+                    parse::<ParameterOverride>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+                Ok(Self::ParameterOverride(parameter_override))
             }
             T::Ident => {
                 let start = tkw.offset;
@@ -1258,6 +1262,58 @@ impl<'a> Consumable<'a> for ModuleOrGenerateItemContent<'a> {
                 Err(())
             }
         }
+    }
+}
+
+impl<'a> Consumable<'a> for ParameterOverride<'a> {
+    fn consume(
+        tkw: &mut TokenWalker<'_>,
+        sc: &mut ParserScratches<'a>,
+        arenas: &mut AstArenas,
+        ast: &'a Arena,
+        mut diagnostics: Option<&mut Diagnostics>,
+    ) -> Result<Self, ()> {
+        use Token as T;
+
+        // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 488
+        // parameter_override ::= defparam list_of_defparam_assignments ;
+        // list_of_defparam_assignments ::= defparam_assignment { , defparam_assignment }
+
+        tkw.next_expect(T::KeywordDefParam, diagnostics.as_deref_mut())?;
+        let list_of_defparam_assignments = parse_one_or_more_while::<DefParamAssignment>(
+            tkw,
+            sc,
+            arenas,
+            ast,
+            diagnostics.as_deref_mut(),
+            |tkw| tkw.next_if_equals(T::Comma),
+        )?;
+        tkw.next_expect(T::Semicolon, diagnostics)?;
+
+        Ok(Self {
+            list_of_defparam_assignments,
+        })
+    }
+}
+
+impl<'a> Consumable<'a> for DefParamAssignment<'a> {
+    fn consume(
+        tkw: &mut TokenWalker<'_>,
+        sc: &mut ParserScratches<'a>,
+        arenas: &mut AstArenas,
+        ast: &'a Arena,
+        mut diagnostics: Option<&mut Diagnostics>,
+    ) -> Result<Self, ()> {
+        use Token as T;
+
+        // IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 488
+        // defparam_assignment ::= hierarchical_parameter_identifier = constant_mintypmax_expression
+
+        let ident = parse::<HIdent<'a>>(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
+        tkw.next_expect(T::Equals, diagnostics.as_deref_mut())?;
+        let expr = parse::<ConstantMinTypMaxExpression<'a>>(tkw, sc, arenas, ast, diagnostics)?;
+
+        Ok(Self { ident, expr })
     }
 }
 
