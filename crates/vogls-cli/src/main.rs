@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs::read_to_string;
 use std::io::{BufWriter, stdout};
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use clap::Parser;
 use vogls::design::{Arena, Macro};
 use vogls::ir::LogicMode;
 use vogls::ir::optimize::OptFlags;
+use vogls::runtime::RuntimeStatistics;
 use vogls::utils::TimerStack;
 use vogls::{
     DesignBuilder, DesignBuilderError, Optimizations, ParseErrorReason, ParserOptions, StdWorld,
@@ -80,6 +82,10 @@ struct Args {
     output_source: Option<PathBuf>,
     #[arg(long)]
     timings: bool,
+    /// Redirect captured performance metrics, including `--timings` and `--stats`, into a JSON
+    /// report.
+    #[arg(long, value_name = "FILE")]
+    report_json: Option<PathBuf>,
 
     #[arg(long)]
     no_constant_propagation: bool,
@@ -175,6 +181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         compile,
         output_source,
         timings,
+        report_json,
         no_constant_propagation,
         no_deadcode_elimination,
         no_common_subexpr_elim,
@@ -216,6 +223,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut world = StdWorld::new();
     world.plusargs = plusargs;
 
+    timers.start("preparation");
     let mut lowered = if vir {
         let content = read_to_string(&path[0])?;
         let mut builder = VirDesignBuilder::new(&content);
@@ -405,27 +413,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(writer) = &emit_writer {
         writer.lock().unwrap().flush()?;
     }
+    timers.stop(); // "preparation"
 
-    if no_run {
-        if timers.enabled {
-            timers.print();
+    if !no_run {
+        timers.start("simulation");
+        design
+            .run(&mut state, &mut world, time)
+            .map_err(|_| "simulation failed")?;
+        timers.stop();
+
+        if stats && report_json.is_none() {
+            state.runtime().dump_stats(&mut stdout())?;
         }
-
-        return Ok(());
     }
 
-    timers.start("simulation");
-    design
-        .run(&mut state, &mut world, time)
-        .map_err(|_| "simulation failed")?;
-    timers.stop();
-
-    if stats {
-        state.runtime().dump_stats(&mut stdout())?;
-    }
-
-    if timers.enabled {
+    if timings && report_json.is_none() {
         timers.print();
+    }
+
+    if let Some(path) = &report_json {
+        let mut out = String::from("{\"timings\":");
+        if timings {
+            out.push('[');
+            for (i, (depth, name, elapsed)) in timers.finished.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"name\":\"");
+                for c in name.chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        c if u32::from(c) < 0x20 => _ = write!(out, "\\u{:04x}", u32::from(c)),
+                        c => out.push(c),
+                    }
+                }
+                // `Display` for `f64` never uses exponent notation, so this is a valid JSON number.
+                _ = write!(
+                    out,
+                    "\",\"depth\":{depth},\"seconds\":{}}}",
+                    elapsed.as_secs_f64()
+                );
+            }
+            out.push(']');
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"stats\":");
+        if stats && !no_run {
+            let RuntimeStatistics {
+                vir_instructions,
+                events,
+            } = state.runtime().stats;
+            _ = write!(
+                out,
+                "{{\"vir_instructions\":{vir_instructions},\"events\":{events}}}"
+            );
+        } else {
+            out.push_str("null");
+        }
+        out.push_str("}\n");
+        std::fs::write(path, out)?;
     }
 
     Ok(())

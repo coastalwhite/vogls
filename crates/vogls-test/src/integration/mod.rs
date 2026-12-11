@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Output};
 use vogls::design::{Arena, Macro};
 use vogls::{
     Design, DesignBuilder, DesignState, LogicMode, OptFlags, Optimizations, StdWorldCaptured,
@@ -22,6 +22,10 @@ pub struct IntegrationArgs {
     /// Dump a VCD trace of each run to this path.
     #[arg(long)]
     vcd: Option<String>,
+
+    /// Run each test by invoking this `vogls` CLI binary instead of compiling it in-process.
+    #[arg(long, value_name = "PATH")]
+    cli: Option<PathBuf>,
 }
 
 /// Which integration tests and configurations to run.
@@ -243,6 +247,16 @@ impl Selection {
 impl IntegrationArgs {
     pub fn run(&self) -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
         let tests = self.selection.collect()?;
+        // The CLI runs in the test's directory, so relative paths have to be made absolute.
+        let cli = self.cli.as_deref().map(std::path::absolute).transpose()?;
+        let vcd = match (&cli, &self.vcd) {
+            (Some(_), Some(vcd)) => Some(std::path::absolute(vcd)?.to_string_lossy().into_owned()),
+            _ => self.vcd.clone(),
+        };
+        let run_test = |test: &Test| match &cli {
+            Some(cli) => run_test_cli(test, cli, vcd.as_deref()),
+            None => run_test_direct(test, vcd.as_deref()),
+        };
         let num_tests = tests.len();
         let mut collected = Vec::new();
         let mut skipped = Vec::new();
@@ -275,7 +289,7 @@ impl IntegrationArgs {
                 print!("  {display_name}...{:padding_len$}  ", "");
                 io::stdout().flush()?;
                 let start = std::time::SystemTime::now();
-                match run_test_direct(test, self.vcd.as_deref()) {
+                match run_test(test) {
                     Ok(_) => print!(" {ANSI_GREEN}P{ANSI_END}"),
                     Err(err) => {
                         print!(" {ANSI_RED}F{ANSI_END}");
@@ -295,7 +309,7 @@ impl IntegrationArgs {
             pool.install(|| {
                 collected
                     .into_par_iter()
-                    .filter_map(|t| match run_test_direct(&t, self.vcd.as_deref()) {
+                    .filter_map(|t| match run_test(&t) {
                         Ok(()) => {
                             io::stdout().write_all(b".").unwrap();
                             io::stdout().flush().unwrap();
@@ -335,6 +349,76 @@ impl IntegrationArgs {
 fn run_test_direct(test: &Test, vcd: Option<&str>) -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut compiled = compile_test(test, vcd, false)?;
     run_compiled(test, &mut compiled)
+}
+
+fn run_test_cli(
+    test: &Test,
+    cli: &Path,
+    vcd: Option<&str>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let mut command = cli_command(test, cli);
+    if let Some(vcd) = vcd {
+        command.arg("--vcd").arg(vcd);
+    }
+    run_cli(test, command)?;
+    Ok(())
+}
+
+pub fn cli_command(test: &Test, cli: &Path) -> Command {
+    let mut command = Command::new(cli);
+    command
+        .current_dir(test.test_toml.parent().unwrap())
+        .arg("--no-warnings")
+        .arg("-m")
+        .arg(&test.top_module)
+        .arg("--opt-rounds")
+        .arg(test.optimizations.rounds.to_string());
+    for define in &test.defines {
+        command.arg("-D").arg(define);
+    }
+    for include_dir in &test.include_dirs {
+        command.arg("-I").arg(include_dir);
+    }
+    match test.mode {
+        LogicMode::TwoValue => {}
+        LogicMode::FourValue => _ = command.arg("-F"),
+    }
+    match test.backend {
+        Backend::Bytecode => {}
+        Backend::Cranelift => _ = command.arg("-C"),
+    }
+    command.args(&test.sources);
+    command
+}
+
+pub fn run_cli(test: &Test, mut command: Command) -> Result<Output, Box<dyn Error + Send + Sync>> {
+    let output = command.output().map_err(|err| {
+        format!(
+            "failed to run `{}`: {err}",
+            Path::new(command.get_program()).display()
+        )
+    })?;
+    if !output.status.success() {
+        return Err(format!(
+            "{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )
+        .into());
+    }
+
+    if let Some(expected) = test.output.as_ref() {
+        if output.stdout != expected.as_bytes() {
+            return Err(format!(
+                "output mismatch. expected = {:?}, gotten = {:?}",
+                expected.as_bytes(),
+                output.stdout
+            )
+            .into());
+        }
+    }
+
+    Ok(output)
 }
 
 /// A test compiled for one configuration, ready to run once.
