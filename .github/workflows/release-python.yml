@@ -1,11 +1,11 @@
 name: "Release Python"
 
-# The `vogls` Python wheel for Linux, macOS and Windows. Push a
-# `python-v<version>` tag to build, check and publish it as a GitHub release and
-# to PyPI; a `python-v<version>-alpha.<n>` tag publishes a pre-release, for the
-# PEP 440 version `<version>a<n>`. Run it by hand on any branch for a dry run:
-# it builds and checks the same way and keeps the wheels as workflow artifacts,
-# but only prints the release it would publish.
+# The `vogls` Python wheel for Linux and macOS. Push a `python-v<version>` tag
+# to build, check and publish it as a GitHub release and to PyPI; a
+# `python-v<version>-alpha.<n>` tag publishes a pre-release, for the PEP 440
+# version `<version>a<n>`. Run it by hand on any branch for a dry run: it builds
+# and checks the same way and keeps the wheels as workflow artifacts, but only
+# prints the release it would publish.
 on:
   workflow_dispatch:
   push:
@@ -68,13 +68,9 @@ jobs:
         # The oldest supported Ubuntu, so the wheel gets the oldest manylinux tag.
         - { os: ubuntu-22.04, platform: linux-x86_64 }
         - { os: macos-latest, platform: macos-aarch64 }
-        - { os: windows-latest, platform: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read # Check out the repository.
-    defaults:
-      run:
-        shell: bash
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
       with:
@@ -111,18 +107,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux-x86_64, macos-aarch64, windows-x86_64]
+        platform: [linux-x86_64, macos-aarch64]
         python: ["3.11", "3.x"]
         include:
         - { platform: linux-x86_64, os: ubuntu-22.04 }
         - { platform: macos-aarch64, os: macos-latest }
-        - { platform: windows-x86_64, os: windows-latest }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read # Check out the repository.
-    defaults:
-      run:
-        shell: bash
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
       with:

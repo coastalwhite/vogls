@@ -1,11 +1,11 @@
 name: "Release CLI"
 
-# The `vogls` CLI for Linux, macOS and Windows. Push a `rust-v<version>` tag to
-# build, check and publish it as a GitHub release and publish the crates to
-# crates.io; a `rust-v<version>-alpha.<n>` tag publishes a pre-release. Run it
-# by hand on any branch for a dry run: it builds and checks the same way, keeps
-# the binaries as workflow artifacts and packages the crates, but only prints
-# the release it would publish.
+# The `vogls` CLI for Linux and macOS. Push a `rust-v<version>` tag to build,
+# check and publish it as a GitHub release and publish the crates to crates.io;
+# a `rust-v<version>-alpha.<n>` tag publishes a pre-release. Run it by hand on
+# any branch for a dry run: it builds and checks the same way, keeps the
+# binaries as workflow artifacts and packages the crates, but only prints the
+# release it would publish.
 on:
   workflow_dispatch:
   push:
@@ -65,13 +65,9 @@ jobs:
         # The oldest supported Ubuntu, so the binary runs on any newer glibc.
         - { os: ubuntu-22.04, platform: linux-x86_64 }
         - { os: macos-latest, platform: macos-aarch64 }
-        - { os: windows-latest, platform: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read # Check out the repository.
-    defaults:
-      run:
-        shell: bash
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
       with:
@@ -94,21 +90,14 @@ jobs:
       run: |
         mkdir -p "dist/$NAME"
         cp README.md LICENSE "dist/$NAME/"
-        if [ "$RUNNER_OS" = Windows ]; then
-          cp target/dist/vogls.exe "dist/$NAME/"
-          (cd dist && 7z a "$NAME.zip" "$NAME")
-        else
-          cp target/dist/vogls "dist/$NAME/"
-          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
-        fi
+        cp target/dist/vogls "dist/$NAME/"
+        tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
       with:
         name: vogls-cli-${{ matrix.platform }}
         if-no-files-found: error
-        path: |
-          dist/*.tar.gz
-          dist/*.zip
+        path: dist/*.tar.gz
 
   # The integration suite, run through each packaged binary on its own platform.
   check:
@@ -120,13 +109,9 @@ jobs:
         include:
         - { os: ubuntu-22.04, platform: linux-x86_64 }
         - { os: macos-latest, platform: macos-aarch64 }
-        - { os: windows-latest, platform: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read # Check out the repository.
-    defaults:
-      run:
-        shell: bash
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
       with:
@@ -141,13 +126,6 @@ jobs:
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # tag=v7.1.0
       with:
         python-version: "3.x"
-    # `integration-test-setup` calls `python3`, which Windows does not have.
-    - name: Provide python3 on Windows
-      if: runner.os == 'Windows'
-      run: |
-        mkdir -p "$HOME/bin"
-        printf '#!/bin/sh\nexec python "$@"\n' > "$HOME/bin/python3"
-        echo "$HOME/bin" >> "$GITHUB_PATH"
 
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
       with:
@@ -157,13 +135,8 @@ jobs:
       env:
         NAME: vogls-cli-${{ needs.version.outputs.version }}-${{ matrix.platform }}
       run: |
-        if [ "$RUNNER_OS" = Windows ]; then
-          (cd dist && 7z x "$NAME.zip")
-          echo "VOGLS_CLI=dist/$NAME/vogls.exe" >> "$GITHUB_ENV"
-        else
-          tar -C dist -xzf "dist/$NAME.tar.gz"
-          echo "VOGLS_CLI=dist/$NAME/vogls" >> "$GITHUB_ENV"
-        fi
+        tar -C dist -xzf "dist/$NAME.tar.gz"
+        echo "VOGLS_CLI=dist/$NAME/vogls" >> "$GITHUB_ENV"
     - name: Run the CLI
       run: '"$VOGLS_CLI" --version'
 
