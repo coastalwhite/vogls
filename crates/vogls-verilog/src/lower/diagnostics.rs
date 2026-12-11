@@ -33,6 +33,12 @@ pub enum LowerErrorReason {
     ScopeNotIndexable(IdentId),
     ScopeIndexOutOfRange(IdentId, i64),
     ScopeIndexNotInteger,
+    /// A terminal of an array of `instances` gate instances has `width` bits, not `1` or
+    /// `instances`.
+    GateArrayTerminalWidth {
+        width: u32,
+        instances: u32,
+    },
     MixedNetResolution(NetResolution, NetResolution),
     UwireMultipleDrivers,
     MemoryNotAVariable(&'static str),
@@ -201,6 +207,13 @@ impl Diagnostics {
         self.errors
             .push((at, LowerErrorReason::ScopeIndexNotInteger, Vec::new()));
     }
+    pub fn gate_array_terminal_width(&mut self, at: TokenRange, width: u32, instances: u32) {
+        self.errors.push((
+            at,
+            LowerErrorReason::GateArrayTerminalWidth { width, instances },
+            Vec::new(),
+        ));
+    }
     pub fn ifnone_with_unconditional_path(&mut self, at: TokenRange) {
         self.errors.push((
             at,
@@ -337,6 +350,10 @@ impl<'a> fmt::Display for LowerErrorDisplay<'a> {
             LowerErrorReason::ScopeIndexNotInteger => {
                 write!(f, "instance index is not an integer")
             }
+            LowerErrorReason::GateArrayTerminalWidth { width, instances } => write!(
+                f,
+                "a terminal of {width} bits cannot be connected to an array of {instances} instances, it must have 1 or {instances} bits"
+            ),
             LowerErrorReason::MixedNetResolution(net, other) => write!(
                 f,
                 "this `{net}` net is connected bidirectionally to a `{other}` net, nets of different types cannot be resolved together"

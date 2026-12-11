@@ -546,6 +546,54 @@ fn push_expr_site_of<'a>(
     Ok(())
 }
 
+/// Restricts `dsts`, given from least to most significant bit, to the bits in `slice`.
+pub fn slice_dst_sites(dsts: &mut Vec<DestinationSite>, slice: SignalSlice) -> Result<(), ()> {
+    // Destination slice is [lo, hi)
+    let (lo, hi) = (slice.lsb(), slice.msb() + 1);
+
+    let mut failed = false;
+    let mut bit_offset = 0u32;
+
+    dsts.retain_mut(|dst| {
+        let dst_offset = bit_offset;
+        bit_offset += dst.bit_length().get();
+
+        // Entire destination is included.
+        if lo <= dst_offset && hi >= bit_offset {
+            return true;
+        }
+
+        // Destination slice is [dst_lo, dst_hi)
+        let dst_lo = lo.max(dst_offset);
+        let dst_hi = hi.min(bit_offset);
+
+        // Entire destination is excluded.
+        if dst_lo >= dst_hi {
+            return false;
+        }
+
+        // We cannot partially slice a real.
+        failed |= dst.ty == SiteType::Real;
+
+        let sub = SignalSlice::from_width(
+            dst_lo - dst_offset,
+            VectorSize::new(dst_hi - dst_lo).unwrap(),
+        )
+        .unwrap();
+        match &mut dst.content {
+            DestinationSiteContent::Signal { slice, .. } => *slice = slice.subslice(sub).unwrap(),
+            DestinationSiteContent::OutOfBounds { bit_length, .. } => *bit_length = sub.width(),
+        }
+        true
+    });
+
+    if failed {
+        return Err(());
+    }
+
+    Ok(())
+}
+
 /// Restricts `srcs`, given from least to most significant bit, to the bits in `slice`.
 pub fn slice_src_sites(srcs: &mut Vec<SourceSite<'_>>, slice: SignalSlice) -> Result<(), ()> {
     // Expression slice is [lo, hi)

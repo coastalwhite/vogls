@@ -11,22 +11,23 @@ use crate::ast::expr::Expr;
 use crate::ast::module::{
     CmosSwitchType, EnableGateType, GateInstantiation, MosSwitchType, NInputGateInstance,
     NInputGateInstantiation, NInputGateType, NOutputGateInstance, NOutputGateInstantiation,
-    NOutputGateType,
+    NOutputGateType, NameOfGateInstance,
 };
 use crate::ast::statement::{Delay2, Delay3, DelayValue, MinTypMaxExpression, NetLValue};
 use crate::lower::assign::net_lvalue_bit_length;
 use crate::lower::delay::{DelayExpr, try_push_const_delays};
 use crate::lower::delay_pointer::DelayPtr;
 use crate::lower::drivers::{BidirKind, DelayKind, DriveOutputFn, ExprSource, GateDelay};
+use crate::lower::expression::get_expr_type;
 use crate::lower::expression::{get_used_signals, lower_expr, truncate_or_extend};
 use crate::lower::fuse::{
     RequiredSignalKind, SiteTerminal, SiteType, SourceSite, SourceSiteContent, expr_to_src_sites,
-    net_flat_lvalue_to_dsts,
+    net_flat_lvalue_to_dsts, slice_dst_sites,
 };
 use crate::lower::statement::procedural_timing_control::{
     evaluate_delay_value_as_ticks, lower_min_typ_max_delay,
 };
-use crate::lower::{LowerContext, MutLowerContext};
+use crate::lower::{LowerContext, MutLowerContext, VType, eval_constant_expr};
 
 pub fn lower<'a>(
     ctx: &LowerContext<'a, '_>,
@@ -45,19 +46,12 @@ pub fn lower<'a>(
                 return Err(());
             }
             for (index, i) in enable_switch.instances.iter().enumerate() {
-                if i.name.is_some_and(|n| n.range.is_some()) {
-                    mctx.diagnostics.not_yet_implemented(
-                        ctx.arenas.get_span(*enable_switch),
-                        "enable gate arrays are not yet supported",
-                    );
-                    return Err(());
-                }
-
                 push_gate(
                     ctx,
                     mctx,
                     scope,
                     (id, index, 0),
+                    i.name,
                     i.output_terminal,
                     enable_switch.delay.map(GateDelay::Delay3),
                     [i.enable_terminal, i.input_terminal],
@@ -71,6 +65,7 @@ pub fn lower<'a>(
                     mctx,
                     scope,
                     (id, index, 0),
+                    i.name,
                     i.output_terminal,
                     mos_switch.delay.map(GateDelay::Delay3),
                     [i.enable_terminal, i.input_terminal],
@@ -84,6 +79,7 @@ pub fn lower<'a>(
                     mctx,
                     scope,
                     (id, index, 0),
+                    i.name,
                     i.output_terminal,
                     cmos_switch.delay.map(GateDelay::Delay3),
                     [i.ncontrol_terminal, i.pcontrol_terminal, i.input_terminal],
@@ -92,7 +88,7 @@ pub fn lower<'a>(
         }
         G::PassSwitch(pass_switch) => {
             for i in pass_switch.instances.iter() {
-                lower_pass_switch_instance(ctx, mctx, scope, i.fst, i.snd)?;
+                lower_pass_switch_instance(ctx, mctx, scope, i.name, i.fst, i.snd)?;
             }
         }
         G::PassEn(_) => {
@@ -114,6 +110,16 @@ pub fn lower<'a>(
             for instance in pull_gate.instances.iter() {
                 let output_bit_length =
                     net_lvalue_bit_length(ctx, mctx, scope, instance.output_terminal)?;
+                // Every instance of an array drives its bit, or all of them the same bit, which is
+                // the same as a single instance driving the whole terminal.
+                if let Some(len) = gate_array_len(ctx, mctx, scope, instance.name)? {
+                    check_gate_array_terminal(
+                        mctx,
+                        ctx.arenas.get_span(instance.output_terminal),
+                        output_bit_length,
+                        len,
+                    )?;
+                }
                 let value = if matches!(g, G::Pullup(_)) {
                     Bits::new_ones(output_bit_length)
                 } else {
@@ -152,7 +158,7 @@ pub fn lower<'a>(
 
             for (index, instance) in instances.iter().enumerate() {
                 let NInputGateInstance {
-                    name: _,
+                    name,
                     output_terminal,
                     input_terminals,
                 } = &*instance;
@@ -163,6 +169,7 @@ pub fn lower<'a>(
                     mctx,
                     scope,
                     (id, index, 0),
+                    *name,
                     *output_terminal,
                     delay2.map(GateDelay::Delay2),
                     input_terminals.iter(),
@@ -186,7 +193,7 @@ pub fn lower<'a>(
 
             for (index, instance) in instances.iter().enumerate() {
                 let NOutputGateInstance {
-                    name: _,
+                    name,
                     output_terminals,
                     input_terminal,
                 } = &*instance;
@@ -197,6 +204,7 @@ pub fn lower<'a>(
                         mctx,
                         scope,
                         (id, index, output),
+                        *name,
                         output_terminal,
                         delay2.map(GateDelay::Delay2),
                         [*input_terminal],
@@ -209,43 +217,224 @@ pub fn lower<'a>(
     Ok(())
 }
 
+/// The instance `index` of an array of `len` gate instances.
+///
+/// IEEE Std 1364-2005 (Revision of IEEE Std 1364-2001) p. 78
+///
+/// """
+/// - For each port or terminal where the bit length of the instance-array port expression is the
+///   same as the bit length of the single-instance port, the instance-array port expression shall
+///   be connected to each single-instance port.
+/// - If bit lengths are different, each instance shall get a part-select of the port expression as
+///   specified in the range, starting with the right-hand index.
+/// - Too many or too few bits to connect to all the instances shall be considered an error.
+///
+/// """
+///
+/// The terminals of a single gate instance are scalars, so a terminal of an array has either one
+/// bit, which is connected to every instance, or `len` bits, of which instance `index` gets bit
+/// `index`. As gate instances cannot be referred to, the direction of the range does not matter.
+#[derive(Clone, Copy)]
+pub struct GateArrayElement {
+    pub index: u32,
+    pub len: u32,
+}
+
+/// The number of instances in the array of gate instances that `name` declares, `None` if it does
+/// not declare an array.
+fn gate_array_len<'a>(
+    ctx: &LowerContext<'a, '_>,
+    mctx: &mut MutLowerContext<'a>,
+    scope: SymbolId,
+    name: Option<AstId<'a, NameOfGateInstance<'a>>>,
+) -> Result<Option<u32>, ()> {
+    let Some(range) = name.and_then(|name| name.range) else {
+        return Ok(None);
+    };
+    let mut eval = |expr| {
+        eval_constant_expr(
+            &mctx.gl,
+            ctx.arenas,
+            &ctx.table,
+            scope,
+            &mut mctx.diagnostics,
+            expr,
+            None,
+        )
+    };
+    let msb = eval(range.msb)?;
+    let lsb = eval(range.lsb)?;
+    let len = match (msb.as_integer(), lsb.as_integer()) {
+        (Some(msb), Some(lsb)) => u32::try_from(msb.abs_diff(lsb))
+            .ok()
+            .and_then(|len| len.checked_add(1)),
+        _ => None,
+    };
+    let Some(len) = len else {
+        mctx.diagnostics.not_yet_implemented(
+            ctx.arenas.get_span(range),
+            "range of an array of gate instances is not an integer",
+        );
+        return Err(());
+    };
+    Ok(Some(len))
+}
+
+/// Checks that a terminal of `width` bits at `at` can be connected to an array of `len` gate
+/// instances.
+fn check_gate_array_terminal(
+    mctx: &mut MutLowerContext<'_>,
+    at: TokenRange,
+    width: VectorSize,
+    len: u32,
+) -> Result<(), ()> {
+    if width != SCALAR_VSIZE && width.get() != len {
+        mctx.diagnostics
+            .gate_array_terminal_width(at, width.get(), len);
+        return Err(());
+    }
+    Ok(())
+}
+
 /// Pushes output `output` of instance `index` of `gate`, which drives `output_terminal` after
-/// `delay` and is evaluated from `inputs`.
+/// `delay` and is evaluated from `inputs`. If the instance declares an array of instances with
+/// `name`, it pushes every instance of the array.
+#[allow(clippy::too_many_arguments)]
 fn push_gate<'a>(
     ctx: &LowerContext<'a, '_>,
     mctx: &mut MutLowerContext<'a>,
     scope: SymbolId,
     (gate, index, output): (AstId<'a, GateInstantiation<'a>>, usize, usize),
+    name: Option<AstId<'a, NameOfGateInstance<'a>>>,
     output_terminal: AstId<'a, NetLValue<'a>>,
     delay: Option<GateDelay<'a>>,
     inputs: impl IntoIterator<Item = AstId<'a, Expr<'a>>>,
 ) -> Result<(), ()> {
+    let inputs: Vec<_> = inputs.into_iter().collect();
     let mut reads = OrderedSet::new();
-    for input in inputs {
+    for &input in &inputs {
         get_used_signals(ctx, mctx, scope, &mut reads, input)?;
     }
 
-    let bit_length = net_lvalue_bit_length(ctx, mctx, scope, output_terminal)?;
-    let delay = delay
-        .map(|delay| gate_delay_kind(ctx, mctx, scope, delay, bit_length))
-        .transpose()?;
-    net_lvalue_to_dsts(ctx, mctx, scope, output_terminal)?;
-    let primitive = ExprSource::Gate {
-        gate,
-        scope,
-        instance: u32::try_from(index).unwrap(),
-        output: u32::try_from(output).unwrap(),
+    let output_bit_length = net_lvalue_bit_length(ctx, mctx, scope, output_terminal)?;
+    let instance = u32::try_from(index).unwrap();
+    let output = u32::try_from(output).unwrap();
+
+    let Some(len) = gate_array_len(ctx, mctx, scope, name)? else {
+        let delay = delay
+            .map(|delay| gate_delay_kind(ctx, mctx, scope, delay, output_bit_length))
+            .transpose()?;
+        net_lvalue_to_dsts(ctx, mctx, scope, output_terminal)?;
+        let primitive = ExprSource::Gate {
+            gate,
+            scope,
+            instance,
+            output,
+            element: None,
+        };
+        mctx.driver_resolution.push_primitive(
+            &mut mctx.gl,
+            ctx.logic_mode,
+            primitive,
+            &mctx.fuse_dsts_scratch,
+            output_bit_length,
+            delay,
+            reads.items,
+        );
+        return Ok(());
     };
-    mctx.driver_resolution.push_primitive(
-        &mut mctx.gl,
-        ctx.logic_mode,
-        primitive,
-        &mctx.fuse_dsts_scratch,
-        bit_length,
-        delay,
-        reads.items,
-    );
+
+    let mut error = check_gate_array_terminal(
+        mctx,
+        ctx.arenas.get_span(output_terminal),
+        output_bit_length,
+        len,
+    )
+    .is_err();
+    for &input in &inputs {
+        let ty = get_expr_type(
+            &mctx.gl,
+            ctx.arenas,
+            &ctx.table,
+            scope,
+            &mut mctx.diagnostics,
+            input,
+        )?;
+        error |= check_gate_array_terminal(mctx, ctx.arenas.get_span(input), ty.bit_length(), len)
+            .is_err();
+    }
+    if error {
+        return Err(());
+    }
+
+    let delay = delay
+        .map(|delay| gate_delay_kind(ctx, mctx, scope, delay, SCALAR_VSIZE))
+        .transpose()?;
+    for index in 0..len {
+        net_lvalue_to_dsts(ctx, mctx, scope, output_terminal)?;
+        if output_bit_length != SCALAR_VSIZE {
+            let bit = SignalSlice::from_width(index, SCALAR_VSIZE).unwrap();
+            if slice_dst_sites(&mut mctx.fuse_dsts_scratch, bit).is_err() {
+                mctx.diagnostics
+                    .output_expr_not_allowed(ctx.arenas.get_span(output_terminal));
+                return Err(());
+            }
+        }
+        let primitive = ExprSource::Gate {
+            gate,
+            scope,
+            instance,
+            output,
+            element: Some(GateArrayElement { index, len }),
+        };
+        mctx.driver_resolution.push_primitive(
+            &mut mctx.gl,
+            ctx.logic_mode,
+            primitive,
+            &mctx.fuse_dsts_scratch,
+            SCALAR_VSIZE,
+            delay.clone(),
+            reads.items.clone(),
+        );
+    }
     Ok(())
+}
+
+/// Lowers the input `terminal` of a gate instance. For an instance of an array of instances, see
+/// [`GateArrayElement`], this is its bit of the terminal.
+fn lower_terminal<'a>(
+    ctx: &LowerContext<'a, '_>,
+    mctx: &mut MutLowerContext<'a>,
+    scope: SymbolId,
+    builder: &mut BasicBlockBuilder,
+    terminal: AstId<'a, Expr<'a>>,
+    context_width: Option<VectorSize>,
+    element: Option<GateArrayElement>,
+) -> Result<(VariableKey, VType), ()> {
+    let Some(element) = element else {
+        return lower_expr(ctx, mctx, scope, builder, terminal, context_width);
+    };
+    let (value, ty) = lower_expr(ctx, mctx, scope, builder, terminal, None)?;
+    if ty.bit_length() == SCALAR_VSIZE {
+        return Ok((value, ty));
+    }
+    let bit = builder.slice_constant(mctx.gl(), value, element.index, SCALAR_VSIZE);
+    Ok((bit, VType::UnsignedNet(SCALAR_VSIZE)))
+}
+
+/// The bit length of the `output_terminal` of a gate instance, which is a scalar for an instance
+/// of an array of instances.
+fn gate_output_bit_length<'a>(
+    ctx: &LowerContext<'a, '_>,
+    mctx: &mut MutLowerContext<'a>,
+    scope: SymbolId,
+    output_terminal: AstId<'a, NetLValue<'a>>,
+    element: Option<GateArrayElement>,
+) -> Result<VectorSize, ()> {
+    match element {
+        Some(_) => Ok(SCALAR_VSIZE),
+        None => net_lvalue_bit_length(ctx, mctx, scope, output_terminal),
+    }
 }
 
 /// Collects the destinations of `output_terminal` into `mctx.fuse_dsts_scratch`, from least to
@@ -281,6 +470,7 @@ pub(crate) fn lower_gate_primitive<'a>(
     gate: AstId<'a, GateInstantiation<'a>>,
     instance: u32,
     output: u32,
+    element: Option<GateArrayElement>,
     drive: &DriveOutputFn<'a, '_>,
 ) -> Result<(), ()> {
     let instance = instance as usize;
@@ -299,9 +489,24 @@ pub(crate) fn lower_gate_primitive<'a>(
                 ctx.arenas.get_span(*enable_switch),
             );
 
-            let (data, _) = lower_expr(ctx, mctx, scope, &mut bb_builder, i.input_terminal, None)?;
-            let (control, _) =
-                lower_expr(ctx, mctx, scope, &mut bb_builder, i.enable_terminal, None)?;
+            let (data, _) = lower_terminal(
+                ctx,
+                mctx,
+                scope,
+                &mut bb_builder,
+                i.input_terminal,
+                None,
+                element,
+            )?;
+            let (control, _) = lower_terminal(
+                ctx,
+                mctx,
+                scope,
+                &mut bb_builder,
+                i.enable_terminal,
+                None,
+                element,
+            )?;
 
             // @NOTE: We collapse L/H to `x`.
             let data = bb_builder.truncate(mctx.gl(), data, SCALAR_VSIZE);
@@ -336,21 +541,23 @@ pub(crate) fn lower_gate_primitive<'a>(
                 ctx.arenas.get_span(*mos_switch),
             );
 
-            let (data, _) = lower_expr(
+            let (data, _) = lower_terminal(
                 ctx,
                 mctx,
                 scope,
                 &mut bb_builder,
                 i.input_terminal,
                 CONTEXT_WIDTH,
+                element,
             )?;
-            let (control, _) = lower_expr(
+            let (control, _) = lower_terminal(
                 ctx,
                 mctx,
                 scope,
                 &mut bb_builder,
                 i.enable_terminal,
                 CONTEXT_WIDTH,
+                element,
             )?;
 
             let data = bb_builder.truncate(mctx.gl(), data, SCALAR_VSIZE);
@@ -387,29 +594,32 @@ pub(crate) fn lower_gate_primitive<'a>(
                 ctx.arenas.get_span(*cmos_switch),
             );
 
-            let (data, _) = lower_expr(
+            let (data, _) = lower_terminal(
                 ctx,
                 mctx,
                 scope,
                 &mut bb_builder,
                 i.input_terminal,
                 CONTEXT_WIDTH,
+                element,
             )?;
-            let (ncontrol, _) = lower_expr(
+            let (ncontrol, _) = lower_terminal(
                 ctx,
                 mctx,
                 scope,
                 &mut bb_builder,
                 i.ncontrol_terminal,
                 CONTEXT_WIDTH,
+                element,
             )?;
-            let (pcontrol, _) = lower_expr(
+            let (pcontrol, _) = lower_terminal(
                 ctx,
                 mctx,
                 scope,
                 &mut bb_builder,
                 i.pcontrol_terminal,
                 CONTEXT_WIDTH,
+                element,
             )?;
 
             let data = bb_builder.truncate(mctx.gl(), data, SCALAR_VSIZE);
@@ -444,17 +654,19 @@ pub(crate) fn lower_gate_primitive<'a>(
             let (proc_builder, mut bb_builder) =
                 ProcessBuilder::new(mctx.gl(), ProcessKind::Udp, ctx.arenas.get_span(*id));
 
-            let output_bit_length = net_lvalue_bit_length(ctx, mctx, scope, *output_terminal)?;
+            let output_bit_length =
+                gate_output_bit_length(ctx, mctx, scope, *output_terminal, element)?;
 
             let input = input_terminals.first().unwrap();
             get_used_signals(ctx, mctx, scope, &mut sensitivity_list, input)?;
-            let (value, value_ty) = lower_expr(
+            let (value, value_ty) = lower_terminal(
                 ctx,
                 mctx,
                 scope,
                 &mut bb_builder,
                 input,
                 Some(output_bit_length),
+                element,
             )?;
             let mut value = truncate_or_extend(
                 mctx.gl(),
@@ -465,13 +677,14 @@ pub(crate) fn lower_gate_primitive<'a>(
             );
             for input in input_terminals.iter().skip(1) {
                 get_used_signals(ctx, mctx, scope, &mut sensitivity_list, input)?;
-                let (input, input_ty) = lower_expr(
+                let (input, input_ty) = lower_terminal(
                     ctx,
                     mctx,
                     scope,
                     &mut bb_builder,
                     input,
                     Some(output_bit_length),
+                    element,
                 )?;
                 let input = truncate_or_extend(
                     mctx.gl(),
@@ -510,14 +723,16 @@ pub(crate) fn lower_gate_primitive<'a>(
 
             get_used_signals(ctx, mctx, scope, &mut sensitivity_list, *input_terminal)?;
 
-            let output_bit_length = net_lvalue_bit_length(ctx, mctx, scope, output_terminal)?;
-            let (value, value_ty) = lower_expr(
+            let output_bit_length =
+                gate_output_bit_length(ctx, mctx, scope, output_terminal, element)?;
+            let (value, value_ty) = lower_terminal(
                 ctx,
                 mctx,
                 scope,
                 &mut bb_builder,
                 *input_terminal,
                 Some(output_bit_length),
+                element,
             )?;
             let mut value = truncate_or_extend(
                 mctx.gl(),
@@ -562,6 +777,7 @@ fn lower_pass_switch_instance<'a>(
     ctx: &LowerContext<'a, '_>,
     mctx: &mut MutLowerContext<'a>,
     scope: SymbolId,
+    name: Option<AstId<'a, NameOfGateInstance<'a>>>,
     fst: AstId<'a, Expr<'a>>,
     snd: AstId<'a, Expr<'a>>,
 ) -> Result<(), ()> {
@@ -604,6 +820,48 @@ fn lower_pass_switch_instance<'a>(
     let width = |slices: &[(SignalKey, SignalSlice)]| -> u64 {
         slices.iter().map(|(_, s)| u64::from(s.width().get())).sum()
     };
+
+    if let Some(len) = gate_array_len(ctx, mctx, scope, name)? {
+        let mut error = false;
+        for (terminal, slices) in [(fst, &fst_slices), (snd, &snd_slices)] {
+            let terminal_width = u32::try_from(width(slices))
+                .ok()
+                .and_then(VectorSize::new)
+                .unwrap();
+            error |=
+                check_gate_array_terminal(mctx, ctx.arenas.get_span(terminal), terminal_width, len)
+                    .is_err();
+        }
+        if error {
+            return Err(());
+        }
+
+        // Every instance connects its bit of both terminals, or the whole terminal if it is a
+        // scalar.
+        let bit_of = |slices: &[(SignalKey, SignalSlice)], index: u32| {
+            if width(slices) == 1 {
+                return slices.to_vec();
+            }
+            let mut offset = 0;
+            for &(signal, slice) in slices {
+                if index < offset + slice.width().get() {
+                    let bit = SignalSlice::from_width(index - offset, SCALAR_VSIZE).unwrap();
+                    return vec![(signal, slice.subslice(bit).unwrap())];
+                }
+                offset += slice.width().get();
+            }
+            unreachable!("the terminal has `len` bits");
+        };
+        for index in 0..len {
+            mctx.driver_resolution.push_bidirectional_sites(
+                &bit_of(&fst_slices, index),
+                &bit_of(&snd_slices, index),
+                BidirKind::Tran,
+            );
+        }
+        return Ok(());
+    }
+
     if width(&fst_slices) != width(&snd_slices) {
         mctx.diagnostics.not_yet_implemented(
             ctx.arenas.get_span(snd),

@@ -58,7 +58,7 @@ use crate::lower::delay_pointer::DelayPtr;
 use crate::lower::expression::{coerce_to, get_used_signals, lower_expr};
 use crate::lower::fuse::{DestinationSite, DestinationSiteContent};
 use crate::lower::module_or_generate_item::{
-    AssignOutputFn, GateDelayFn, lower_assign_delay3, lower_const_assign_delay,
+    AssignOutputFn, GateArrayElement, GateDelayFn, lower_assign_delay3, lower_const_assign_delay,
     lower_const_gate_delay, lower_delay_process, lower_delay2, lower_delay3, lower_gate_primitive,
 };
 use crate::lower::specify::{PathDelays, SpecifyDelay, lower_specify_delay};
@@ -224,12 +224,13 @@ pub enum ExprSource<'a> {
         bit: u32,
         assignment: AssignmentKey,
     },
-    /// An output of a gate instance.
+    /// An output of a gate instance, or of one instance `element` of its array of instances.
     Gate {
         gate: AstId<'a, GateInstantiation<'a>>,
         scope: SymbolId,
         instance: u32,
         output: u32,
+        element: Option<GateArrayElement>,
     },
     /// The output of a user-defined primitive instance.
     Udp {
@@ -2197,7 +2198,10 @@ impl<'a> DriverResolution<'a> {
                     scope,
                     instance,
                     output,
-                } => lower_gate_primitive(ctx, mctx, scope, gate, instance, output, &drive),
+                    element,
+                } => {
+                    lower_gate_primitive(ctx, mctx, scope, gate, instance, output, element, &drive)
+                }
                 ExprSource::Udp {
                     udp,
                     scope,
