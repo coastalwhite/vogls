@@ -1,110 +1,59 @@
-use vogls_utils::Bitset;
 use vogls_utils::TableKey;
-use vogls_utils::retain::retain_vec_end;
 
 use crate::RtSignalKey;
 
 /// A container to track which signals have received updates.
-///
-/// The container consists of a vector split into two slices:
-/// - Committed: deduplicated slice
-/// - Uncommitted: non-deduplicated slice
-///
-/// Next to that there is a bitset which keeps track which signals are currently already in the
-/// committed slice.
-///
-/// Every time the vector needs to grow, the end slice is deduplicated by looking at the bitset.
-/// This balances memory consumption and cheap amortized performance.
 #[derive(Default, Clone)]
 pub struct Transactions {
-    txs: Vec<RtSignalKey>,
-
-    /// The split point of the commited slice and the uncommited slice.
-    checkpoint: usize,
-
-    /// The signals in the commited slice, one bit per signal of the design.
-    seen: Bitset,
+    /// One bit per signal (0 = not yet seen, 1 = seen)
+    words: Box<[u64]>,
+    /// One bit per 64-bits of `words` OR-ed
+    dirty: Box<[u64]>,
 }
 
 impl Transactions {
     /// A container for a design with `num_signals` signals: every pushed signal must be below
     /// it.
     pub fn new(num_signals: usize) -> Self {
+        let num_words = num_signals.div_ceil(64);
         Self {
-            txs: Vec::new(),
-            checkpoint: 0,
-            seen: Bitset::zeroed(num_signals),
+            words: vec![0; num_words].into_boxed_slice(),
+            dirty: vec![0; num_words.div_ceil(64)].into_boxed_slice(),
         }
     }
 
     #[inline(always)]
     pub fn push(&mut self, value: RtSignalKey) {
-        // We don't have to grow the transactions vector, just keep pushing.
-        if self.txs.len() < self.txs.capacity() {
-            self.txs.push(value);
-            return;
-        }
-
-        std::hint::cold_path();
-        self.flush();
-
-        // @NOTE: Keep at least as many free slots as there are unique transactions, so the next
-        // flush is at least `len` pushes away. Otherwise a buffer that is nearly full of unique
-        // transactions would come back here on almost every push.
-        self.txs.reserve(self.txs.len());
-        self.txs.push(value);
+        let index = value.as_usize();
+        self.words[index / 64] |= 1 << (index % 64);
+        self.dirty[index / 4096] |= 1 << ((index / 64) % 64);
     }
 
-    pub fn flush(&mut self) {
-        retain_vec_end(&mut self.txs, self.checkpoint, |tx| {
-            self.seen.insert(tx.get())
-        });
-        self.checkpoint = self.txs.len();
-    }
+    /// Replace the contents of `out` with the updated signals, and clear.
+    pub fn drain<'a>(&mut self, out: &'a mut Vec<RtSignalKey>) -> &'a [RtSignalKey] {
+        out.clear();
+        for (dirty_idx, dirty) in self.dirty.iter_mut().enumerate() {
+            let mut marks = std::mem::take(dirty);
+            while marks != 0 {
+                let word_idx = dirty_idx * 64 + marks.trailing_zeros() as usize;
+                marks &= marks - 1;
 
-    pub fn flush_as_slice(&mut self) -> &[RtSignalKey] {
-        self.flush();
-        &self.txs
-    }
-
-    /// Number of pushes that fit without growing the buffer.
-    pub fn spare_capacity(&self) -> usize {
-        self.txs.capacity() - self.txs.len()
-    }
-
-    pub fn reserve(&mut self, additional: usize) {
-        self.txs.reserve(additional);
-    }
-
-    pub fn clear(&mut self) {
-        // Adaptive:
-        // - if there only a few transactions, clear set bits individually.
-        // - if there are a lot of transactions, just clear the whole bitset.
-        if self.seen.len() / 64 <= 32 * self.checkpoint {
-            self.seen.set_all_zero();
-        } else {
-            for tx in &self.txs[..self.checkpoint] {
-                self.seen.clear_word_around(tx.get());
+                let mut w = std::mem::take(&mut self.words[word_idx]);
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    out.push(RtSignalKey::from_usize(word_idx * 64 + bit).unwrap());
+                    w &= w - 1;
+                }
             }
         }
-        self.txs.clear();
-        self.checkpoint = 0;
+        out
     }
 
-    /// The buffer, the checkpoint and the commited signals.
-    pub fn into_inner(self) -> (Vec<RtSignalKey>, usize, Bitset) {
-        (self.txs, self.checkpoint, self.seen)
+    pub fn words_ptr(&mut self) -> *mut u64 {
+        self.words.as_mut_ptr()
     }
-    pub fn from_inner(txs: Vec<RtSignalKey>, checkpoint: usize, seen: Bitset) -> Self {
-        assert!(checkpoint <= txs.len());
-        debug_assert!(
-            seen.num_ones() == checkpoint && txs[..checkpoint].iter().all(|tx| seen.get(tx.get())),
-            "the bitset must hold exactly the commited transactions"
-        );
-        Self {
-            txs,
-            checkpoint,
-            seen,
-        }
+
+    pub fn dirty_ptr(&mut self) -> *mut u64 {
+        self.dirty.as_mut_ptr()
     }
 }
