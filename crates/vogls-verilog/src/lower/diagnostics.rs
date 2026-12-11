@@ -33,6 +33,11 @@ pub enum LowerErrorReason {
     ScopeNotIndexable(IdentId),
     ScopeIndexOutOfRange(IdentId, i64),
     ScopeIndexNotInteger,
+    /// An ordered parameter value assignment has more values than the module has parameters.
+    TooManyParameterValues {
+        values: usize,
+        parameters: usize,
+    },
     /// A terminal of an array of `instances` gate instances has `width` bits, not `1` or
     /// `instances`.
     GateArrayTerminalWidth {
@@ -207,6 +212,13 @@ impl Diagnostics {
         self.errors
             .push((at, LowerErrorReason::ScopeIndexNotInteger, Vec::new()));
     }
+    pub fn too_many_parameter_values(&mut self, at: TokenRange, values: usize, parameters: usize) {
+        self.errors.push((
+            at,
+            LowerErrorReason::TooManyParameterValues { values, parameters },
+            Vec::new(),
+        ));
+    }
     pub fn gate_array_terminal_width(&mut self, at: TokenRange, width: u32, instances: u32) {
         self.errors.push((
             at,
@@ -350,6 +362,10 @@ impl<'a> fmt::Display for LowerErrorDisplay<'a> {
             LowerErrorReason::ScopeIndexNotInteger => {
                 write!(f, "instance index is not an integer")
             }
+            LowerErrorReason::TooManyParameterValues { values, parameters } => write!(
+                f,
+                "{values} parameter values given, but the module has only {parameters} parameters"
+            ),
             LowerErrorReason::GateArrayTerminalWidth { width, instances } => write!(
                 f,
                 "a terminal of {width} bits cannot be connected to an array of {instances} instances, it must have 1 or {instances} bits"

@@ -2713,8 +2713,34 @@ pub fn finalize_symbol<'a>(
                 None => Default::default(),
                 Some(id) => match &*id {
                     ParameterValueAssignment::Ordered(ids) => {
-                        let mut params = Vec::new();
-                        for id in ids.iter() {
+                        let Module {
+                            module_parameter_port_list,
+                            module_items,
+                            ..
+                        } = module.node;
+                        let body_decls = module_items.iter().filter_map(|item| match item.node {
+                            ModuleItem::NonPortModuleItem(item) => match item.node {
+                                NonPortModuleItem::ParameterDeclaration(decl) => Some(*decl),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                        let mut names = module_parameter_port_list
+                            .unwrap_or_default()
+                            .iter()
+                            .chain(body_decls)
+                            .flat_map(|decl| decl.node.assignments.iter().map(|a| a.param.item.0));
+                        let mut params = VgHashMap::default();
+                        let mut param_values = Vec::new();
+                        for (i, id) in ids.iter().enumerate() {
+                            let Some(name) = names.next() else {
+                                diagnostics.too_many_parameter_values(
+                                    ctx.arenas.get_span(id),
+                                    ids.len(),
+                                    i + 1,
+                                );
+                                return Err(());
+                            };
                             let value = eval_constant_expr(
                                 gl,
                                 ctx.arenas,
@@ -2724,9 +2750,10 @@ pub fn finalize_symbol<'a>(
                                 id,
                                 None,
                             )?;
-                            params.push(value);
+                            params.insert(name, param_values.len());
+                            param_values.push(value);
                         }
-                        (Default::default(), params)
+                        (params, param_values)
                     }
                     ParameterValueAssignment::Named(named) => {
                         let mut params = VgHashMap::default();
