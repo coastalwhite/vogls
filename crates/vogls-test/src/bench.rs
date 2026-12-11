@@ -31,8 +31,12 @@ use std::time::Instant;
 use vogls::LogicMode;
 use vogls::runtime::RuntimeStatistics;
 
+use serde::Deserialize;
+
 use crate::Backend;
-use crate::integration::{CollectedTest, Selection, Test, compile_test, run_compiled};
+use crate::integration::{
+    CollectedTest, Selection, Test, cli_command, compile_test, run_cli, run_compiled,
+};
 
 #[derive(clap::Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -47,6 +51,10 @@ pub struct BenchArgs {
     /// Write the NDJSON to this file instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Measure by invoking this `vogls` CLI binary instead of compiling in-process.
+    #[arg(long, value_name = "PATH")]
+    cli: Option<PathBuf>,
 }
 
 impl BenchArgs {
@@ -58,15 +66,29 @@ impl BenchArgs {
             None => Box::new(io::stdout().lock()),
         };
 
+        // The CLI runs in the test's directory, so relative paths have to be made absolute.
+        let cli = match &self.cli {
+            Some(cli) => Some(Cli {
+                path: std::path::absolute(cli)?,
+                report: std::env::temp_dir()
+                    .join(format!("vogls-test-report-{}.json", std::process::id())),
+            }),
+            None => None,
+        };
+
         let workspace = Path::new(env!("CARGO_WORKSPACE_DIR"));
         let num_tests = tests.len();
         let mut any_error = false;
         for (i, test) in tests.iter().enumerate() {
             eprintln!("[{}/{num_tests}] {}", i + 1, test.name);
-            let (line, has_error) = bench_test(test, workspace, self.runs);
+            let (line, has_error) = bench_test(test, workspace, self.runs, cli.as_ref());
             any_error |= has_error;
             writeln!(out, "{line}")?;
             out.flush()?;
+        }
+
+        if let Some(cli) = &cli {
+            _ = std::fs::remove_file(&cli.report);
         }
 
         Ok(if any_error {
@@ -79,7 +101,12 @@ impl BenchArgs {
 
 /// Measure all configurations of one test. Returns the NDJSON line and whether any
 /// configuration failed.
-fn bench_test(test: &CollectedTest, workspace: &Path, runs: u64) -> (String, bool) {
+fn bench_test(
+    test: &CollectedTest,
+    workspace: &Path,
+    runs: u64,
+    cli: Option<&Cli>,
+) -> (String, bool) {
     let path = test
         .test_toml
         .strip_prefix(workspace)
@@ -99,7 +126,10 @@ fn bench_test(test: &CollectedTest, workspace: &Path, runs: u64) -> (String, boo
         if i > 0 {
             line.push(',');
         }
-        let result = bench_config(config, runs);
+        let result = match cli {
+            Some(cli) => bench_config_cli(config, runs, cli),
+            None => bench_config(config, runs),
+        };
         has_error |= result.error.is_some();
         result.write_json(&mut line, config);
     }
@@ -151,6 +181,97 @@ fn bench_config(test: &Test, runs: u64) -> ConfigResult {
     });
     match stats {
         Ok(stats) => result.stats = Some(stats),
+        Err(err) => result.error = Some(format!("stats run: {err}")),
+    }
+
+    result
+}
+
+struct Cli {
+    path: PathBuf,
+    report: PathBuf,
+}
+
+// @NOTE: Maybe this should be in the `vogls` main crate?
+/// The `--report-json` output of the CLI.
+#[derive(Deserialize)]
+struct CliReport {
+    timings: Option<Vec<CliTiming>>,
+    stats: Option<CliStats>,
+}
+
+#[derive(Deserialize)]
+struct CliTiming {
+    name: String,
+    depth: usize,
+    seconds: f64,
+}
+
+#[derive(Deserialize)]
+struct CliStats {
+    vir_instructions: u64,
+    events: u64,
+}
+
+impl Cli {
+    fn run(&self, test: &Test, stats: bool) -> Result<CliReport, Box<dyn Error + Send + Sync>> {
+        let mut command = cli_command(test, &self.path);
+        command.arg("--report-json").arg(&self.report);
+        command.arg(if stats { "--stats" } else { "--timings" });
+        run_cli(test, command)?;
+        let report = std::fs::read_to_string(&self.report)?;
+        Ok(serde_json::from_str(&report)?)
+    }
+}
+
+fn bench_config_cli(test: &Test, runs: u64, cli: &Cli) -> ConfigResult {
+    let mut result = ConfigResult {
+        compile_time: Vec::new(),
+        run_time: Vec::new(),
+        stats: None,
+        error: None,
+    };
+
+    for _ in 0..runs {
+        let report = match cli.run(test, false) {
+            Ok(report) => report,
+            Err(err) => {
+                result.error = Some(format!("cli: {err}"));
+                return result;
+            }
+        };
+        let timing = |name: &str| {
+            report
+                .timings
+                .iter()
+                .flatten()
+                .find(|t| t.depth == 0 && t.name == name)
+                .map(|t| t.seconds)
+                .ok_or_else(|| format!("cli: the report has no {name} timing"))
+        };
+        let (compile_time, run_time) = match (timing("preparation"), timing("simulation")) {
+            (Ok(compile_time), Ok(run_time)) => (compile_time, run_time),
+            (Err(err), _) | (_, Err(err)) => {
+                result.error = Some(err);
+                return result;
+            }
+        };
+        result.compile_time.push(compile_time);
+        result.run_time.push(run_time);
+    }
+
+    match cli.run(test, true) {
+        Ok(CliReport {
+            stats: Some(stats), ..
+        }) => {
+            result.stats = Some(RuntimeStatistics {
+                vir_instructions: stats.vir_instructions,
+                events: stats.events,
+            })
+        }
+        Ok(CliReport { stats: None, .. }) => {
+            result.error = Some("stats run: the report has no statistics".into())
+        }
         Err(err) => result.error = Some(format!("stats run: {err}")),
     }
 

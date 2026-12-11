@@ -1303,6 +1303,7 @@ dependencies = [
  "rayon",
  "regex",
  "serde",
+ "serde_json",
  "slotmap",
  "toml",
  "vogls",
