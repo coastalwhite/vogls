@@ -630,49 +630,78 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 let spc = b.ins().select(known, spc_full, zero);
                                 (val, spc)
                             }),
-                            (O::LeadingZeros, _, _, _) => {
-                                let n = nwords(sz(*src));
-                                let ssize = sz(*src);
-                                let dsize = sz(*dst);
-                                let top_bits = ssize - (n - 1) * 64;
-                                let mut lz = b.ins().iconst(I64, 0);
-                                let mut found = b.ins().iconst(types::I8, 0);
-                                for wi in (0..n).rev() {
-                                    let w = rv(b, *src, wi);
-                                    let wbits = if wi == n - 1 { top_bits } else { 64 };
-                                    let shifted = if wbits < 64 {
-                                        b.ins().ishl_imm_u(w, (64 - wbits) as i64)
-                                    } else {
-                                        w
-                                    };
-                                    let word_clz = b.ins().clz(shifted);
-                                    let w_nz = b.ins().icmp_imm_u(IntCC::NotEqual, w, 0);
-                                    let wbits_c = b.ins().iconst(I64, wbits as i64);
-                                    let contrib = b.ins().select(w_nz, word_clz, wbits_c);
-                                    let zero = b.ins().iconst(I64, 0);
-                                    let add = b.ins().select(found, zero, contrib);
-                                    lz = b.ins().iadd(lz, add);
-                                    found = b.ins().bor(found, w_nz);
-                                }
-                                let r = maskv(b, lz, dsize);
-                                if is_fv(*dst) {
-                                    let mut allknown = b.ins().iconst(types::I8, 1);
-                                    for wi in 0..n {
-                                        let sw = rs(b, *src, wi);
-                                        let wbits = if wi == n - 1 { top_bits } else { 64 };
-                                        let full =
-                                            b.ins().icmp_imm_u(IntCC::Equal, sw, mask_of(wbits));
-                                        allknown = b.ins().band(allknown, full);
-                                    }
-                                    let zero = b.ins().iconst(I64, 0);
-                                    let val = b.ins().select(allknown, r, zero);
-                                    let spcmask = b.ins().iconst(I64, mask_of(dsize));
-                                    let spc = b.ins().select(allknown, spcmask, zero);
-                                    wv(b, *dst, 0, val);
-                                    ws(b, *dst, 0, spc);
-                                } else {
-                                    wv(b, *dst, 0, r);
-                                }
+                            (O::LeadingZeros, M::TwoValue, _, None) => {
+                                let pad = nwords(src_size.get()) * 64 - src_size.get();
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 0);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    TvUnaryReduce {
+                                        // The first nonzero word settles it.
+                                        step: |b: &mut FunctionBuilder, _mask, acc, w| {
+                                            let c = b.ins().clz(w);
+                                            let nz = b.ins().icmp_imm_u(IntCC::NotEqual, w, 0);
+                                            (b.ins().iadd(acc, c), nz)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| {
+                                            let lz = b.ins().iadd_imm_s(acc, -i64::from(pad));
+                                            let r = maskv(b, lz, dst_size.get());
+                                            wv(b, *dst, 0, r);
+                                        },
+                                    },
+                                );
+                            }
+                            (O::LeadingZeros, M::FourValue, _, None) => {
+                                const FOUND: i64 = 1 << 63;
+                                const UNKNOWN: i64 = 1 << 62;
+                                let pad = nwords(src_size.get()) * 64 - src_size.get();
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 0);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    FvUnaryReduce {
+                                        step: |b: &mut FunctionBuilder, mask, acc, val, spc| {
+                                            let found =
+                                                b.ins().icmp_imm_s(IntCC::SignedLessThan, acc, 0);
+                                            let c = b.ins().clz(val);
+                                            let zero = b.ins().iconst(I64, 0);
+                                            let add = b.ins().select(found, zero, c);
+                                            let acc = b.ins().iadd(acc, add);
+
+                                            let nz = b.ins().icmp_imm_u(IntCC::NotEqual, val, 0);
+                                            let found_bit = b.ins().uextend(I64, nz);
+                                            let found_bit = b.ins().ishl_imm_u(found_bit, 63);
+                                            let unk = b.ins().band_not(mask, spc);
+                                            let has_unk =
+                                                b.ins().icmp_imm_u(IntCC::NotEqual, unk, 0);
+                                            let unk_bit = b.ins().uextend(I64, has_unk);
+                                            let unk_bit = b.ins().ishl_imm_u(unk_bit, 62);
+                                            let flags = b.ins().bor(found_bit, unk_bit);
+                                            (b.ins().bor(acc, flags), has_unk)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| {
+                                            // The count when all known, else x.
+                                            let unk = b.ins().band_imm_u(acc, UNKNOWN);
+                                            let known = b.ins().icmp_imm_u(IntCC::Equal, unk, 0);
+                                            let count = b.ins().band_imm_u(acc, !(FOUND | UNKNOWN));
+                                            let lz = b.ins().iadd_imm_s(count, -i64::from(pad));
+                                            let r = maskv(b, lz, dst_size.get());
+                                            let zero = b.ins().iconst(I64, 0);
+                                            let val = b.ins().select(known, r, zero);
+                                            let spcmask =
+                                                b.ins().iconst(I64, mask_of(dst_size.get()));
+                                            let spc = b.ins().select(known, spcmask, zero);
+                                            wv(b, *dst, 0, val);
+                                            ws(b, *dst, 0, spc);
+                                        },
+                                    },
+                                );
                             }
 
                             (O::RealNeg, _, _, _) => {
