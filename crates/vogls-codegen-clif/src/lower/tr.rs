@@ -6342,14 +6342,43 @@ fn clif_select_merge(
     (val, spc)
 }
 
-/// Copy `words` 64-bit words from `src_ptr` to `dst_ptr`. Used to move a wide
-/// value's whole word block (both planes for four-value) in one go.
+/// Copy `words` 64-bit words from `src_ptr` to `dst_ptr`.
 fn wide_copy(b: &mut FunctionBuilder, dst_ptr: Value, src_ptr: Value, words: u32) {
-    for i in 0..words {
-        let off = (i * 8) as i32;
-        let w = b.ins().load(I64, mem(), src_ptr, off);
-        b.ins().store(mem(), w, dst_ptr, off);
+    // For small amount, we use a manually unrolled version.
+    const WIDE_COPY_UNROLL_LIMIT: u32 = 3;
+    if words < WIDE_COPY_UNROLL_LIMIT {
+        for i in 0..words {
+            let off = (i * 8) as i32;
+            let w = b.ins().load(I64, mem(), src_ptr, off);
+            b.ins().store(mem(), w, dst_ptr, off);
+        }
+        return;
     }
+
+    // words >= 1 here, so we can use a `do { ... } while ()` loop.
+    let ptr_ty = b.func.dfg.value_type(dst_ptr);
+    let loop_bb = b.create_block();
+    let post_bb = b.create_block();
+    b.append_block_param(loop_bb, ptr_ty);
+
+    let zero = b.ins().iconst(ptr_ty, 0);
+    b.ins().jump(loop_bb, &[zero.into()]);
+
+    b.switch_to_block(loop_bb);
+    let off = b.block_params(loop_bb)[0];
+    let src = b.ins().iadd(src_ptr, off);
+    let dst = b.ins().iadd(dst_ptr, off);
+    let w = b.ins().load(I64, mem(), src, 0);
+    b.ins().store(mem(), w, dst, 0);
+    let next = b.ins().iadd_imm_u(off, 8);
+    let more = b
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedLessThan, next, i64::from(words) * 8);
+    b.ins().brif(more, loop_bb, &[next.into()], post_bb, &[]);
+
+    b.switch_to_block(post_bb);
+    b.seal_block(loop_bb);
+    b.seal_block(post_bb);
 }
 
 /// Fill a wide (>64) value's word block with a single four-value logic value
