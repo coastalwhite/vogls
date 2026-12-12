@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use vogls_bits::Bits;
 
 use crate::{
-    BasicBlock, BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, SignalBounds,
-    SignalKey, SignalSlice, VariableKey, slicex_signed,
+    BasicBlock, BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, Offset,
+    SignalBounds, SignalKey, SignalSlice, VariableKey, slicex_signed,
 };
 
 pub fn evaluate(
@@ -117,7 +117,7 @@ fn evaluate_impl(
                 }
                 _ = variables.insert(*dst, value);
             }
-            I::Drive(dst, dst_signal, src, offset) => {
+            I::Drive(dst, dst_signal, src, Offset::Constant(offset), _) => {
                 // @Performance. Use the kernels directly to calculate the mask and the result at
                 // the same time.
                 let old_value = initialized_signal(gl, signals, *dst_signal);
@@ -129,7 +129,7 @@ fn evaluate_impl(
                 variables.insert(*dst, update_mask);
                 signals.insert(*dst_signal, new_value);
             }
-            I::DriveSlice(dst, dst_signal, src, offset, bounds) => {
+            I::Drive(dst, dst_signal, src, Offset::Variable(offset), bounds) => {
                 let src_size = gl.vars.size(*src);
                 let signal_slice = SignalSlice::with_end(signals[dst_signal].size());
                 let Some((in_bounds, rel_offset)) = variables[offset]

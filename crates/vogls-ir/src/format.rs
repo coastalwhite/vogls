@@ -5,9 +5,9 @@ use std::fmt::{Display, Write};
 use crate::time::TimeFormat;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
-    Instruction, IntrinsicOp, LogicMode, Process, RandomKind, ResizeOp, SCALAR_VSIZE, SelectImmArm,
-    SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalKey, Time, UnaryOp, VariableKey,
-    VectorSize, WatchCondition, WatchEdge,
+    Instruction, IntrinsicOp, LogicMode, Offset, Process, RandomKind, ResizeOp, SCALAR_VSIZE,
+    SelectImmArm, SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalKey, Time, UnaryOp,
+    VariableKey, VectorSize, WatchCondition, WatchEdge,
 };
 
 const INDENT: &str = "  ";
@@ -616,7 +616,7 @@ impl ContextFormat for Instruction {
                 f.write_str(", ")?;
                 offset.ctx_fmt(f, ctx)?;
             }
-            Self::Drive(dst, sig, var, offset) => {
+            Self::Drive(dst, sig, var, Offset::Constant(offset), _) => {
                 dst.ctx_fmt(f, ctx)?;
                 f.write_str(" = drv")?;
                 f.write_str(" ")?;
@@ -628,7 +628,7 @@ impl ContextFormat for Instruction {
                     offset.fmt(f)?;
                 }
             }
-            Self::DriveSlice(dst, sig, var, offset, bounds) => {
+            Self::Drive(dst, sig, var, Offset::Variable(offset), bounds) => {
                 dst.ctx_fmt(f, ctx)?;
                 f.write_str(" = drv")?;
                 fmt_signal_bounds(f, ctx, *sig, *bounds)?;

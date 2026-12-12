@@ -9,7 +9,7 @@ use crate::dyn_format_string::{DynFormatArgument, DynFormatString};
 use crate::token_range::TokenRange;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
-    Instruction, IntrinsicOp, LogicMode, ProcessKey, ProcessKind, ResizeOp, SCALAR_VSIZE,
+    Instruction, IntrinsicOp, LogicMode, Offset, ProcessKey, ProcessKind, ResizeOp, SCALAR_VSIZE,
     SelectImmArm, SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalFlags, SignalKey,
     SignalSlice, TIME_VSIZE, TemporalRegionKey, Time, UnaryOp, VariableKey, WatchCondition,
     WatchEdge,
@@ -507,7 +507,7 @@ fn parse_process<'a>(
                 I::LastUpdateTime(..) => unreachable!(),
                 I::Probe(..) => unreachable!(),
                 I::ProbeSlice(..) => unreachable!(),
-                I::Drive(_, _, src, _) | I::DriveSlice(_, _, src, _, _) => {
+                I::Drive(_, _, src, _, _) => {
                     if let VarSize::Resolved(_, src_size) = symbols.var_sizes[&src.identifier()] {
                         symbols
                             .var_sizes
@@ -935,24 +935,23 @@ fn parse_instr<'a>(
             let src = parse_var(c, symbols, gl)?;
 
             c.trim_cursor();
-            if c.next_if_equals(',') {
+            let offset = if c.next_if_equals(',') {
                 c.trim_cursor();
                 if c.is_next_equal_to('%') {
-                    let offset = parse_var(c, symbols, gl)?;
-                    Instruction::DriveSlice(
-                        dst,
-                        signal,
-                        src,
-                        offset,
-                        SignalBounds::Constant(SignalSlice::with_end(VectorSize::MAX)),
-                    )
+                    Offset::Variable(parse_var(c, symbols, gl)?)
                 } else {
-                    let offset = parse_u32(c)?;
-                    Instruction::Drive(dst, signal, src, offset)
+                    Offset::Constant(parse_u32(c)?)
                 }
             } else {
-                Instruction::Drive(dst, signal, src, 0)
-            }
+                Offset::Constant(0)
+            };
+            Instruction::Drive(
+                dst,
+                signal,
+                src,
+                offset,
+                SignalBounds::Constant(SignalSlice::with_end(VectorSize::MAX)),
+            )
         }
 
         "vogls.black_box" => {

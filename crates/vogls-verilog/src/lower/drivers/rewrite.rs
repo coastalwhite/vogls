@@ -3,8 +3,8 @@
 use hashbrown::hash_map::Entry;
 use vogls_ir::vcd::VcdValue;
 use vogls_ir::{
-    BasicBlockBuilder, BasicBlockTerminator, Bits, GlobalContext, IntrinsicOp, SignalBounds,
-    SignalSlice, WatchCondition,
+    BasicBlockBuilder, BasicBlockTerminator, Bits, GlobalContext, IntrinsicOp, Offset,
+    SignalBounds, SignalSlice, WatchCondition,
 };
 
 use vogls_ir::SignalKey;
@@ -116,22 +116,29 @@ pub(super) fn apply_fuse_maps(
                         continue;
                     }
                 }
-                I::Drive(dst, signal, src, offset) => {
+                I::Drive(dst, signal, src, Offset::Constant(offset), _) => {
                     if let Some((to, slice)) = drive_map(signal) {
-                        let offset = offset + slice.lsb();
-                        builder.push_raw_instruction(I::Drive(*dst, *to, *src, offset));
+                        let offset = Offset::Constant(offset + slice.lsb());
+                        let bounds =
+                            SignalBounds::Constant(SignalSlice::with_end(gl.signals[*to].size));
+                        builder.push_raw_instruction(I::Drive(*dst, *to, *src, offset, bounds));
                         continue;
                     }
                 }
-                I::DriveSlice(dst, signal, src, partial, bounds) => {
+                I::Drive(dst, signal, src, Offset::Variable(partial), bounds) => {
                     if let Some((to, slice)) = drive_map(signal) {
                         // @NOTE: A wrapping 32-bit add, which is exact for the drive for the
                         // same reason as for `ProbeSlice` above.
                         let offset =
                             builder.plus_constant(gl, *partial, Bits::new_u32(slice.lsb()));
                         let bounds = fused_bounds(&mut builder, gl, *bounds, *slice);
-                        builder
-                            .push_raw_instruction(I::DriveSlice(*dst, *to, *src, offset, bounds));
+                        builder.push_raw_instruction(I::Drive(
+                            *dst,
+                            *to,
+                            *src,
+                            Offset::Variable(offset),
+                            bounds,
+                        ));
                         continue;
                     }
                 }

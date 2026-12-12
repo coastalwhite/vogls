@@ -6,9 +6,9 @@ use vogls_utils::{VgHashMap, VgHashSet};
 use crate::orders::post_order_keys;
 use crate::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification, BinaryOp,
-    GlobalContext, Instruction, LogicMode, ProcessKey, ResizeOp, SCALAR_VSIZE, SelectImmArm,
-    SelectMerge, ShiftImmOp, ShiftImmOpSimplification, Signal, SignalBounds, SignalKey,
-    SignalSlice, Time, UnaryOp, VariableKey, VariableMap, slicex_signed,
+    GlobalContext, Instruction, LogicMode, Offset, ProcessKey, ResizeOp, SCALAR_VSIZE,
+    SelectImmArm, SelectMerge, ShiftImmOp, ShiftImmOpSimplification, Signal, SignalBounds,
+    SignalKey, SignalSlice, Time, UnaryOp, VariableKey, VariableMap, slicex_signed,
 };
 
 pub fn constant_propagation(
@@ -789,8 +789,8 @@ fn constant_propagate_instruction(
             }
             not_constant!(dst);
         }
-        I::Drive(..) => PropagateResult { replace: false },
-        I::DriveSlice(dst, signal, src, offset, bounds) => {
+        I::Drive(_, _, _, Offset::Constant(_), _) => PropagateResult { replace: false },
+        I::Drive(dst, signal, src, Offset::Variable(offset), bounds) => {
             let (dst, signal, src, bounds) = (*dst, *signal, *src, *bounds);
 
             if let SignalBounds::Variable {
@@ -808,11 +808,11 @@ fn constant_propagate_instruction(
                     return PropagateResult { replace: true };
                 };
 
-                additional.push(I::DriveSlice(
+                additional.push(I::Drive(
                     dst,
                     signal,
                     src,
-                    *offset,
+                    Offset::Variable(*offset),
                     SignalBounds::Constant(bounds),
                 ));
                 return PropagateResult { replace: true };
@@ -844,7 +844,13 @@ fn constant_propagate_instruction(
 
                         if written.width() == src_size {
                             // Entire drive is in-bounds.
-                            additional.push(I::Drive(dst, signal, src, written.lsb()));
+                            additional.push(I::Drive(
+                                dst,
+                                signal,
+                                src,
+                                Offset::Constant(written.lsb()),
+                                SignalBounds::Constant(SignalSlice::with_end(signal_size)),
+                            ));
                             return PropagateResult { replace: true };
                         }
 

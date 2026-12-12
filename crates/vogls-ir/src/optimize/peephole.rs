@@ -135,7 +135,7 @@ pub fn peephole(
                             *bounds,
                         ),
                     ),
-                    I::Drive(..) | I::DriveSlice(..) => continue,
+                    I::Drive(..) => continue,
                     I::BlockArg(..) => continue,
                 };
                 let expr_key = exprs.insert((dst, csexpr));
@@ -617,7 +617,6 @@ fn peephole_instruction(
         I::Probe(..) => {}
         I::ProbeSlice(..) => {}
         I::Drive(..) => {}
-        I::DriveSlice(..) => {}
         I::BlockArg(..) => {}
     }
 
