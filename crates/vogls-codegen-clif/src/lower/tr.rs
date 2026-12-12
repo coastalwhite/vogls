@@ -29,7 +29,7 @@ use crate::lower::{
 };
 use crate::runtime::{ClifReadMem, ColdContextT, EventT, FnTable, Schedule, layout};
 
-use super::{Compiler, WideMap, top_i64, wide_load, wide_store};
+use super::{Compiler, WideMap, wide_load, wide_store};
 
 pub struct TrBuilder<'a, 'b> {
     compiler: &'a mut Compiler<'b>,
@@ -2792,6 +2792,9 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
 
                         let dst_size = gl.vars.size(*dst);
                         let src_size = gl.vars.size(*src);
+                        // Byte offset of the val plane of a wide four-value dst / src.
+                        let dst_val_off = i64::from(nwords(dst_size.get()) * 8);
+                        let src_val_off = i64::from(nwords(src_size.get()) * 8);
 
                         use LogicMode as M;
                         use ResizeOp as O;
@@ -2829,102 +2832,162 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                     (val, spc)
                                 })
                             }
-                            (O::Truncate | O::ZeroExtend | O::SignExtend, _, _, _) => {
-                                let dsize = sz(*dst);
-                                let ssize = sz(*src);
-                                let dn = nwords(dsize);
-                                let sn = nwords(ssize);
-                                let fv = is_fv(*dst);
-                                let dtop = top_i64(dsize);
-                                let ext_word = |i: u32| -> u64 {
-                                    let lo = (i * 64).max(ssize);
-                                    let hi = ((i + 1) * 64).min(dsize);
-                                    if lo >= hi {
-                                        return 0;
-                                    }
-                                    let width = hi - lo;
-                                    let m = if width >= 64 {
-                                        u64::MAX
-                                    } else {
-                                        (1u64 << width) - 1
-                                    };
-                                    m << (lo - i * 64)
-                                };
-                                match op {
-                                    ResizeOp::Truncate => {
-                                        for i in 0..dn {
-                                            let dmask = if i == dn - 1 { dtop } else { -1 };
-                                            let v = rv(b, *src, i);
-                                            let vv = b.ins().band_imm_u(v, dmask);
-                                            wv(b, *dst, i, vv);
-                                            if fv {
-                                                let s = rs(b, *src, i);
-                                                let sv = b.ins().band_imm_u(s, dmask);
-                                                ws(b, *dst, i, sv);
-                                            }
-                                        }
-                                    }
-                                    ResizeOp::ZeroExtend => {
-                                        for i in 0..dn {
-                                            let dmask = if i == dn - 1 { dtop } else { -1 };
-                                            let v = if i < sn {
-                                                rv(b, *src, i)
-                                            } else {
-                                                b.ins().iconst(I64, 0)
-                                            };
-                                            let vv = b.ins().band_imm_u(v, dmask);
-                                            wv(b, *dst, i, vv);
-                                            if fv {
-                                                let s = if i < sn {
-                                                    rs(b, *src, i)
-                                                } else {
-                                                    b.ins().iconst(I64, 0)
-                                                };
-                                                let s2 = b.ins().bor_imm_u(s, ext_word(i) as i64);
-                                                let sv = b.ins().band_imm_u(s2, dmask);
-                                                ws(b, *dst, i, sv);
-                                            }
-                                        }
-                                    }
-                                    ResizeOp::SignExtend => {
-                                        let sword = (ssize - 1) / 64;
-                                        let sbit = (ssize - 1) % 64;
-                                        let allone = b.ins().iconst(I64, -1);
-                                        let zero = b.ins().iconst(I64, 0);
-                                        let stopv = rv(b, *src, sword);
-                                        let shv = b.ins().ushr_imm_u(stopv, sbit as i64);
-                                        let signv = b.ins().band_imm_u(shv, 1);
-                                        let signv_b = b.ins().icmp_imm_u(IntCC::NotEqual, signv, 0);
-                                        let fillv = b.ins().select(signv_b, allone, zero);
-                                        let fills = if fv {
-                                            let stops = rs(b, *src, sword);
-                                            let shs = b.ins().ushr_imm_u(stops, sbit as i64);
-                                            let signs = b.ins().band_imm_u(shs, 1);
-                                            let signs_b =
-                                                b.ins().icmp_imm_u(IntCC::NotEqual, signs, 0);
-                                            Some(b.ins().select(signs_b, allone, zero))
-                                        } else {
-                                            None
-                                        };
-                                        for i in 0..dn {
-                                            let dmask = if i == dn - 1 { dtop } else { -1 };
-                                            let extc = b.ins().iconst(I64, ext_word(i) as i64);
-                                            let base_v = if i < sn { rv(b, *src, i) } else { zero };
-                                            let fh = b.ins().band(fillv, extc);
-                                            let vv0 = b.ins().bor(base_v, fh);
-                                            let vv = b.ins().band_imm_u(vv0, dmask);
-                                            wv(b, *dst, i, vv);
-                                            if fv {
-                                                let base_s =
-                                                    if i < sn { rs(b, *src, i) } else { zero };
-                                                let fs = b.ins().band(fills.unwrap(), extc);
-                                                let ss0 = b.ins().bor(base_s, fs);
-                                                let ss = b.ins().band_imm_u(ss0, dmask);
-                                                ws(b, *dst, i, ss);
-                                            }
-                                        }
-                                    }
-                                }
+                            // Wide resizes, plane by plane. Four-value planes: spc words
+                            // first, then val words, in both src and dst.
+                            (O::Truncate, M::TwoValue, Some(dst_six), None) => {
+                                let val = rv(b, *src, 0);
+                                let val = maskvsbs(b, val, dst_six);
+                                b.def_var(vmap[dst], val);
+                            }
+                            (O::Truncate, M::FourValue, Some(dst_six), None) => {
+                                let val = rv(b, *src, 0);
+                                let spc = rs(b, *src, 0);
+                                let val = maskvsbs(b, val, dst_six);
+                                let spc = maskvsbs(b, spc, dst_six);
+                                b.def_var(vmap[dst], val);
+                                b.def_var(spc_map[dst], spc);
+                            }
+                            (O::Truncate, M::TwoValue, None, None) => {
+                                let dst_ptr = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let src_ptr = wide_map[src].addr(b, ptr, cldctx, 0);
+                                wide_truncate_plane(b, dst_ptr, dst_size.get(), src_ptr);
+                            }
+                            (O::Truncate, M::FourValue, None, None) => {
+                                let dst_spc = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let src_spc = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let dst_val = b.ins().iadd_imm_u(dst_spc, dst_val_off);
+                                let src_val = b.ins().iadd_imm_u(src_spc, src_val_off);
+                                wide_truncate_plane(b, dst_spc, dst_size.get(), src_spc);
+                                wide_truncate_plane(b, dst_val, dst_size.get(), src_val);
+                            }
+                            // Extends from a narrow src: extend word 0 in registers, then
+                            // fill the words above it.
+                            (O::ZeroExtend, M::TwoValue, None, Some(_)) => {
+                                let dst_ptr = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let val = get(b, *src);
+                                b.ins().store(mem(), val, dst_ptr, 0);
+                                let zero = b.ins().iconst(I64, 0);
+                                wide_fill_tail(b, dst_ptr, dst_size.get(), 1, zero);
+                            }
+                            (O::ZeroExtend, M::FourValue, None, Some(src_six)) => {
+                                // Extended with known 0s: val 0, spc 1.
+                                let dst_spc = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let dst_val = b.ins().iadd_imm_u(dst_spc, dst_val_off);
+                                let spc = spc_get(b, *src);
+                                let spc = b.ins().bor_imm_u(spc, !src_six.mask(u64::MAX) as i64);
+                                let val = get(b, *src);
+                                b.ins().store(mem(), spc, dst_spc, 0);
+                                b.ins().store(mem(), val, dst_val, 0);
+                                let ones = b.ins().iconst(I64, -1);
+                                let zero = b.ins().iconst(I64, 0);
+                                wide_fill_tail(b, dst_spc, dst_size.get(), 1, ones);
+                                wide_fill_tail(b, dst_val, dst_size.get(), 1, zero);
+                            }
+                            (O::SignExtend, M::TwoValue, None, Some(src_six)) => {
+                                let dst_ptr = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let val = get(b, *src);
+                                let val = sign_extend(b, val, SixBitSize::N64, src_six);
+                                b.ins().store(mem(), val, dst_ptr, 0);
+                                let fill = b.ins().sshr_imm_u(val, 63);
+                                wide_fill_tail(b, dst_ptr, dst_size.get(), 1, fill);
+                            }
+                            (O::SignExtend, M::FourValue, None, Some(src_six)) => {
+                                // Both planes replicate their own top bit, so an x/z sign
+                                // bit extends as x/z.
+                                let dst_spc = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let dst_val = b.ins().iadd_imm_u(dst_spc, dst_val_off);
+                                let spc = spc_get(b, *src);
+                                let spc = sign_extend(b, spc, SixBitSize::N64, src_six);
+                                let val = get(b, *src);
+                                let val = sign_extend(b, val, SixBitSize::N64, src_six);
+                                b.ins().store(mem(), spc, dst_spc, 0);
+                                b.ins().store(mem(), val, dst_val, 0);
+                                let spc_fill = b.ins().sshr_imm_u(spc, 63);
+                                let val_fill = b.ins().sshr_imm_u(val, 63);
+                                wide_fill_tail(b, dst_spc, dst_size.get(), 1, spc_fill);
+                                wide_fill_tail(b, dst_val, dst_size.get(), 1, val_fill);
+                            }
+                            // Extends from a wide src.
+                            (O::ZeroExtend, M::TwoValue, None, None) => {
+                                let dst_ptr = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let src_ptr = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let zero = b.ins().iconst(I64, 0);
+                                wide_extend_plane(
+                                    b,
+                                    dst_ptr,
+                                    dst_size.get(),
+                                    src_ptr,
+                                    src_size.get(),
+                                    zero,
+                                );
+                            }
+                            (O::ZeroExtend, M::FourValue, None, None) => {
+                                // Extended with known 0s: val 0, spc 1.
+                                let dst_spc = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let src_spc = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let dst_val = b.ins().iadd_imm_u(dst_spc, dst_val_off);
+                                let src_val = b.ins().iadd_imm_u(src_spc, src_val_off);
+                                let ones = b.ins().iconst(I64, -1);
+                                let zero = b.ins().iconst(I64, 0);
+                                wide_extend_plane(
+                                    b,
+                                    dst_spc,
+                                    dst_size.get(),
+                                    src_spc,
+                                    src_size.get(),
+                                    ones,
+                                );
+                                wide_extend_plane(
+                                    b,
+                                    dst_val,
+                                    dst_size.get(),
+                                    src_val,
+                                    src_size.get(),
+                                    zero,
+                                );
+                            }
+                            (O::SignExtend, M::TwoValue, None, None) => {
+                                let dst_ptr = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let src_ptr = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let fill = wide_sign_fill(b, src_ptr, src_size.get());
+                                wide_extend_plane(
+                                    b,
+                                    dst_ptr,
+                                    dst_size.get(),
+                                    src_ptr,
+                                    src_size.get(),
+                                    fill,
+                                );
+                            }
+                            (O::SignExtend, M::FourValue, None, None) => {
+                                // Both planes replicate their own top bit, so an x/z sign
+                                // bit extends as x/z.
+                                let dst_spc = wide_map[dst].addr(b, ptr, cldctx, 0);
+                                let src_spc = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let dst_val = b.ins().iadd_imm_u(dst_spc, dst_val_off);
+                                let src_val = b.ins().iadd_imm_u(src_spc, src_val_off);
+                                let spc_fill = wide_sign_fill(b, src_spc, src_size.get());
+                                let val_fill = wide_sign_fill(b, src_val, src_size.get());
+                                wide_extend_plane(
+                                    b,
+                                    dst_spc,
+                                    dst_size.get(),
+                                    src_spc,
+                                    src_size.get(),
+                                    spc_fill,
+                                );
+                                wide_extend_plane(
+                                    b,
+                                    dst_val,
+                                    dst_size.get(),
+                                    src_val,
+                                    src_size.get(),
+                                    val_fill,
+                                );
+                            }
+                            (O::Truncate, _, None, Some(_))
+                            | (O::ZeroExtend | O::SignExtend, _, Some(_), None) => {
+                                unreachable!("{op:?} from {src_size:?} to {dst_size:?} bits")
                             }
                         }
                     }
@@ -6479,6 +6542,112 @@ fn wide_copy_shifted(
     b.switch_to_block(post_bb);
     b.seal_block(loop_bb);
     b.seal_block(post_bb);
+}
+
+/// Store `val` into `words` consecutive 64-bit words starting at `dst_ptr`.
+/// Unrolled below [`WIDE_COPY_UNROLL_LIMIT`] words, a loop otherwise.
+fn wide_splat(b: &mut FunctionBuilder, dst_ptr: Value, val: Value, words: u32) {
+    // For small amount, we use a manually unrolled version.
+    if words < WIDE_COPY_UNROLL_LIMIT {
+        for i in 0..words {
+            b.ins().store(mem(), val, dst_ptr, (i * 8) as i32);
+        }
+        return;
+    }
+
+    // words >= 1 here, so we can use a `do { ... } while ()` loop.
+    let ptr_ty = b.func.dfg.value_type(dst_ptr);
+    let loop_bb = b.create_block();
+    let post_bb = b.create_block();
+    b.append_block_param(loop_bb, ptr_ty);
+
+    let zero = b.ins().iconst(ptr_ty, 0);
+    b.ins().jump(loop_bb, &[zero.into()]);
+
+    b.switch_to_block(loop_bb);
+    let off = b.block_params(loop_bb)[0];
+    let dst = b.ins().iadd(dst_ptr, off);
+    b.ins().store(mem(), val, dst, 0);
+    let next = b.ins().iadd_imm_u(off, 8);
+    let more = b
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedLessThan, next, i64::from(words) * 8);
+    b.ins().brif(more, loop_bb, &[next.into()], post_bb, &[]);
+
+    b.switch_to_block(post_bb);
+    b.seal_block(loop_bb);
+    b.seal_block(post_bb);
+}
+
+/// Truncate one plane: the low `dsize` bits of the wide plane at `src_ptr` into
+/// the wide plane at `dst_ptr`.
+fn wide_truncate_plane(b: &mut FunctionBuilder, dst_ptr: Value, dsize: u32, src_ptr: Value) {
+    let whole = dsize / 64;
+    wide_copy(b, dst_ptr, src_ptr, whole);
+    if !dsize.is_multiple_of(64) {
+        let off = (whole * 8) as i32;
+        let w = b.ins().load(I64, mem(), src_ptr, off);
+        let w = b.ins().band_imm_u(w, super::top_i64(dsize));
+        b.ins().store(mem(), w, dst_ptr, off);
+    }
+}
+
+/// The top bit (bit `size - 1`) of the wide plane at `src_ptr`, replicated
+/// over a whole word.
+fn wide_sign_fill(b: &mut FunctionBuilder, src_ptr: Value, size: u32) -> Value {
+    let top = b
+        .ins()
+        .load(I64, mem(), src_ptr, ((nwords(size) - 1) * 8) as i32);
+    let bit = (size - 1) % 64;
+    let up = b.ins().ishl_imm_u(top, i64::from(63 - bit));
+    b.ins().sshr_imm_u(up, 63)
+}
+
+/// Extend one plane: the wide `ssize`-bit plane at `src_ptr` into the wide
+/// `dsize`-bit plane at `dst_ptr`, with every bit from `ssize` up taken from
+/// `fill` (a whole-word pattern) and the top word masked.
+fn wide_extend_plane(
+    b: &mut FunctionBuilder,
+    dst_ptr: Value,
+    dsize: u32,
+    src_ptr: Value,
+    ssize: u32,
+    fill: Value,
+) {
+    let (sn, dn) = (nwords(ssize), nwords(dsize));
+
+    // The whole src words.
+    wide_copy(b, dst_ptr, src_ptr, ssize / 64);
+
+    // The partial src top word, with the fill above the src bits.
+    let partial = ssize % 64;
+    if partial != 0 {
+        let off = ((sn - 1) * 8) as i32;
+        let w = b.ins().load(I64, mem(), src_ptr, off);
+        let ext = b.ins().band_imm_u(fill, !((1u64 << partial) - 1) as i64);
+        let mut w = b.ins().bor(w, ext);
+        if sn == dn {
+            w = b.ins().band_imm_u(w, super::top_i64(dsize));
+        }
+        b.ins().store(mem(), w, dst_ptr, off);
+    }
+
+    wide_fill_tail(b, dst_ptr, dsize, sn, fill);
+}
+
+/// Fill words `[from, dn)` of the wide `dsize`-bit plane at `dst_ptr` with
+/// `fill`, masking the top word.
+fn wide_fill_tail(b: &mut FunctionBuilder, dst_ptr: Value, dsize: u32, from: u32, fill: Value) {
+    let dn = nwords(dsize);
+    if from >= dn {
+        return;
+    }
+    let fill_ptr = b.ins().iadd_imm_u(dst_ptr, i64::from(from * 8));
+    wide_splat(b, fill_ptr, fill, dsize / 64 - from);
+    if !dsize.is_multiple_of(64) {
+        let top = b.ins().band_imm_u(fill, super::top_i64(dsize));
+        b.ins().store(mem(), top, dst_ptr, ((dn - 1) * 8) as i32);
+    }
 }
 
 /// Fill a wide (>64) value's word block with a single four-value logic value
