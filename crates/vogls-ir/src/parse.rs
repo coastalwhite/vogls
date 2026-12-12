@@ -506,7 +506,6 @@ fn parse_process<'a>(
                 },
                 I::LastUpdateTime(..) => unreachable!(),
                 I::Probe(..) => unreachable!(),
-                I::ProbeSlice(..) => unreachable!(),
                 I::Drive(_, _, src, _, _) => {
                     if let VarSize::Resolved(_, src_size) = symbols.var_sizes[&src.identifier()] {
                         symbols
@@ -902,7 +901,7 @@ fn parse_instr<'a>(
                 .insert(dst.identifier(), VarSize::Resolved(gl_signal.mode, size));
 
             c.trim_cursor();
-            if c.next_if_equals(',') {
+            let offset = if c.next_if_equals(',') {
                 c.trim_cursor();
                 if c.is_next_equal_to('%') {
                     let offset = parse_var(c, symbols, gl)?;
@@ -910,19 +909,19 @@ fn parse_instr<'a>(
                         dst.identifier(),
                         VarSize::Resolved(LogicMode::FourValue, size),
                     );
-                    Instruction::ProbeSlice(
-                        dst,
-                        signal,
-                        offset,
-                        SignalBounds::Constant(SignalSlice::with_end(VectorSize::MAX)),
-                    )
+                    Offset::Variable(offset)
                 } else {
-                    let offset = parse_u32(c)?;
-                    Instruction::Probe(dst, signal, offset)
+                    Offset::Constant(parse_u32(c)?)
                 }
             } else {
-                Instruction::Probe(dst, signal, 0)
-            }
+                Offset::Constant(0)
+            };
+            Instruction::Probe(
+                dst,
+                signal,
+                offset,
+                SignalBounds::Constant(SignalSlice::with_end(VectorSize::MAX)),
+            )
         }
         "drv" => {
             c.trim_cursor();

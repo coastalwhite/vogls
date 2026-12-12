@@ -1569,7 +1569,7 @@ fn ioff(b: &mut FunctionBuilder, _ptr: Type, base: Value, off: usize) -> Value {
 /// source held as `src_nwords` value words at `val_ptr` (and, for four-value
 /// sources, `src_nwords` special words at `spc_ptr`). Bits at or past `s_size`,
 /// and the whole field when `off_known` is false, read as x. Shared by the
-/// variable-offset `Slice` (wide source) and `ProbeSlice` (heap source); mirrors
+/// variable-offset `Slice` (wide source) and `Probe` (heap source); mirrors
 /// `vogls-codegen-c/src/slice.rs`. dst is always four-value.
 #[expect(clippy::too_many_arguments)]
 fn dyn_slice_read(

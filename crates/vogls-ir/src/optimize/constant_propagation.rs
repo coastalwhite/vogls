@@ -704,9 +704,9 @@ fn constant_propagate_instruction(
         }
 
         I::Intrinsic(dst, ..) | I::LastUpdateTime(dst, ..) => not_constant!(*dst),
-        I::Probe(dst, _, _) => not_constant!(*dst),
+        I::Probe(dst, _, Offset::Constant(_), _) => not_constant!(*dst),
 
-        I::ProbeSlice(dst, signal, offset, bounds) => {
+        I::Probe(dst, signal, Offset::Variable(offset), bounds) => {
             let (dst, signal, bounds) = (*dst, *signal, *bounds);
             let signal_key = signal;
 
@@ -730,10 +730,10 @@ fn constant_propagate_instruction(
                     return PropagateResult { replace: true };
                 };
 
-                additional.push(I::ProbeSlice(
+                additional.push(I::Probe(
                     dst,
                     signal,
-                    *offset,
+                    Offset::Variable(*offset),
                     SignalBounds::Constant(bounds),
                 ));
                 return PropagateResult { replace: true };
@@ -772,12 +772,13 @@ fn constant_propagate_instruction(
                             //
                             // @NOTE: A probe has the mode of its signal, while a slice is always
                             // four-valued.
-                            let offset = written.lsb();
+                            let offset = Offset::Constant(written.lsb());
+                            let bounds = SignalBounds::whole(signal.size);
                             if dst.mode() == signal.mode {
-                                additional.push(I::Probe(dst, signal_key, offset));
+                                additional.push(I::Probe(dst, signal_key, offset, bounds));
                             } else {
                                 let tgt = vars.insert(signal.mode, dst_size);
-                                additional.push(I::Probe(tgt, signal_key, offset));
+                                additional.push(I::Probe(tgt, signal_key, offset, bounds));
                                 additional.push(I::copy(vars, dst, tgt));
                             }
                             return PropagateResult { replace: true };
@@ -849,7 +850,7 @@ fn constant_propagate_instruction(
                                 signal,
                                 src,
                                 Offset::Constant(written.lsb()),
-                                SignalBounds::Constant(SignalSlice::with_end(signal_size)),
+                                SignalBounds::whole(signal_size),
                             ));
                             return PropagateResult { replace: true };
                         }

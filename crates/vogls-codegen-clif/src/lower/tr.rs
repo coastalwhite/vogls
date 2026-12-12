@@ -3741,7 +3741,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             }
                         }
                     }
-                    Instruction::Probe(dst, signal, offset) => {
+                    Instruction::Probe(dst, signal, Offset::Constant(offset), _) => {
                         let dst_size = gl.vars.size(*dst);
                         let signal_size = gl.signals[*signal].size;
 
@@ -3860,7 +3860,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             }
                         }
                     }
-                    Instruction::ProbeSlice(dst, signal, offset, bounds) => {
+                    Instruction::Probe(dst, signal, Offset::Variable(offset), bounds) => {
                         let dst_size = gl.vars.size(*dst);
                         let signal_size = gl.signals[*signal].size;
                         let offset_size = gl.vars.size(*offset);

@@ -2072,7 +2072,7 @@ fn lower_instruction(
             bce.last_update_time(rd, lupdt_indexes[&rt_key]);
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T2);
         }
-        I::Probe(dst, signal, offset) => {
+        I::Probe(dst, signal, Offset::Constant(offset), _) => {
             // Temporary Register Allocation:
             // T0:    RD  (ADDR / VAL / SPC)
             // T1:    RD  (VAL)
@@ -2140,7 +2140,7 @@ fn lower_instruction(
 
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T2);
         }
-        I::ProbeSlice(dst, signal, offset, bounds) => {
+        I::Probe(dst, signal, Offset::Variable(offset), bounds) => {
             // Temporary Register Allocation:
             // T0:    RD      (ADDR / VAL / SPC)
             // T1:    RD      (VAL) / Scratch if dst_size > 64
