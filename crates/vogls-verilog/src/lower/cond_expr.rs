@@ -444,7 +444,7 @@ impl<'a> CondExprBuilder<'a> {
             .terminal_lut
             .entry((signal, slice))
             .or_insert_with(|| self.conds.terminals.insert((signal, slice)));
-        CondExpr::new(CondExprKind::Terminal, key.get() as u64)
+        CondExpr::new(CondExprKind::Terminal, key.get())
     }
 }
 
@@ -457,7 +457,8 @@ impl CondExprs {
     ) {
         let kind = expr.kind();
         if kind == CondExprKind::Terminal {
-            let key = TerminalKey::from_usize(expr.index()).expect("a terminal is a valid key");
+            let key =
+                TerminalKey::from_u64(expr.index() as u64).expect("a terminal is a valid key");
             f(self.terminals[key].0);
             return;
         }
@@ -467,7 +468,8 @@ impl CondExprs {
         while let Some(expr) = scratch.pop() {
             let kind = expr.kind();
             if kind == CondExprKind::Terminal {
-                let key = TerminalKey::from_usize(expr.index()).expect("a terminal is a valid key");
+                let key =
+                    TerminalKey::from_u64(expr.index() as u64).expect("a terminal is a valid key");
                 f(self.terminals[key].0);
                 continue;
             }
@@ -484,7 +486,8 @@ impl CondExprs {
             K::ScalarConstant => 1,
             K::Constant => self.constants.bit_length(expr.as_constant()).get(),
             K::Terminal => {
-                let key = TerminalKey::from_usize(expr.index()).expect("a terminal is a valid key");
+                let key =
+                    TerminalKey::from_u64(expr.index() as u64).expect("a terminal is a valid key");
                 self.terminals[key].1.width().get()
             }
             K::ArithmeticNeg | K::BitwiseNot => self.width(child(0)),
@@ -647,8 +650,8 @@ impl CondExprs {
                     builder.constant(gl, self.constants.get(expr.as_constant()).into_owned())
                 }
                 K::Terminal => {
-                    let key =
-                        TerminalKey::from_usize(expr.index()).expect("a terminal is a valid key");
+                    let key = TerminalKey::from_u64(expr.index() as u64)
+                        .expect("a terminal is a valid key");
                     let (signal, slice) = self.terminals[key];
                     builder.probe_slice_constant(gl, signal, slice.lsb(), slice.width())
                 }

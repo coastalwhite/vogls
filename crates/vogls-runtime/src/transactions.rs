@@ -41,7 +41,7 @@ impl Transactions {
                 let mut w = std::mem::take(&mut self.words[word_idx]);
                 while w != 0 {
                     let bit = w.trailing_zeros() as usize;
-                    out.push(RtSignalKey::from_usize(word_idx * 64 + bit).unwrap());
+                    out.push(RtSignalKey::from_u64((word_idx * 64 + bit) as u64).unwrap());
                     w &= w - 1;
                 }
             }

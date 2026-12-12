@@ -117,7 +117,7 @@ impl<'a> DriverResolution<'a> {
             // Don't do any kind of fusing if only one side is a real.
             if (src.ty == T::Real) ^ (dst.ty == T::Real) {
                 for edge in start_edges_len..self.edges.len() {
-                    self.remove_edge(DriveEdgeKey::from_usize(edge).unwrap());
+                    self.remove_edge(DriveEdgeKey::from_u64(edge as u64).unwrap());
                 }
                 return match context {
                     Some(context) => self.push_context_expr(gl, srcs, dsts, context),

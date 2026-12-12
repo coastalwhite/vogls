@@ -171,7 +171,7 @@ impl VcdScopeBuilder<'_, '_> {
     }
 
     fn next_variable(&mut self) -> VcdVariableKey {
-        let key = VcdVariableKey::from_usize(self.num_variables).unwrap();
+        let key = VcdVariableKey::from_u64(self.num_variables as u64).unwrap();
         self.num_variables += 1;
         key
     }
