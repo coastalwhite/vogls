@@ -87,12 +87,12 @@ fn evaluate_impl(
             }
             I::Intrinsic(_, _, _) => todo!(),
             I::LastUpdateTime(_, _) => todo!(),
-            I::Probe(dst, src_signal, offset) => {
+            I::Probe(dst, src_signal, Offset::Constant(offset), _) => {
                 let bits = &signals[src_signal];
                 let bits = bits.slicez(*offset, gl.vars.size(*dst));
                 _ = variables.insert(*dst, bits);
             }
-            I::ProbeSlice(dst, src_signal, offset, bounds) => {
+            I::Probe(dst, src_signal, Offset::Variable(offset), bounds) => {
                 let dst_size = gl.vars.size(*dst);
                 let bits = &signals[src_signal];
                 let signal_slice = SignalSlice::with_end(bits.size());

@@ -1020,6 +1020,11 @@ impl SignalBounds {
         }
     }
 
+    /// Bounds that cover a whole signal of `signal_size` bits.
+    pub fn whole(signal_size: VectorSize) -> Self {
+        Self::Constant(SignalSlice::with_end(signal_size))
+    }
+
     fn foreach_var(self, mut f: impl FnMut(VariableKey)) {
         if let Self::Variable {
             offset,
@@ -1088,15 +1093,14 @@ pub enum Instruction {
     Intrinsic(VariableKey, Box<IntrinsicOp>, Box<[VariableKey]>),
     /// Store the 64-bit simulation time when a signal was last updated.
     LastUpdateTime(VariableKey, SignalKey),
-    Probe(VariableKey, SignalKey, u32),
     /// Probe the size of `dst` bits of a signal starting at the `offset`.
     ///
-    /// The `offset` variable is a signed 32-bit integer, so the probe may start before the
-    /// signal. Bits outside of the signal or outside of the `bounds` read as `x`. If the `offset`
-    /// contains `x` or `z`, the output is full `x`.
+    /// With an [`Offset::Variable`], the offset is a signed 32-bit integer, so the probe may
+    /// start before the signal. Bits outside of the signal or outside of the `bounds` read as
+    /// `x`. If the offset contains `x` or `z`, the output is full `x`. `dst` is four-valued.
     ///
     /// (dst, signal, offset, bounds)
-    ProbeSlice(VariableKey, SignalKey, VariableKey, SignalBounds),
+    Probe(VariableKey, SignalKey, Offset, SignalBounds),
 
     /// Drive `src` into a signal starting at the `offset`, poking it if the value is different than
     /// before. `dst` receives the mask of the bits that changed.
@@ -1189,8 +1193,7 @@ impl Instruction {
             | Self::SelectImm(dst, ..)
             | Self::BlockArg(dst, _)
             | Self::LastUpdateTime(dst, _)
-            | Self::Probe(dst, _, _)
-            | Self::ProbeSlice(dst, _, _, _)
+            | Self::Probe(dst, ..)
             | Self::Intrinsic(dst, _, _)
             | Self::Drive(dst, ..) => *dst,
         }
@@ -1210,8 +1213,7 @@ impl Instruction {
             | Self::SelectImm(dst, ..)
             | Self::BlockArg(dst, _)
             | Self::LastUpdateTime(dst, _)
-            | Self::Probe(dst, _, _)
-            | Self::ProbeSlice(dst, _, _, _)
+            | Self::Probe(dst, ..)
             | Self::Intrinsic(dst, _, _)
             | Self::Drive(dst, ..) => Some(dst),
         }
@@ -1231,8 +1233,7 @@ impl Instruction {
             | Self::SelectImm(..)
             | Self::BlockArg(..)
             | Self::LastUpdateTime(..)
-            | Self::Probe(..)
-            | Self::ProbeSlice(..) => false,
+            | Self::Probe(..) => false,
             Self::Drive(..) | Self::Intrinsic(..) => true,
         }
     }
@@ -1247,9 +1248,9 @@ impl Instruction {
                 *dst = f(*dst);
                 *src = f(*src);
             }
-            Self::ProbeSlice(dst, _, src, bounds) => {
+            Self::Probe(dst, _, offset, bounds) => {
                 *dst = f(*dst);
-                *src = f(*src);
+                *offset = offset.map_var(&mut f);
                 *bounds = bounds.map_var(&mut f);
             }
             Self::Binary(dst, _, src1, src2) | Self::Slice(dst, src1, src2) => {
@@ -1280,10 +1281,7 @@ impl Instruction {
                 *cond = f(*cond);
                 *src = f(*src);
             }
-            Self::Constant(dst, _)
-            | Self::Probe(dst, _, _)
-            | Self::LastUpdateTime(dst, _)
-            | Self::BlockArg(dst, _) => {
+            Self::Constant(dst, _) | Self::LastUpdateTime(dst, _) | Self::BlockArg(dst, _) => {
                 *dst = f(*dst);
             }
         }
@@ -1298,9 +1296,9 @@ impl Instruction {
                 f(*dst);
                 f(*src)
             }
-            Self::ProbeSlice(dst, _, src, bounds) => {
+            Self::Probe(dst, _, offset, bounds) => {
                 f(*dst);
-                f(*src);
+                offset.foreach_var(&mut f);
                 bounds.foreach_var(&mut f);
             }
             Self::Binary(dst, _, src1, src2) | Self::Slice(dst, src1, src2) => {
@@ -1331,10 +1329,7 @@ impl Instruction {
                 f(*cond);
                 f(*src);
             }
-            Self::Constant(dst, _)
-            | Self::LastUpdateTime(dst, _)
-            | Self::Probe(dst, _, _)
-            | Self::BlockArg(dst, _) => {
+            Self::Constant(dst, _) | Self::LastUpdateTime(dst, _) | Self::BlockArg(dst, _) => {
                 f(*dst);
             }
         }
@@ -1347,8 +1342,8 @@ impl Instruction {
             | Self::BinaryImm(_, _, src, _)
             | Self::SliceImm(_, src, _)
             | Self::ShiftImm(_, _, src, _) => f(*src),
-            Self::ProbeSlice(_, _, src, bounds) => {
-                f(*src);
+            Self::Probe(_, _, offset, bounds) => {
+                offset.foreach_var(&mut f);
                 bounds.foreach_var(&mut f);
             }
             Self::Binary(_, _, src1, src2) | Self::Slice(_, src1, src2) => {
@@ -1374,17 +1369,13 @@ impl Instruction {
                 f(*cond);
                 f(*src);
             }
-            Self::Constant(_, _)
-            | Self::LastUpdateTime(_, _)
-            | Self::Probe(_, _, _)
-            | Self::BlockArg(_, _) => {}
+            Self::Constant(_, _) | Self::LastUpdateTime(_, _) | Self::BlockArg(_, _) => {}
         }
     }
 
     fn map_signals(&mut self, mut f: impl FnMut(SignalKey) -> SignalKey) {
         match self {
-            Instruction::Probe(_, s, _)
-            | Instruction::ProbeSlice(_, s, _, _)
+            Instruction::Probe(_, s, _, _)
             | Instruction::Drive(_, s, _, _, _)
             | Instruction::LastUpdateTime(_, s) => *s = f(*s),
             Instruction::Constant(..)
@@ -1417,7 +1408,6 @@ impl Instruction {
             | Instruction::Intrinsic(..)
             | Instruction::BlockArg(..)
             | Instruction::Probe(..)
-            | Instruction::ProbeSlice(..)
             | Instruction::Drive(..)
             | Instruction::LastUpdateTime(..) => {}
         }
@@ -1438,7 +1428,6 @@ impl Instruction {
             | Self::Intrinsic(..)
             | Self::LastUpdateTime(..)
             | Self::Probe(..)
-            | Self::ProbeSlice(..)
             | Self::BlockArg(..) => {}
             Self::Drive(_, s, _, _, _) => *s = f(*s),
         }

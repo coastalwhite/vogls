@@ -5,8 +5,8 @@ use vogls_utils::{Table, VgHashMap, VgHashSet};
 use crate::optimize::{CSExpr, ExprKey, remap_vars};
 use crate::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification, GlobalContext,
-    Instruction, LogicMode, ProcessKey, ResizeOp, ResizeOpSimplification, SelectMerge, Signal,
-    SignalBounds, SignalKey, SignalSlice, TvPushdownVariant, UnaryOp, UnaryOpSimplification,
+    Instruction, LogicMode, Offset, ProcessKey, ResizeOp, ResizeOpSimplification, SelectMerge,
+    Signal, SignalBounds, SignalKey, TvPushdownVariant, UnaryOp, UnaryOpSimplification,
     VariableKey, VariableMap,
 };
 
@@ -123,10 +123,10 @@ pub fn peephole(
                     ),
                     I::Intrinsic(..) => continue,
                     I::LastUpdateTime(dst, signal) => (*dst, CSExpr::LastUpdateTime(*signal)),
-                    I::Probe(dst, signal, offset) => {
+                    I::Probe(dst, signal, Offset::Constant(offset), _) => {
                         (*dst, CSExpr::Probe(*signal, gl.vars.size(*dst), *offset))
                     }
-                    I::ProbeSlice(dst, signal, offset, bounds) => (
+                    I::Probe(dst, signal, Offset::Variable(offset), bounds) => (
                         *dst,
                         CSExpr::ProbeSlice(
                             *signal,
@@ -336,7 +336,12 @@ fn peephole_instruction(
                         return PeepholeResult::Changed;
                     }
                     CSExpr::Probe(signal, _, offset) => {
-                        *instr = I::Probe(*dst, *signal, *offset);
+                        *instr = I::Probe(
+                            *dst,
+                            *signal,
+                            Offset::Constant(*offset),
+                            SignalBounds::whole(signals[*signal].size),
+                        );
                         return PeepholeResult::Changed;
                     }
                     _ => {}
@@ -464,11 +469,11 @@ fn peephole_instruction(
                 let (_, expr) = &exprs[*csexpr];
                 match expr {
                     CSExpr::Probe(signal, width, 0) if *width == signals[*signal].size => {
-                        *instr = I::ProbeSlice(
+                        *instr = I::Probe(
                             *dst,
                             *signal,
-                            *offset,
-                            SignalBounds::Constant(SignalSlice::with_end(signals[*signal].size)),
+                            Offset::Variable(*offset),
+                            SignalBounds::whole(signals[*signal].size),
                         );
                         return PeepholeResult::Changed;
                     }
@@ -489,7 +494,12 @@ fn peephole_instruction(
                         return PeepholeResult::Changed;
                     }
                     CSExpr::Probe(signal, _, nested_offset) => {
-                        *instr = I::Probe(*dst, *signal, *nested_offset + *offset);
+                        *instr = I::Probe(
+                            *dst,
+                            *signal,
+                            Offset::Constant(*nested_offset + *offset),
+                            SignalBounds::whole(signals[*signal].size),
+                        );
                         return PeepholeResult::Changed;
                     }
                     _ => {}
@@ -615,7 +625,6 @@ fn peephole_instruction(
         I::Intrinsic(..) => {}
         I::LastUpdateTime(..) => {}
         I::Probe(..) => {}
-        I::ProbeSlice(..) => {}
         I::Drive(..) => {}
         I::BlockArg(..) => {}
     }

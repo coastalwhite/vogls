@@ -592,7 +592,7 @@ impl ContextFormat for Instruction {
                 f.write_str(" = lupdt ")?;
                 ctx.gl.signals.get(*sig).unwrap().ctx_fmt(f, ctx)?;
             }
-            Self::Probe(var, sig, offset) => {
+            Self::Probe(var, sig, Offset::Constant(offset), _) => {
                 let dst_size = ctx.gl.vars.size(*var);
                 let src_size = ctx.gl.signals[*sig].size;
                 if *offset > 0 || dst_size != src_size {
@@ -606,7 +606,7 @@ impl ContextFormat for Instruction {
                     ctx.gl.signals.get(*sig).unwrap().ctx_fmt(f, ctx)?;
                 }
             }
-            Self::ProbeSlice(var, sig, offset, bounds) => {
+            Self::Probe(var, sig, Offset::Variable(offset), bounds) => {
                 let dst_size = ctx.gl.vars.size(*var);
                 var.ctx_fmt(f, ctx)?;
                 write!(f, " = prb[{dst_size}]")?;

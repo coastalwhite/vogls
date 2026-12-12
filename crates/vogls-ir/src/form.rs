@@ -412,10 +412,10 @@ fn check_instruction(
             assert_eq!(dst.mode(), LogicMode::TwoValue);
             assert_eq!(gl.vars.size(*dst), TIME_VSIZE);
         }
-        I::Probe(dst, signal, _) => {
+        I::Probe(dst, signal, Offset::Constant(_), _) => {
             assert_eq!(dst.mode(), gl.signals[*signal].mode);
         }
-        I::ProbeSlice(dst, _, offset, _) => {
+        I::Probe(dst, _, Offset::Variable(offset), _) => {
             assert_eq!(dst.mode(), LogicMode::FourValue);
             // A signed 32-bit offset.
             assert_eq!(gl.vars.size(*offset), VSIZE_32);

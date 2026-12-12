@@ -860,7 +860,7 @@ impl BasicBlockBuilder {
         let src_size = gl.vars.size(src);
         let dst = gl.vars.insert(LogicMode::TwoValue, src_size);
         let src = self.convert_mode(gl, src, gl.signals[signal].mode);
-        let bounds = SignalBounds::Constant(SignalSlice::with_end(gl.signals[signal].size));
+        let bounds = SignalBounds::whole(gl.signals[signal].size);
         self.instrs.push(Instruction::Drive(
             dst,
             signal,
@@ -910,7 +910,7 @@ impl BasicBlockBuilder {
         let (offset, bounds) = match partial {
             None => (
                 Offset::Constant(0),
-                SignalBounds::Constant(SignalSlice::with_end(gl.signals[signal].size)),
+                SignalBounds::whole(gl.signals[signal].size),
             ),
             Some((offset, bounds)) => {
                 assert_eq!(gl.vars.size(offset), INTEGER_VSIZE);
@@ -926,7 +926,12 @@ impl BasicBlockBuilder {
         let s = &gl.signals[signal];
         let size = s.size;
         let dst = gl.vars.insert(s.mode, size);
-        self.instrs.push(Instruction::Probe(dst, signal, 0));
+        self.instrs.push(Instruction::Probe(
+            dst,
+            signal,
+            Offset::Constant(0),
+            SignalBounds::whole(size),
+        ));
         dst
     }
 
@@ -939,8 +944,12 @@ impl BasicBlockBuilder {
         bounds: SignalBounds,
     ) -> VariableKey {
         let dst = gl.vars.insert(LogicMode::FourValue, width);
-        self.instrs
-            .push(Instruction::ProbeSlice(dst, signal, offset, bounds));
+        self.instrs.push(Instruction::Probe(
+            dst,
+            signal,
+            Offset::Variable(offset),
+            bounds,
+        ));
         dst
     }
 
@@ -954,7 +963,12 @@ impl BasicBlockBuilder {
         let s = &gl.signals[signal];
         let src_size = s.size;
         let dst = gl.vars.insert(s.mode, width);
-        self.instrs.push(Instruction::Probe(dst, signal, offset));
+        self.instrs.push(Instruction::Probe(
+            dst,
+            signal,
+            Offset::Constant(offset),
+            SignalBounds::whole(src_size),
+        ));
         if offset <= src_size.get() - width.get() {
             return dst;
         }

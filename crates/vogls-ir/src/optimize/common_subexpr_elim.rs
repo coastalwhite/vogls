@@ -2,7 +2,9 @@ use hashbrown::hash_map::Entry;
 use vogls_utils::{TableMap, TableMapEntry, VgHashMap, VgHashSet};
 
 use crate::optimize::{CSExpr, ExprKey, remap_vars};
-use crate::{BasicBlockKey, GlobalContext, Instruction, ProcessKey, SignalKey, VariableKey};
+use crate::{
+    BasicBlockKey, GlobalContext, Instruction, Offset, ProcessKey, SignalKey, VariableKey,
+};
 
 pub fn common_subexpr_elim(
     gl: &mut GlobalContext,
@@ -99,7 +101,7 @@ pub fn common_subexpr_elim(
 
                         (*dst, CSExpr::LastUpdateTime(*signal))
                     }
-                    I::Probe(dst, signal, offset) => {
+                    I::Probe(dst, signal, Offset::Constant(offset), _) => {
                         generation = signal_generation
                             .get(signal)
                             .map(|&v| v + 1)
@@ -107,7 +109,7 @@ pub fn common_subexpr_elim(
 
                         (*dst, CSExpr::Probe(*signal, gl.vars.size(*dst), *offset))
                     }
-                    I::ProbeSlice(dst, signal, offset, bounds) => {
+                    I::Probe(dst, signal, Offset::Variable(offset), bounds) => {
                         generation = signal_generation
                             .get(signal)
                             .map(|&v| v + 1)

@@ -32,11 +32,16 @@ pub(super) fn apply_fuse_maps(
         use vogls_ir::Instruction as I;
         for i in std::mem::take(&mut gl.bbs[key].instrs) {
             match &i {
-                I::Probe(dst, signal, offset) => {
+                I::Probe(dst, signal, Offset::Constant(offset), _) => {
                     if let Some(tgt) = fused_signals.get(signal) {
                         match tgt {
                             FuseTarget::Signal(to, slice) => match slice {
-                                None => builder.push_raw_instruction(I::Probe(*dst, *to, *offset)),
+                                None => builder.push_raw_instruction(I::Probe(
+                                    *dst,
+                                    *to,
+                                    Offset::Constant(*offset),
+                                    SignalBounds::whole(gl.signals[*to].size),
+                                )),
                                 Some(slice) => {
                                     builder.probe_slice_constant(
                                         gl,
@@ -66,12 +71,15 @@ pub(super) fn apply_fuse_maps(
                         continue;
                     }
                 }
-                I::ProbeSlice(dst, signal, offset, bounds) => {
+                I::Probe(dst, signal, Offset::Variable(offset), bounds) => {
                     if let Some(tgt) = fused_signals.get(signal) {
                         match tgt {
                             FuseTarget::Signal(to, slice) => match slice {
-                                None => builder.push_raw_instruction(I::ProbeSlice(
-                                    *dst, *to, *offset, *bounds,
+                                None => builder.push_raw_instruction(I::Probe(
+                                    *dst,
+                                    *to,
+                                    Offset::Variable(*offset),
+                                    *bounds,
                                 )),
                                 Some(slice) => {
                                     // @NOTE: This is a wrapping 32-bit add of a non-negative
@@ -119,8 +127,7 @@ pub(super) fn apply_fuse_maps(
                 I::Drive(dst, signal, src, Offset::Constant(offset), _) => {
                     if let Some((to, slice)) = drive_map(signal) {
                         let offset = Offset::Constant(offset + slice.lsb());
-                        let bounds =
-                            SignalBounds::Constant(SignalSlice::with_end(gl.signals[*to].size));
+                        let bounds = SignalBounds::whole(gl.signals[*to].size);
                         builder.push_raw_instruction(I::Drive(*dst, *to, *src, offset, bounds));
                         continue;
                     }
@@ -128,7 +135,7 @@ pub(super) fn apply_fuse_maps(
                 I::Drive(dst, signal, src, Offset::Variable(partial), bounds) => {
                     if let Some((to, slice)) = drive_map(signal) {
                         // @NOTE: A wrapping 32-bit add, which is exact for the drive for the
-                        // same reason as for `ProbeSlice` above.
+                        // same reason as for the variable-offset `Probe` above.
                         let offset =
                             builder.plus_constant(gl, *partial, Bits::new_u32(slice.lsb()));
                         let bounds = fused_bounds(&mut builder, gl, *bounds, *slice);
