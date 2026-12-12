@@ -1094,8 +1094,6 @@ impl<'a> Compiler<'a> {
     ) {
         let d_size = self.gl.vars.size(dst).get();
         let dst_is_fv = src_is_fv || fill_with_x;
-        let dnw = nwords(d_size) as usize;
-        let dst_words = if dst_is_fv { 2 * dnw } else { dnw };
         let dst_wide = d_size > 64;
 
         let do_bb = b.create_block();
@@ -1148,12 +1146,23 @@ impl<'a> Compiler<'a> {
 
         // Unknown offset -> all x (zero all dst words).
         b.switch_to_block(zero_bb);
-        let z = b.ins().iconst(I64, 0);
         if dst_wide {
-            for i in 0..dst_words {
-                wide_store(b, self.ptr, params.cldctx, wide_map[&dst], i as u32, z);
-            }
+            let mode = if dst_is_fv {
+                LogicMode::FourValue
+            } else {
+                LogicMode::TwoValue
+            };
+            tr::wide_fill(
+                b,
+                self.ptr,
+                params.cldctx,
+                wide_map[&dst],
+                d_size,
+                mode,
+                vogls_bits::arithmetic::FvLogicValue::X,
+            );
         } else {
+            let z = b.ins().iconst(I64, 0);
             b.def_var(vmap[&dst], z);
             if dst_is_fv {
                 b.def_var(spc_map[&dst], z);

@@ -1321,7 +1321,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                              lhs_base,
                                              rhs_base,
                                              acc| {
-                                                tv_minmax_copy(
+                                                tv_wide_minmax(
                                                     b, size, is_max, dst_base, lhs_base, rhs_base,
                                                     acc,
                                                 )
@@ -1350,7 +1350,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                              lhs_base,
                                              rhs_base,
                                              acc| {
-                                                fv_minmax_copy(
+                                                fv_wide_minmax(
                                                     b, size, is_max, dst_base, lhs_base, rhs_base,
                                                     acc,
                                                 )
@@ -2312,7 +2312,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                              lhs_base,
                                              rhs_base,
                                              acc| {
-                                                tv_minmax_copy(
+                                                tv_wide_minmax(
                                                     b, size, false, dst_base, lhs_base, rhs_base,
                                                     acc,
                                                 )
@@ -2345,7 +2345,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                              lhs_base,
                                              rhs_base,
                                              acc| {
-                                                fv_minmax_copy(
+                                                fv_wide_minmax(
                                                     b, size, false, dst_base, lhs_base, rhs_base,
                                                     acc,
                                                 )
@@ -2388,7 +2388,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                              lhs_base,
                                              rhs_base,
                                              acc| {
-                                                tv_minmax_copy(
+                                                tv_wide_minmax(
                                                     b, size, true, dst_base, lhs_base, rhs_base,
                                                     acc,
                                                 )
@@ -2421,7 +2421,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                              lhs_base,
                                              rhs_base,
                                              acc| {
-                                                fv_minmax_copy(
+                                                fv_wide_minmax(
                                                     b, size, true, dst_base, lhs_base, rhs_base,
                                                     acc,
                                                 )
@@ -3629,15 +3629,9 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             if *offset == 0 && d_size == s_size {
                                 let n = nwords(d_size);
                                 let words = if is_fv(*dst) { 2 * n } else { n };
-                                for i in 0..words {
-                                    let w = b.ins().load(
-                                        I64,
-                                        mem(),
-                                        heap,
-                                        ((base + i as usize) * 8) as i32,
-                                    );
-                                    wide_store(b, ptr, params.cldctx, wide_map[dst], i, w);
-                                }
+                                let src_ptr = b.ins().iadd_imm_u(heap, (base * 8) as i64);
+                                let dst_ptr = wide_map[dst].addr(b, ptr, params.cldctx, 0);
+                                wide_copy(b, dst_ptr, src_ptr, words);
                             } else {
                                 let slice_src = self.compiler.signal_slice_src(
                                     b,
@@ -5188,26 +5182,11 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             }
                         }
                         None => {
-                            let dloc = self.wide_map[dst];
-                            let sloc = self.wide_map[src];
-                            let words = var_words(size, dst.mode());
-                            for i in 0..words {
-                                let w = wide_load(
-                                    &mut self.b,
-                                    self.compiler.ptr,
-                                    self.params.cldctx,
-                                    sloc,
-                                    i as u32,
-                                );
-                                wide_store(
-                                    &mut self.b,
-                                    self.compiler.ptr,
-                                    self.params.cldctx,
-                                    dloc,
-                                    i as u32,
-                                    w,
-                                );
-                            }
+                            let (ptr, cldctx) = (self.compiler.ptr, self.params.cldctx);
+                            let dst_ptr = self.wide_map[dst].addr(&mut self.b, ptr, cldctx, 0);
+                            let src_ptr = self.wide_map[src].addr(&mut self.b, ptr, cldctx, 0);
+                            let words = var_words(size, dst.mode()) as u32;
+                            wide_copy(&mut self.b, dst_ptr, src_ptr, words);
                         }
                     }
                 }
@@ -6386,7 +6365,7 @@ fn wide_copy(b: &mut FunctionBuilder, dst_ptr: Value, src_ptr: Value, words: u32
 /// Fill a wide (>64) value's word block with a single four-value logic value
 /// (every bit set to `value`), masking the top word. For a four-value dst the
 /// heap layout is n spc words then n val words.
-fn wide_fill(
+pub(super) fn wide_fill(
     b: &mut FunctionBuilder,
     ptr: Type,
     cldctx: Value,
@@ -6453,7 +6432,7 @@ fn wide_fill(
     b.seal_block(post_bb);
 
     // A partial top word of each plane is masked to the value's size.
-    if size % 64 != 0 {
+    if !size.is_multiple_of(64) {
         let top_mask = (u64::MAX >> (64 - size % 64)) as i64;
         let top_off = (full_words * 8) as i32;
         let val_top = b.ins().iconst(I64, pattern(value.val()) & top_mask);
@@ -7196,7 +7175,7 @@ fn fv_cmp_result(b: &mut FunctionBuilder, acc: Value) -> (Value, Value) {
 
 /// `min`/`max` finalize for a two-value reduction: copy the winning operand's
 /// words into `dst_base` (`min` keeps `lhs` when `lhs <= rhs`, i.e. `acc != 0`).
-fn tv_minmax_copy(
+fn tv_wide_minmax(
     b: &mut FunctionBuilder,
     size: VectorSize,
     is_max: bool,
@@ -7205,24 +7184,32 @@ fn tv_minmax_copy(
     rhs_base: Value,
     acc: Value,
 ) {
-    let n = nwords(size.get());
-    for i in 0..n {
-        let off = (i * 8) as i32;
-        let l = b.ins().load(I64, mem(), lhs_base, off);
-        let r = b.ins().load(I64, mem(), rhs_base, off);
-        let w = if is_max {
-            b.ins().select(acc, r, l)
-        } else {
-            b.ins().select(acc, l, r)
-        };
-        b.ins().store(mem(), w, dst_base, off);
-    }
+    // @Performance. There is likely something better that can be done here. A
+    // scan+copy into a pure copy, but wide minmax is quite rare.
+    clif_binary_bitwise(
+        b,
+        size,
+        dst_base,
+        lhs_base,
+        rhs_base,
+        TvTvFn {
+            iter: |b: &mut FunctionBuilder, l, r| {
+                if is_max {
+                    b.ins().select(acc, r, l)
+                } else {
+                    b.ins().select(acc, l, r)
+                }
+            },
+            // Both operands are already masked, so the winner is too.
+            mask: false,
+        },
+    );
 }
 
 /// `min`/`max` finalize for a four-value reduction (acc from [`fv_cmp_word_step`]):
 /// copy the winning operand's two planes, or fill `x` when either operand had an
 /// unknown bit.
-fn fv_minmax_copy(
+fn fv_wide_minmax(
     b: &mut FunctionBuilder,
     size: VectorSize,
     is_max: bool,
@@ -7236,20 +7223,30 @@ fn fv_minmax_copy(
     let leq = b.ins().band_imm_u(acc, 0b001);
     let leq_b = b.ins().icmp_imm_u(IntCC::NotEqual, leq, 0);
     let zero = b.ins().iconst(I64, 0);
-    // Both planes: spc words then val words.
-    let n = nwords(size.get());
-    for j in 0..2 * n {
-        let off = (j * 8) as i32;
-        let l = b.ins().load(I64, mem(), lhs_base, off);
-        let r = b.ins().load(I64, mem(), rhs_base, off);
+    // Pick the winner's word from each plane, or 0 (x) when not fully known.
+    let pick = move |b: &mut FunctionBuilder, l: Value, r: Value| {
         let win = if is_max {
             b.ins().select(leq_b, r, l)
         } else {
             b.ins().select(leq_b, l, r)
         };
-        let w = b.ins().select(known_b, win, zero);
-        b.ins().store(mem(), w, dst_base, off);
-    }
+        b.ins().select(known_b, win, zero)
+    };
+    clif_binary_bitwise(
+        b,
+        size,
+        dst_base,
+        lhs_base,
+        rhs_base,
+        FvFvFn {
+            iter: |b: &mut FunctionBuilder, lval, lspc, rval, rspc| {
+                (pick(b, lval, rval), pick(b, lspc, rspc))
+            },
+            // Both operands are already masked, so the winner (or 0) is too.
+            spc_mask: false,
+            val_mask: false,
+        },
+    );
 }
 
 /// Two-value reduction: `step(acc, lhs_word, rhs_word) -> (acc, early_exit)`.
