@@ -6426,6 +6426,61 @@ fn wide_copy(b: &mut FunctionBuilder, dst_ptr: Value, src_ptr: Value, words: u32
     b.seal_block(post_bb);
 }
 
+/// Like [`wide_copy`], but each dst word straddles two src words: `dst[i] =
+/// (src[i + 1] << shift) | (src[i] >> (64 - shift))` for `0 < shift < 64`.
+/// Reads `src[0..=words]`.
+fn wide_copy_shifted(
+    b: &mut FunctionBuilder,
+    dst_ptr: Value,
+    src_ptr: Value,
+    words: u32,
+    shift: u32,
+) {
+    debug_assert!(0 < shift && shift < 64);
+    let word = |b: &mut FunctionBuilder, src: Value, off: i32| {
+        let lo = b.ins().load(I64, mem(), src, off);
+        let hi = b.ins().load(I64, mem(), src, off + 8);
+        let lo = b.ins().ushr_imm_u(lo, i64::from(64 - shift));
+        let hi = b.ins().ishl_imm_u(hi, i64::from(shift));
+        b.ins().bor(hi, lo)
+    };
+
+    // For small amount, we use a manually unrolled version.
+    if words < WIDE_COPY_UNROLL_LIMIT {
+        for i in 0..words {
+            let off = (i * 8) as i32;
+            let w = word(b, src_ptr, off);
+            b.ins().store(mem(), w, dst_ptr, off);
+        }
+        return;
+    }
+
+    // words >= 1 here, so we can use a `do { ... } while ()` loop.
+    let ptr_ty = b.func.dfg.value_type(dst_ptr);
+    let loop_bb = b.create_block();
+    let post_bb = b.create_block();
+    b.append_block_param(loop_bb, ptr_ty);
+
+    let zero = b.ins().iconst(ptr_ty, 0);
+    b.ins().jump(loop_bb, &[zero.into()]);
+
+    b.switch_to_block(loop_bb);
+    let off = b.block_params(loop_bb)[0];
+    let src = b.ins().iadd(src_ptr, off);
+    let dst = b.ins().iadd(dst_ptr, off);
+    let w = word(b, src, 0);
+    b.ins().store(mem(), w, dst, 0);
+    let next = b.ins().iadd_imm_u(off, 8);
+    let more = b
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedLessThan, next, i64::from(words) * 8);
+    b.ins().brif(more, loop_bb, &[next.into()], post_bb, &[]);
+
+    b.switch_to_block(post_bb);
+    b.seal_block(loop_bb);
+    b.seal_block(post_bb);
+}
+
 /// Fill a wide (>64) value's word block with a single four-value logic value
 /// (every bit set to `value`), masking the top word. For a four-value dst the
 /// heap layout is n spc words then n val words.
@@ -6956,53 +7011,47 @@ fn clif_concat(
     high_base: Value,
     high_size: VectorSize,
 ) {
-    let dn = nwords(dst_size.get()) as usize;
-    let low_n = nwords(low_size.get()) as usize;
-    let high_n = nwords(high_size.get()) as usize;
-    let word_shift = (low_size.get() / 64) as usize;
-    let bit_shift = low_size.get() % 64;
-    let dtop = super::top_i64(dst_size.get());
-    let planes = if is_fv { 2 } else { 1 };
+    let dn = nwords(dst_size.get());
+    let low_n = nwords(low_size.get());
+    let high_n = nwords(high_size.get());
+    let ws = low_size.get() / 64;
+    let bs = low_size.get() % 64;
 
-    for p in 0..planes {
-        // Plane base word offsets: spc plane first (p == 0), then val plane.
-        let d_off = (p * dn) as i32;
-        let l_off = (p * low_n) as i32;
-        let h_off = (p * high_n) as i32;
-        let zero = b.ins().iconst(I64, 0);
-        let mut acc: Vec<Value> = vec![zero; dn];
+    // Byte offsets of each plane in (dst, low, high): spc plane first, then val.
+    let planes = [(0, 0, 0), (dn * 8, low_n * 8, high_n * 8)];
+    let planes = if is_fv { &planes[..] } else { &planes[..1] };
 
-        // Low operand at bit 0.
-        for k in 0..low_n {
-            acc[k] = b.ins().load(I64, mem(), low_base, (l_off + k as i32) * 8);
+    for &(d, l, h) in planes {
+        let dst = b.ins().iadd_imm_u(dst_base, i64::from(d));
+        let low = b.ins().iadd_imm_u(low_base, i64::from(l));
+        let high = b.ins().iadd_imm_u(high_base, i64::from(h));
+
+        // The whole low words.
+        wide_copy(b, dst, low, ws);
+
+        let dst_high = b.ins().iadd_imm_u(dst, i64::from(ws * 8));
+        if bs == 0 {
+            wide_copy(b, dst_high, high, high_n);
+            continue;
         }
-        // High operand starting at bit `low_size`.
-        for k in 0..high_n {
-            let hw = b.ins().load(I64, mem(), high_base, (h_off + k as i32) * 8);
-            let lo = k + word_shift;
-            if bit_shift == 0 {
-                if lo < dn {
-                    acc[lo] = b.ins().bor(acc[lo], hw);
-                }
-            } else {
-                let losh = b.ins().ishl_imm_u(hw, bit_shift as i64);
-                if lo < dn {
-                    acc[lo] = b.ins().bor(acc[lo], losh);
-                }
-                let hish = b.ins().ushr_imm_u(hw, (64 - bit_shift) as i64);
-                if lo + 1 < dn {
-                    acc[lo + 1] = b.ins().bor(acc[lo + 1], hish);
-                }
-            }
-        }
-        // Mask the top word to the dst width and store.
-        for i in 0..dn {
-            let v = if i == dn - 1 {
-                b.ins().band_imm_u(acc[i], dtop)
-            } else {
-                acc[i]
-            };
-            b.ins().store(mem(), v, dst_base, (d_off + i as i32) * 8);
+
+        // Boundary word: the partial low[ws] under the bottom of high[0].
+        let low_top = b.ins().load(I64, mem(), low, (ws * 8) as i32);
+        let high0 = b.ins().load(I64, mem(), high, 0);
+        let high0 = b.ins().ishl_imm_u(high0, i64::from(bs));
+        let w = b.ins().bor(low_top, high0);
+        b.ins().store(mem(), w, dst_high, 0);
+
+        // The words above it straddle two high words each.
+        let dst_shifted = b.ins().iadd_imm_u(dst_high, 8);
+        wide_copy_shifted(b, dst_shifted, high, high_n - 1, bs);
+
+        // What spills out of high's top word, if the dst has a word for it.
+        if ws + high_n < dn {
+            let top = b.ins().load(I64, mem(), high, ((high_n - 1) * 8) as i32);
+            let spill = b.ins().ushr_imm_u(top, i64::from(64 - bs));
+            b.ins()
+                .store(mem(), spill, dst_shifted, ((high_n - 1) * 8) as i32);
         }
     }
 }
