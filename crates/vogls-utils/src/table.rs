@@ -15,14 +15,14 @@ macro_rules! new_table_key {
         $(#[$meta])*
         #[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
         #[repr(transparent)]
-        $vis struct $name($crate::NonMaxUsize);
+        $vis struct $name($crate::NonMaxU64);
 
         impl $crate::TableKey for $name {
-            fn get(self) -> usize {
+            fn get(self) -> u64 {
                 self.0.get()
             }
-            fn from_usize(value: usize) -> Option<Self> {
-                $crate::NonMaxUsize::new(value).map(Self)
+            fn from_u64(value: u64) -> Option<Self> {
+                $crate::NonMaxU64::new(value).map(Self)
             }
         }
 
@@ -35,8 +35,8 @@ macro_rules! new_table_key {
 }
 
 pub trait TableKey: Sized + Copy {
-    fn get(self) -> usize;
-    fn from_usize(value: usize) -> Option<Self>;
+    fn get(self) -> u64;
+    fn from_u64(value: u64) -> Option<Self>;
 }
 
 #[derive(Clone)]
@@ -162,7 +162,7 @@ impl<K: TableKey, V> Index<K> for Table<K, V> {
     type Output = V;
 
     fn index(&self, index: K) -> &Self::Output {
-        &self.values[index.get()]
+        &self.values[index.get() as usize]
     }
 }
 impl<K: TableKey, V> Index<K> for SecondaryTable<K, V> {
@@ -182,7 +182,7 @@ impl<KK: TableKey, K, V> Index<KK> for TableMap<KK, K, V> {
 
 impl<K: TableKey, V> IndexMut<K> for Table<K, V> {
     fn index_mut(&mut self, index: K) -> &mut <Self as Index<K>>::Output {
-        &mut self.values[index.get()]
+        &mut self.values[index.get() as usize]
     }
 }
 impl<K: TableKey, V> IndexMut<K> for SecondaryTable<K, V> {
@@ -287,7 +287,7 @@ impl<K: TableKey, V> SecondaryTable<K, V> {
         }
         impl<V> ExactSizeIterator for ExtendNone<V> {}
         self.0.values.extend(ExtendNone(
-            (key.get() + 1).saturating_sub(self.len()),
+            (key.get() as usize + 1).saturating_sub(self.len()),
             PhantomData,
         ));
     }
@@ -298,7 +298,7 @@ impl<K: TableKey, V> SecondaryTable<K, V> {
     }
 
     pub fn remove(&mut self, key: K) -> Option<V> {
-        if self.capacity() > key.get() {
+        if self.capacity() > key.get() as usize {
             self.0[key].take()
         } else {
             None
@@ -362,7 +362,7 @@ impl<KK, K: Hash + Eq, V> TableMap<KK, K, V> {
 
 impl<K: TableKey, V> Table<K, V> {
     pub fn insert(&mut self, value: V) -> K {
-        let key = K::from_usize(self.values.len()).expect("Table overflow");
+        let key = K::from_u64(self.values.len() as u64).expect("Table overflow");
         self.values.push(value);
         key
     }
@@ -370,7 +370,7 @@ impl<K: TableKey, V> Table<K, V> {
     pub fn table_key_iter(
         &self,
     ) -> impl ExactSizeIterator<Item = K> + DoubleEndedIterator + 'static {
-        (0..self.len()).map(|i| K::from_usize(i).expect("out-of-bounds"))
+        (0..self.len()).map(|i| K::from_u64(i as u64).expect("out-of-bounds"))
     }
 
     pub fn key_value_iter(&self) -> impl ExactSizeIterator<Item = (K, &V)> + DoubleEndedIterator {
@@ -505,6 +505,6 @@ impl<KK: TableKey, K, V> TableMap<KK, K, V> {
     pub fn table_key_iter(
         &self,
     ) -> impl ExactSizeIterator<Item = KK> + DoubleEndedIterator + 'static {
-        (0..self.len()).map(|i| KK::from_usize(i).expect("out-of-bounds"))
+        (0..self.len()).map(|i| KK::from_u64(i as u64).expect("out-of-bounds"))
     }
 }

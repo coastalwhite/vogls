@@ -443,7 +443,7 @@ pub fn generate_signals_heap(
             let signal = &signals[key];
             eprintln!("{}: {}", signal.name, i);
         }
-        (key, RtSignalKey::from_usize(i).unwrap())
+        (key, RtSignalKey::from_u64(i as u64).unwrap())
     }));
     heap_refs.resize(
         signals.len(),

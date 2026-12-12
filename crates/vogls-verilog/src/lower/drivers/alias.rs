@@ -442,14 +442,14 @@ impl<'a> DriverResolution<'a> {
                 }
             };
             if is_root {
-                live.set(n.get(), true);
+                live.set(n.get() as usize, true);
                 work.push(n);
             }
         }
         while let Some(n) = work.pop() {
             let mut mark = |m: DriveNodeKey| {
-                if !live.get(m.get()) {
-                    live.set(m.get(), true);
+                if !live.get(m.get() as usize) {
+                    live.set(m.get() as usize, true);
                     work.push(m);
                 }
             };
@@ -470,7 +470,7 @@ impl<'a> DriverResolution<'a> {
         // edges.
         let mut ins = Vec::new();
         for n in live.false_idx_iter() {
-            let n = DriveNodeKey::from_usize(n).unwrap();
+            let n = DriveNodeKey::from_u64(n as u64).unwrap();
             self.collect_in(n, &mut ins);
             for &e in &ins {
                 self.remove_edge(e);
@@ -485,7 +485,7 @@ impl<'a> DriverResolution<'a> {
             let mut next = self.nodes[n].fst_read_out();
             while let Some(r) = next {
                 next = self.read_edges[r].next_out;
-                if live.get(self.read_edges[r].to.get()) {
+                if live.get(self.read_edges[r].to.get() as usize) {
                     prev = Some(r);
                     continue;
                 }

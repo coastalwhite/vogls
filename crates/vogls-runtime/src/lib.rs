@@ -64,11 +64,11 @@ impl From<io::Error> for RuntimeError {
 
 impl RtSignalKey {
     pub fn as_usize(self) -> usize {
-        self.get()
+        self.get() as usize
     }
 
     pub fn as_u64(self) -> u64 {
-        self.get() as u64
+        self.get()
     }
 }
 

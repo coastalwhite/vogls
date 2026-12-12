@@ -559,7 +559,7 @@ impl BytecodeInstruction for PushTransaction {
         }
 
         let rt = u64::from(imm20);
-        let rt = RtSignalKey::from_usize(rt as usize).unwrap();
+        let rt = RtSignalKey::from_u64(rt).unwrap();
         cldctx.txs.push(rt);
     }
 }
@@ -629,7 +629,7 @@ impl BytecodeInstruction for PushTransactionSlot {
         }
 
         let rt = u64::from(imm20) | (u64::from(additional_slots[0].0) << 20);
-        let rt = RtSignalKey::from_usize(rt as usize).unwrap();
+        let rt = RtSignalKey::from_u64(rt).unwrap();
         cldctx.txs.push(rt);
     }
 }
