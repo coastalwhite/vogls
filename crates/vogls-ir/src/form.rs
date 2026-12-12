@@ -5,9 +5,9 @@ use vogls_utils::{VgHashMap, VgHashSet};
 
 use crate::token_range::TokenRange;
 use crate::{
-    BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, LogicMode, Process,
-    ProcessKind, ResizeOp, SCALAR_VSIZE, SelectMerge, TIME_VSIZE, TemporalRegionKey, VSIZE_32,
-    VariableKey, WatchCondition,
+    BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, IntrinsicOp, LogicMode,
+    Process, ProcessKind, ResizeOp, SCALAR_VSIZE, SelectMerge, TIME_VSIZE, TemporalRegionKey,
+    VSIZE_32, VariableKey, WatchCondition,
 };
 
 struct Fail {
@@ -391,7 +391,23 @@ fn check_instruction(
                 }
             }
         }
-        I::Intrinsic(..) => {}
+        I::Intrinsic(_, op, items) => match &**op {
+            IntrinsicOp::Assert(_) => {
+                assert_eq!(gl.vars.size(items[0]), SCALAR_VSIZE);
+            }
+            IntrinsicOp::Time => {}
+            IntrinsicOp::Finish => {}
+            IntrinsicOp::Random(_) => {}
+            IntrinsicOp::Display(_) => {}
+            IntrinsicOp::VcdOpenFile(_) => {}
+            IntrinsicOp::VcdAppendModule(_) => {}
+            IntrinsicOp::VcdPause => {}
+            IntrinsicOp::VcdResume => {}
+            IntrinsicOp::SetTimeFormat(_) => {}
+            IntrinsicOp::TestPlusargs => {}
+            IntrinsicOp::BlackBox => {}
+            IntrinsicOp::ReadMem(_) => {}
+        },
         I::LastUpdateTime(dst, _) => {
             assert_eq!(dst.mode(), LogicMode::TwoValue);
             assert_eq!(gl.vars.size(*dst), TIME_VSIZE);

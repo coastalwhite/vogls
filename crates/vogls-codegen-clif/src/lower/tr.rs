@@ -3473,38 +3473,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 b.def_var(vmap[dst], z);
                             }
                             IntrinsicOp::Assert(fmt) => {
-                                // Assert condition truthiness: two-value nonzero, or the
-                                // known-1 pattern (spc & val) for four-value; a wide operand
-                                // is or-reduced word by word.
-                                let cond = if gl.vars.size(items[0]).get() > 64 {
-                                    let n = nwords(gl.vars.size(items[0]).get());
-                                    let fv = items[0].mode() == LogicMode::FourValue;
-                                    let mut acc = b.ins().iconst(I64, 0);
-                                    for i in 0..n {
-                                        let voff = if fv { n + i } else { i };
-                                        let vw = wide_load(
-                                            b,
-                                            ptr,
-                                            params.cldctx,
-                                            wide_map[&items[0]],
-                                            voff,
-                                        );
-                                        let known = if fv {
-                                            let sw = wide_load(
-                                                b,
-                                                ptr,
-                                                params.cldctx,
-                                                wide_map[&items[0]],
-                                                i,
-                                            );
-                                            b.ins().band(sw, vw)
-                                        } else {
-                                            vw
-                                        };
-                                        acc = b.ins().bor(acc, known);
-                                    }
-                                    acc
-                                } else if items[0].mode() == LogicMode::FourValue {
+                                let cond = if items[0].mode() == LogicMode::FourValue {
                                     let cv = b.use_var(vmap[&items[0]]);
                                     let cs = b.use_var(spc_map[&items[0]]);
                                     b.ins().band(cs, cv)
