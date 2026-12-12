@@ -973,6 +973,29 @@ pub enum ShiftImmOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Offset {
+    /// A constant offset.
+    Constant(u32),
+    /// A signed 32-bit offset variable.
+    Variable(VariableKey),
+}
+impl Offset {
+    #[must_use]
+    fn map_var(self, f: impl FnOnce(VariableKey) -> VariableKey) -> Self {
+        match self {
+            Self::Constant(o) => Self::Constant(o),
+            Self::Variable(v) => Self::Variable(f(v)),
+        }
+    }
+
+    fn foreach_var(self, f: impl FnOnce(VariableKey)) {
+        if let Self::Variable(v) = self {
+            f(v);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SignalBounds {
     /// Probe or drive is a constant lower and upper bound.
     Constant(SignalSlice),
@@ -1075,25 +1098,11 @@ pub enum Instruction {
     /// (dst, signal, offset, bounds)
     ProbeSlice(VariableKey, SignalKey, VariableKey, SignalBounds),
 
-    /// Update the value of a signal, poking it if the value is different than before.
-    ///
-    /// A drive can be a "partial" drive, meaning that the source value is offset by a certain
-    /// amount of bits, and no bits beyond a certain point will be affected.
-    Drive(VariableKey, SignalKey, VariableKey, u32),
-    /// Drive `src` into a signal starting at the `offset`.
-    ///
-    /// The `offset` variable is a signed 32-bit integer, so the drive may start before the
-    /// signal. Bits outside of the signal or outside of the `bounds` are not driven. If the
-    /// `offset` contains `x` or `z`, nothing is driven.
+    /// Drive `src` into a signal starting at the `offset`, poking it if the value is different than
+    /// before. `dst` receives the mask of the bits that changed.
     ///
     /// (dst, signal, src, offset, bounds)
-    DriveSlice(
-        VariableKey,
-        SignalKey,
-        VariableKey,
-        VariableKey,
-        SignalBounds,
-    ),
+    Drive(VariableKey, SignalKey, VariableKey, Offset, SignalBounds),
 
     /// Read the block argument at an index of the parameters of the basic block it is in.
     ///
@@ -1183,8 +1192,7 @@ impl Instruction {
             | Self::Probe(dst, _, _)
             | Self::ProbeSlice(dst, _, _, _)
             | Self::Intrinsic(dst, _, _)
-            | Self::Drive(dst, ..)
-            | Self::DriveSlice(dst, ..) => *dst,
+            | Self::Drive(dst, ..) => *dst,
         }
     }
 
@@ -1205,8 +1213,7 @@ impl Instruction {
             | Self::Probe(dst, _, _)
             | Self::ProbeSlice(dst, _, _, _)
             | Self::Intrinsic(dst, _, _)
-            | Self::Drive(dst, ..)
-            | Self::DriveSlice(dst, ..) => Some(dst),
+            | Self::Drive(dst, ..) => Some(dst),
         }
     }
 
@@ -1226,7 +1233,7 @@ impl Instruction {
             | Self::LastUpdateTime(..)
             | Self::Probe(..)
             | Self::ProbeSlice(..) => false,
-            Self::Drive(..) | Self::DriveSlice(..) | Self::Intrinsic(..) => true,
+            Self::Drive(..) | Self::Intrinsic(..) => true,
         }
     }
 
@@ -1256,15 +1263,11 @@ impl Instruction {
                     *s = f(*s);
                 }
             }
-            Self::DriveSlice(dst, _, src, partial, bounds) => {
+            Self::Drive(dst, _, src, offset, bounds) => {
                 *dst = f(*dst);
                 *src = f(*src);
-                *partial = f(*partial);
+                *offset = offset.map_var(&mut f);
                 *bounds = bounds.map_var(&mut f);
-            }
-            Self::Drive(dst, _, src, _) => {
-                *dst = f(*dst);
-                *src = f(*src);
             }
             Self::Select(dst, cond, truthy, falsy, _) => {
                 *dst = f(*dst);
@@ -1311,14 +1314,10 @@ impl Instruction {
                     f(*s);
                 }
             }
-            Self::Drive(dst, _, src, _) => {
+            Self::Drive(dst, _, src, offset, bounds) => {
                 f(*dst);
                 f(*src);
-            }
-            Self::DriveSlice(dst, _, src, partial, bounds) => {
-                f(*dst);
-                f(*src);
-                f(*partial);
+                offset.foreach_var(&mut f);
                 bounds.foreach_var(&mut f);
             }
             Self::Select(dst, cond, truthy, falsy, _) => {
@@ -1347,8 +1346,7 @@ impl Instruction {
             | Self::Resize(_, _, src)
             | Self::BinaryImm(_, _, src, _)
             | Self::SliceImm(_, src, _)
-            | Self::ShiftImm(_, _, src, _)
-            | Self::Drive(_, _, src, _) => f(*src),
+            | Self::ShiftImm(_, _, src, _) => f(*src),
             Self::ProbeSlice(_, _, src, bounds) => {
                 f(*src);
                 bounds.foreach_var(&mut f);
@@ -1362,9 +1360,9 @@ impl Instruction {
                     f(*s);
                 }
             }
-            Self::DriveSlice(_dst, _, src, partial, bounds) => {
+            Self::Drive(_dst, _, src, offset, bounds) => {
                 f(*src);
-                f(*partial);
+                offset.foreach_var(&mut f);
                 bounds.foreach_var(&mut f);
             }
             Self::Select(_, cond, truthy, falsy, _) => {
@@ -1387,8 +1385,7 @@ impl Instruction {
         match self {
             Instruction::Probe(_, s, _)
             | Instruction::ProbeSlice(_, s, _, _)
-            | Instruction::Drive(_, s, _, _)
-            | Instruction::DriveSlice(_, s, _, _, _)
+            | Instruction::Drive(_, s, _, _, _)
             | Instruction::LastUpdateTime(_, s) => *s = f(*s),
             Instruction::Constant(..)
             | Instruction::Unary(..)
@@ -1422,7 +1419,6 @@ impl Instruction {
             | Instruction::Probe(..)
             | Instruction::ProbeSlice(..)
             | Instruction::Drive(..)
-            | Instruction::DriveSlice(..)
             | Instruction::LastUpdateTime(..) => {}
         }
     }
@@ -1444,7 +1440,7 @@ impl Instruction {
             | Self::Probe(..)
             | Self::ProbeSlice(..)
             | Self::BlockArg(..) => {}
-            Self::Drive(_, s, _, _) | Self::DriveSlice(_, s, _, _, _) => *s = f(*s),
+            Self::Drive(_, s, _, _, _) => *s = f(*s),
         }
     }
 }

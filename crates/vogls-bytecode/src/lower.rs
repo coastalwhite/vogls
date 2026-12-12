@@ -5,7 +5,7 @@ use vogls_codegen::{HeapAlignment, HeapBuilder, HeapRef, insert_bb_arg_copies};
 use vogls_ir::watchers::WatchMap;
 use vogls_ir::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, ContextFormat, DisplayContext,
-    GlobalContext, Instruction, IntrinsicOp, LabelDisplay, LogicMode, ProcessKey, ResizeOp,
+    GlobalContext, Instruction, IntrinsicOp, LabelDisplay, LogicMode, Offset, ProcessKey, ResizeOp,
     SCALAR_VSIZE, SelectImmArm, SelectMerge, ShiftImmOp, SignalBounds, SignalFlags, SignalKey,
     SignalSlice, UnaryOp, VSIZE_64, VariableKey, VariableMap, WatchEdge,
 };
@@ -2351,7 +2351,7 @@ fn lower_instruction(
 
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T3);
         }
-        I::Drive(dst, signal, src, partial) => {
+        I::Drive(dst, signal, src, Offset::Constant(partial), _) => {
             // Temporary Register Allocation:
             // T0:    RS       (ADDR / VAL / SPC)
             // T1:    RS       (VAL)
@@ -2636,7 +2636,7 @@ fn lower_instruction(
                 }
             }
         }
-        I::DriveSlice(dst, signal, src, partial, bounds) => {
+        I::Drive(dst, signal, src, Offset::Variable(partial), bounds) => {
             // Temporary Register Allocation:
             // T0:    RS       (ADDR / VAL / SPC)
             // T1:    RS       (VAL)

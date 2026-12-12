@@ -123,7 +123,7 @@ pub fn common_subexpr_elim(
                             ),
                         )
                     }
-                    I::Drive(_, signal, _, _) | I::DriveSlice(_, signal, _, _, _) => {
+                    I::Drive(_, signal, _, _, _) => {
                         match signal_generation.entry(*signal) {
                             Entry::Occupied(mut entry) => *entry.get_mut() += 1,
                             Entry::Vacant(entry) => _ = entry.insert(0),

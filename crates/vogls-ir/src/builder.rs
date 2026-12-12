@@ -5,8 +5,8 @@ use crate::form::{check_ir_form, check_process_form};
 use crate::token_range::TokenRange;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification,
-    BinaryOp, Bits, GlobalContext, INTEGER_VSIZE, Instruction, IntrinsicOp, LogicMode, Process,
-    ProcessKey, ProcessKind, RandomKind, ResizeOp, ResizeOpSimplification, SCALAR_VSIZE,
+    BinaryOp, Bits, GlobalContext, INTEGER_VSIZE, Instruction, IntrinsicOp, LogicMode, Offset,
+    Process, ProcessKey, ProcessKind, RandomKind, ResizeOp, ResizeOpSimplification, SCALAR_VSIZE,
     SelectImmArm, SelectMerge, ShiftImmOp, SignalBounds, SignalKey, SignalSlice, TIME_VSIZE,
     TemporalRegionKey, Time, UnaryOp, UnaryOpSimplification, VSIZE_32, VSIZE_64, VariableKey,
     VectorSize, WatchCondition,
@@ -860,8 +860,14 @@ impl BasicBlockBuilder {
         let src_size = gl.vars.size(src);
         let dst = gl.vars.insert(LogicMode::TwoValue, src_size);
         let src = self.convert_mode(gl, src, gl.signals[signal].mode);
-        self.instrs
-            .push(Instruction::Drive(dst, signal, src, offset));
+        let bounds = SignalBounds::Constant(SignalSlice::with_end(gl.signals[signal].size));
+        self.instrs.push(Instruction::Drive(
+            dst,
+            signal,
+            src,
+            Offset::Constant(offset),
+            bounds,
+        ));
         dst
     }
     pub fn drive_partial(
@@ -901,14 +907,18 @@ impl BasicBlockBuilder {
         let src_size = gl.vars.size(src);
         let dst = gl.vars.insert(LogicMode::TwoValue, src_size);
         let src = self.convert_mode(gl, src, gl.signals[signal].mode);
-        match partial {
-            None => self.instrs.push(Instruction::Drive(dst, signal, src, 0)),
+        let (offset, bounds) = match partial {
+            None => (
+                Offset::Constant(0),
+                SignalBounds::Constant(SignalSlice::with_end(gl.signals[signal].size)),
+            ),
             Some((offset, bounds)) => {
                 assert_eq!(gl.vars.size(offset), INTEGER_VSIZE);
-                self.instrs
-                    .push(Instruction::DriveSlice(dst, signal, src, offset, bounds))
+                (Offset::Variable(offset), bounds)
             }
-        }
+        };
+        self.instrs
+            .push(Instruction::Drive(dst, signal, src, offset, bounds));
         dst
     }
 

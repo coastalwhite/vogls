@@ -6,8 +6,8 @@ use vogls_utils::{VgHashMap, VgHashSet};
 use crate::token_range::TokenRange;
 use crate::{
     BasicBlockKey, BasicBlockTerminator, GlobalContext, Instruction, IntrinsicOp, LogicMode,
-    Process, ProcessKind, ResizeOp, SCALAR_VSIZE, SelectMerge, TIME_VSIZE, TemporalRegionKey,
-    VSIZE_32, VariableKey, WatchCondition,
+    Offset, Process, ProcessKind, ResizeOp, SCALAR_VSIZE, SelectMerge, TIME_VSIZE,
+    TemporalRegionKey, VSIZE_32, VariableKey, WatchCondition,
 };
 
 struct Fail {
@@ -420,11 +420,11 @@ fn check_instruction(
             // A signed 32-bit offset.
             assert_eq!(gl.vars.size(*offset), VSIZE_32);
         }
-        I::Drive(dst, signal, src, _) => {
+        I::Drive(dst, signal, src, Offset::Constant(_), _) => {
             FailReason::assert_mode(gl.signals[*signal].mode, src.mode())?;
             FailReason::assert_size(gl.vars.size(*dst), gl.vars.size(*src))?;
         }
-        I::DriveSlice(dst, signal, src, offset, _) => {
+        I::Drive(dst, signal, src, Offset::Variable(offset), _) => {
             FailReason::assert_mode(gl.signals[*signal].mode, src.mode())?;
             // A signed 32-bit offset.
             FailReason::assert_size(VSIZE_32, gl.vars.size(*offset))?;

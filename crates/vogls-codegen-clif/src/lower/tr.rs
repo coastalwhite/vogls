@@ -16,7 +16,7 @@ use vogls_bits::arithmetic::FvLogicValue;
 use vogls_codegen::HeapAlignment;
 use vogls_ir::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, Instruction, IntrinsicOp,
-    LogicMode, ResizeOp, SCALAR_VSIZE, SelectMerge, ShiftImmOp, SignalBounds, SignalFlags,
+    LogicMode, Offset, ResizeOp, SCALAR_VSIZE, SelectMerge, ShiftImmOp, SignalBounds, SignalFlags,
     SignalSlice, UnaryOp, VSIZE_32, VSIZE_64, VariableKey, VectorSize, WatchEdge,
 };
 use vogls_runtime::RtSignalKey;
@@ -4070,7 +4070,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
 
                         b.switch_to_block(done_bb);
                     }
-                    Instruction::Drive(dst, signal, src, offset) => {
+                    Instruction::Drive(dst, signal, src, Offset::Constant(offset), _) => {
                         let src_size = gl.vars.size(*src);
                         let signal_size = gl.signals[*signal].size;
 
@@ -4707,7 +4707,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             );
                         }
                     }
-                    Instruction::DriveSlice(dst, signal, src, offset, bounds) => {
+                    Instruction::Drive(dst, signal, src, Offset::Variable(offset), bounds) => {
                         use LogicMode as M;
 
                         let src_size = gl.vars.size(*src);
