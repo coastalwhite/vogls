@@ -444,92 +444,158 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 let spc = b.ins().uextend(I64, allk);
                                 (val, spc)
                             }),
-                            (O::ReduceOr | O::ReduceAnd | O::ReduceXor, _, _, _) => {
-                                let n = nwords(sz(*src));
-                                let ssize = sz(*src);
-                                if is_fv(*src) {
-                                    let mut k1 = b.ins().iconst(I64, 0);
-                                    let mut k0 = b.ins().iconst(I64, 0);
-                                    let mut notk = b.ins().iconst(I64, 0);
-                                    let mut xor = b.ins().iconst(I64, 0);
-                                    let mut all1 = b.ins().iconst(types::I8, 1);
-                                    for i in 0..n {
-                                        let sv = rv(b, *src, i);
-                                        let ss = rs(b, *src, i);
-                                        let m = if i == n - 1 { top_i64(ssize) } else { -1 };
-                                        let k1i = b.ins().band(ss, sv);
-                                        k1 = b.ins().bor(k1, k1i);
-                                        let nsv = b.ins().bnot(sv);
-                                        let k0i = b.ins().band(ss, nsv);
-                                        let k0i = b.ins().band_imm_u(k0i, m);
-                                        k0 = b.ins().bor(k0, k0i);
-                                        let nss = b.ins().bnot(ss);
-                                        let notki = b.ins().band_imm_u(nss, m);
-                                        notk = b.ins().bor(notk, notki);
-                                        xor = b.ins().bxor(xor, sv);
-                                        let eqs = b.ins().icmp_imm_u(IntCC::Equal, ss, m);
-                                        let eqv = b.ins().icmp_imm_u(IntCC::Equal, sv, m);
-                                        let a1i = b.ins().band(eqs, eqv);
-                                        all1 = b.ins().band(all1, a1i);
-                                    }
-                                    let all_known = b.ins().icmp_imm_u(IntCC::Equal, notk, 0);
-                                    let (z0, z1) = match op {
-                                        UnaryOp::ReduceOr => {
-                                            let has1 = b.ins().icmp_imm_u(IntCC::NotEqual, k1, 0);
-                                            let z1 = b.ins().bor(all_known, has1);
-                                            (has1, z1)
-                                        }
-                                        UnaryOp::ReduceAnd => {
-                                            let has0 = b.ins().icmp_imm_u(IntCC::NotEqual, k0, 0);
-                                            let z1 = b.ins().bor(all_known, has0);
-                                            (all1, z1)
-                                        }
-                                        _ => {
-                                            let pc = b.ins().popcnt(xor);
-                                            let par = b.ins().band_imm_u(pc, 1);
-                                            let parb = b.ins().icmp_imm_u(IntCC::NotEqual, par, 0);
-                                            let z0 = b.ins().band(all_known, parb);
-                                            (z0, all_known)
-                                        }
-                                    };
-                                    let vz = b.ins().uextend(I64, z0);
-                                    let sz2 = b.ins().uextend(I64, z1);
-                                    wv(b, *dst, 0, vz);
-                                    ws(b, *dst, 0, sz2);
-                                } else {
-                                    let r = match op {
-                                        UnaryOp::ReduceOr => {
-                                            let mut acc = b.ins().iconst(I64, 0);
-                                            for i in 0..n {
-                                                let w = rv(b, *src, i);
-                                                acc = b.ins().bor(acc, w);
-                                            }
-                                            let c = b.ins().icmp_imm_u(IntCC::NotEqual, acc, 0);
-                                            b.ins().uextend(I64, c)
-                                        }
-                                        UnaryOp::ReduceAnd => {
-                                            let mut acc = b.ins().iconst(types::I8, 1);
-                                            for i in 0..n {
-                                                let w = rv(b, *src, i);
-                                                let m =
-                                                    if i == n - 1 { top_i64(ssize) } else { -1 };
-                                                let eq = b.ins().icmp_imm_u(IntCC::Equal, w, m);
-                                                acc = b.ins().band(acc, eq);
-                                            }
-                                            b.ins().uextend(I64, acc)
-                                        }
-                                        _ => {
-                                            let mut acc = b.ins().iconst(I64, 0);
-                                            for i in 0..n {
-                                                let w = rv(b, *src, i);
-                                                acc = b.ins().bxor(acc, w);
-                                            }
+                            (O::ReduceOr, M::TwoValue, _, None) => {
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 0);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    TvUnaryReduce {
+                                        // Any nonzero word settles it.
+                                        step: |b: &mut FunctionBuilder, _mask, _acc, w| {
+                                            let nz = b.ins().icmp_imm_u(IntCC::NotEqual, w, 0);
+                                            (b.ins().uextend(I64, nz), nz)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| wv(b, *dst, 0, acc),
+                                    },
+                                );
+                            }
+                            (O::ReduceAnd, M::TwoValue, _, None) => {
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 1);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    TvUnaryReduce {
+                                        // Any word that is not all ones settles it.
+                                        step: |b: &mut FunctionBuilder, mask, _acc, w| {
+                                            let ones = b.ins().icmp(IntCC::Equal, w, mask);
+                                            let not_ones = b.ins().bxor_imm_u(ones, 1);
+                                            (b.ins().uextend(I64, ones), not_ones)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| wv(b, *dst, 0, acc),
+                                    },
+                                );
+                            }
+                            (O::ReduceXor, M::TwoValue, _, None) => {
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 0);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    TvUnaryReduce {
+                                        // Fold the words; the parity of the fold is the result.
+                                        step: |b: &mut FunctionBuilder, _mask, acc, w| {
+                                            let no_exit = b.ins().iconst(types::I8, 0);
+                                            (b.ins().bxor(acc, w), no_exit)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| {
                                             let pc = b.ins().popcnt(acc);
-                                            b.ins().band_imm_u(pc, 1)
-                                        }
-                                    };
-                                    wv(b, *dst, 0, r);
-                                }
+                                            let par = b.ins().band_imm_u(pc, 1);
+                                            wv(b, *dst, 0, par);
+                                        },
+                                    },
+                                );
+                            }
+                            (O::ReduceOr, M::FourValue, _, None) => {
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 0);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    FvUnaryReduce {
+                                        // Flag: a known 1 was seen, which settles it.
+                                        step: |b: &mut FunctionBuilder, mask, acc, val, spc| {
+                                            let k1 = b.ins().band(spc, val);
+                                            let has1 = b.ins().icmp_imm_u(IntCC::NotEqual, k1, 0);
+                                            let acc = fv_reduce_acc(b, mask, acc, spc, has1);
+                                            (acc, has1)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| {
+                                            // 1 on a known 1, else 0 when all known, else x.
+                                            let has1 = b.ins().band_imm_u(acc, 0b01);
+                                            let unk = b.ins().band_imm_u(acc, 0b10);
+                                            let all_known =
+                                                b.ins().icmp_imm_u(IntCC::Equal, unk, 0);
+                                            let all_known = b.ins().uextend(I64, all_known);
+                                            let spc = b.ins().bor(all_known, has1);
+                                            wv(b, *dst, 0, has1);
+                                            ws(b, *dst, 0, spc);
+                                        },
+                                    },
+                                );
+                            }
+                            (O::ReduceAnd, M::FourValue, _, None) => {
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 0);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    FvUnaryReduce {
+                                        // Flag: a known 0 was seen, which settles it.
+                                        step: |b: &mut FunctionBuilder, mask, acc, val, spc| {
+                                            let k0 = b.ins().band_not(spc, val);
+                                            let has0 = b.ins().icmp_imm_u(IntCC::NotEqual, k0, 0);
+                                            let acc = fv_reduce_acc(b, mask, acc, spc, has0);
+                                            (acc, has0)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| {
+                                            // 1 when every bit is a known 1 (acc == 0), 0 on a
+                                            // known 0, else x.
+                                            let all1 = b.ins().icmp_imm_u(IntCC::Equal, acc, 0);
+                                            let val = b.ins().uextend(I64, all1);
+                                            let has0 = b.ins().band_imm_u(acc, 0b01);
+                                            let spc = b.ins().bor(val, has0);
+                                            wv(b, *dst, 0, val);
+                                            ws(b, *dst, 0, spc);
+                                        },
+                                    },
+                                );
+                            }
+                            (O::ReduceXor, M::FourValue, _, None) => {
+                                let src_base = wide_map[src].addr(b, ptr, cldctx, 0);
+                                let acc0 = b.ins().iconst(I64, 0);
+                                clif_unary_reduce(
+                                    b,
+                                    src_size,
+                                    acc0,
+                                    src_base,
+                                    FvUnaryReduce {
+                                        // Flag: running parity. Any unknown bit settles it (x).
+                                        step: |b: &mut FunctionBuilder, mask, acc, val, spc| {
+                                            let pc = b.ins().popcnt(val);
+                                            let par = b.ins().band_imm_u(pc, 1);
+                                            let acc = b.ins().bxor(acc, par);
+                                            let unk = b.ins().band_not(mask, spc);
+                                            let has_unk =
+                                                b.ins().icmp_imm_u(IntCC::NotEqual, unk, 0);
+                                            let unk_bit = b.ins().uextend(I64, has_unk);
+                                            let unk_bit = b.ins().ishl_imm_u(unk_bit, 1);
+                                            (b.ins().bor(acc, unk_bit), has_unk)
+                                        },
+                                        finish: |b: &mut FunctionBuilder, acc| {
+                                            // The parity when all known, else x.
+                                            let unk = b.ins().band_imm_u(acc, 0b10);
+                                            let all_known =
+                                                b.ins().icmp_imm_u(IntCC::Equal, unk, 0);
+                                            let spc = b.ins().uextend(I64, all_known);
+                                            let par = b.ins().band_imm_u(acc, 0b01);
+                                            let val = b.ins().band(par, spc);
+                                            wv(b, *dst, 0, val);
+                                            ws(b, *dst, 0, spc);
+                                        },
+                                    },
+                                );
                             }
                             (O::LeadingZeros, M::TwoValue, _, Some(_)) => map!(val => @tv {
                                 let shifted = if src_size.get() < 64 {
@@ -7046,6 +7112,140 @@ fn clif_binary_reduce(
     b.switch_to_block(done_bb);
     f.finish(b, size, lhs_base, rhs_base, acc_out);
     acc_out
+}
+
+trait UnaryReduceFn {
+    fn reduce(
+        &mut self,
+        b: &mut FunctionBuilder,
+        size: VectorSize,
+        valid_mask: Value,
+        acc: Value,
+        src_ptr: Value,
+    ) -> (Value, Value);
+
+    fn finish(&mut self, b: &mut FunctionBuilder, size: VectorSize, acc: Value);
+}
+
+/// Fold the words of the wide value at `src_base` into an I64 accumulator,
+/// from the top word down, stopping early once `f.reduce` says the result is
+/// settled. Mirrors [`clif_binary_reduce`].
+fn clif_unary_reduce(
+    b: &mut FunctionBuilder,
+    size: VectorSize,
+    acc0: Value,
+    src_base: Value,
+    mut f: impl UnaryReduceFn,
+) -> Value {
+    let nwords = nwords(size.get());
+
+    let reduce_bb = b.create_block();
+    let done_bb = b.create_block();
+    let it = b.append_block_param(reduce_bb, I64);
+    let acc_in = b.append_block_param(reduce_bb, I64);
+    let acc_out = b.append_block_param(done_bb, I64);
+
+    let top = b.ins().iconst(I64, ((nwords - 1) * 8) as i64);
+    b.ins()
+        .jump(reduce_bb, &[BlockArg::from(top), BlockArg::from(acc0)]);
+
+    b.switch_to_block(reduce_bb);
+    let src_ptr = b.ins().iadd(src_base, it);
+    // Live-bit mask of the current word: the top word is partial, the rest full.
+    let is_top = b
+        .ins()
+        .icmp_imm_u(IntCC::Equal, it, ((nwords - 1) * 8) as i64);
+    let top_mask = b.ins().iconst(I64, super::top_i64(size.get()));
+    let all_ones = b.ins().iconst(I64, -1);
+    let valid_mask = b.ins().select(is_top, top_mask, all_ones);
+    let (acc, early_exit) = f.reduce(b, size, valid_mask, acc_in, src_ptr);
+
+    // Continue to the next-lower word unless the fold settled or we ran out.
+    let at_bottom = b.ins().icmp_imm_u(IntCC::Equal, it, 0);
+    let stop = b.ins().bor(early_exit, at_bottom);
+    let next = b.ins().iadd_imm_u(it, -8);
+    b.ins().brif(
+        stop,
+        done_bb,
+        &[BlockArg::from(acc)],
+        reduce_bb,
+        &[BlockArg::from(next), BlockArg::from(acc)],
+    );
+
+    b.switch_to_block(done_bb);
+    b.seal_block(reduce_bb);
+    b.seal_block(done_bb);
+    f.finish(b, size, acc_out);
+    acc_out
+}
+
+struct TvUnaryReduce<S, F> {
+    step: S,
+    finish: F,
+}
+struct FvUnaryReduce<S, F> {
+    step: S,
+    finish: F,
+}
+
+impl<
+    S: FnMut(&mut FunctionBuilder, Value, Value, Value) -> (Value, Value),
+    F: FnMut(&mut FunctionBuilder, Value),
+> UnaryReduceFn for TvUnaryReduce<S, F>
+{
+    fn reduce(
+        &mut self,
+        b: &mut FunctionBuilder,
+        _size: VectorSize,
+        valid_mask: Value,
+        acc: Value,
+        src_ptr: Value,
+    ) -> (Value, Value) {
+        let w = b.ins().load(I64, mem(), src_ptr, 0);
+        (self.step)(b, valid_mask, acc, w)
+    }
+    fn finish(&mut self, b: &mut FunctionBuilder, _size: VectorSize, acc: Value) {
+        (self.finish)(b, acc);
+    }
+}
+
+impl<
+    S: FnMut(&mut FunctionBuilder, Value, Value, Value, Value) -> (Value, Value),
+    F: FnMut(&mut FunctionBuilder, Value),
+> UnaryReduceFn for FvUnaryReduce<S, F>
+{
+    fn reduce(
+        &mut self,
+        b: &mut FunctionBuilder,
+        size: VectorSize,
+        valid_mask: Value,
+        acc: Value,
+        src_ptr: Value,
+    ) -> (Value, Value) {
+        let val_offset = (HeapAlignment::spc_offset_to_val_offset(size, 0) / 8) as i32;
+        let spc = b.ins().load(I64, mem(), src_ptr, 0);
+        let val = b.ins().load(I64, mem(), src_ptr, val_offset);
+        (self.step)(b, valid_mask, acc, val, spc)
+    }
+    fn finish(&mut self, b: &mut FunctionBuilder, _size: VectorSize, acc: Value) {
+        (self.finish)(b, acc);
+    }
+}
+
+fn fv_reduce_acc(
+    b: &mut FunctionBuilder,
+    valid_mask: Value,
+    acc: Value,
+    spc: Value,
+    flag: Value,
+) -> Value {
+    let unk = b.ins().band_not(valid_mask, spc);
+    let has_unk = b.ins().icmp_imm_u(IntCC::NotEqual, unk, 0);
+    let unk_bit = b.ins().uextend(I64, has_unk);
+    let unk_bit = b.ins().ishl_imm_u(unk_bit, 1);
+    let flag_bit = b.ins().uextend(I64, flag);
+    let bits = b.ins().bor(flag_bit, unk_bit);
+    b.ins().bor(acc, bits)
 }
 
 /// Per-word step of an unsigned `lhs <= rhs`: the most-significant differing
