@@ -6342,10 +6342,12 @@ fn clif_select_merge(
     (val, spc)
 }
 
+/// Word counts below this are emitted as straight-line loads/stores.
+const WIDE_COPY_UNROLL_LIMIT: u32 = 3;
+
 /// Copy `words` 64-bit words from `src_ptr` to `dst_ptr`.
 fn wide_copy(b: &mut FunctionBuilder, dst_ptr: Value, src_ptr: Value, words: u32) {
     // For small amount, we use a manually unrolled version.
-    const WIDE_COPY_UNROLL_LIMIT: u32 = 3;
     if words < WIDE_COPY_UNROLL_LIMIT {
         for i in 0..words {
             let off = (i * 8) as i32;
@@ -6394,23 +6396,71 @@ fn wide_fill(
     value: vogls_bits::arithmetic::FvLogicValue,
 ) {
     let n = nwords(size);
-    let plane = |b: &mut FunctionBuilder, base: u32, bit: bool| {
-        let word = if bit { -1i64 } else { 0 };
-        for i in 0..n {
-            let w = if i == n - 1 {
-                word & super::top_i64(size)
-            } else {
-                word
-            };
-            let c = b.ins().iconst(I64, w);
-            wide_store(b, ptr, cldctx, loc, base + i, c);
-        }
+    let pattern = |bit: bool| if bit { -1i64 } else { 0 };
+
+    let base_ptr = loc.addr(b, ptr, cldctx, 0);
+
+    let (val_off, spc) = match mode {
+        LogicMode::TwoValue => (0, None),
+        LogicMode::FourValue => ((n * 8) as i32, Some(value.spc())),
     };
-    match mode {
-        LogicMode::TwoValue => plane(b, 0, value.val()),
-        LogicMode::FourValue => {
-            plane(b, 0, value.spc()); // spc words first
-            plane(b, n, value.val()); // then val words
+
+    if n < WIDE_COPY_UNROLL_LIMIT {
+        // Unrolled: each word is masked to the bits of the value it holds,
+        // which is only a partial mask for the top word.
+        for i in 0..n {
+            let bits = cmp::min(size - i * 64, 64);
+            let mask = (u64::MAX >> (64 - bits)) as i64;
+            let off = (i * 8) as i32;
+            let val_w = b.ins().iconst(I64, pattern(value.val()) & mask);
+            b.ins().store(mem(), val_w, base_ptr, val_off + off);
+            if let Some(bit) = spc {
+                let spc_w = b.ins().iconst(I64, pattern(bit) & mask);
+                b.ins().store(mem(), spc_w, base_ptr, off);
+            }
+        }
+        return;
+    }
+
+    // Loop over every word not cut off by the value's size; full_words >= 1
+    // here, so we can use a `do { ... } while ()` loop.
+    let full_words = size / 64;
+    let val_full = b.ins().iconst(I64, pattern(value.val()));
+    let spc_full = spc.map(|bit| b.ins().iconst(I64, pattern(bit)));
+
+    let loop_bb = b.create_block();
+    let post_bb = b.create_block();
+    b.append_block_param(loop_bb, ptr);
+
+    let zero = b.ins().iconst(ptr, 0);
+    b.ins().jump(loop_bb, &[zero.into()]);
+
+    b.switch_to_block(loop_bb);
+    let off = b.block_params(loop_bb)[0];
+    let dst = b.ins().iadd(base_ptr, off);
+    b.ins().store(mem(), val_full, dst, val_off);
+    if let Some(spc_full) = spc_full {
+        b.ins().store(mem(), spc_full, dst, 0);
+    }
+    let next = b.ins().iadd_imm_u(off, 8);
+    let more = b
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedLessThan, next, i64::from(full_words) * 8);
+    b.ins().brif(more, loop_bb, &[next.into()], post_bb, &[]);
+
+    b.switch_to_block(post_bb);
+    b.seal_block(loop_bb);
+    b.seal_block(post_bb);
+
+    // A partial top word of each plane is masked to the value's size.
+    if size % 64 != 0 {
+        let top_mask = (u64::MAX >> (64 - size % 64)) as i64;
+        let top_off = (full_words * 8) as i32;
+        let val_top = b.ins().iconst(I64, pattern(value.val()) & top_mask);
+        b.ins().store(mem(), val_top, base_ptr, val_off + top_off);
+        if let Some(bit) = spc {
+            let spc_top = b.ins().iconst(I64, pattern(bit) & top_mask);
+            b.ins().store(mem(), spc_top, base_ptr, top_off);
         }
     }
 }
