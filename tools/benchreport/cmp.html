@@ -3,11 +3,43 @@
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<title>Compare {} to {}</title>
+	<title>Comparison Table</title>
 </head>
 <body>
+	<div id="summary"></div>
 	<table id="tbl"></table>
 	<style>
+		body {
+			font: 14px/1.4 system-ui, sans-serif;
+			margin: 16px;
+		}
+
+		/* Summary / filter chips. */
+		#summary {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 8px;
+			margin-bottom: 12px;
+		}
+		#summary button {
+			font: inherit;
+			padding: 4px 12px;
+			border: 1px solid #ccc;
+			border-radius: 999px;
+			background: #fff;
+			color: #333;
+			cursor: pointer;
+		}
+		#summary button b { margin-left: 4px; }
+		#summary button.regressed { border-color: #e6a5a0; color: #b3261e; }
+		#summary button.improved  { border-color: #9fcfa3; color: #1e6b25; }
+		#summary button.same      { color: #666; }
+		#summary button.active                { background: #333;    color: #fff; border-color: #333; }
+		#summary button.regressed.active      { background: #b3261e; border-color: #b3261e; }
+		#summary button.improved.active       { background: #1e6b25; border-color: #1e6b25; }
+		#summary button.same.active           { background: #666;    border-color: #666; }
+		#summary .note { align-self: center; color: #888; font-size: 12px; }
+
 		table {
 			border-collapse: collapse;
 			font: 14px/1.4 system-ui, sans-serif;
@@ -32,6 +64,45 @@
 		tbody tr:hover           { background: #eef4ff; }
 
 		td.num { text-align: right; }
+
+		/* Row status: regressions stand out, unchanged rows recede. */
+		tbody tr.regressed { background: #fdf0ef; box-shadow: inset 4px 0 0 #d93025; }
+		tbody tr.improved  { box-shadow: inset 4px 0 0 #34a853; }
+		tbody tr.same td   { color: #999; }
+		tbody tr.regressed:hover { background: #fbe2e0; }
+
+		.status {
+			display: inline-block;
+			padding: 1px 8px;
+			border-radius: 999px;
+			font-size: 12px;
+			font-weight: 600;
+			white-space: nowrap;
+		}
+		.status.regressed { background: #d93025; color: #fff; }
+		.status.improved  { background: #e6f4ea; color: #1e6b25; }
+		.status.same      { background: #f1f1f1; color: #888; }
+
+		/* Per-metric change. */
+		.delta {
+			display: inline-block;
+			min-width: 5.5em;
+			padding: 1px 6px;
+			border-radius: 4px;
+			font-weight: 600;
+			text-align: right;
+		}
+		.delta.regressed { background: #fce8e6; color: #b3261e; }
+		.delta.improved  { background: #e6f4ea; color: #1e6b25; }
+		.delta.same      { color: #999; font-weight: 400; }
+		.delta.changed   { background: #fff4d6; color: #8a5a00; }
+		.count-same      { color: #999; }
+		.detail {
+			display: block;
+			font-size: 11px;
+			color: #999;
+			white-space: nowrap;
+		}
 
 		th button {
 			display: inline-flex;
@@ -104,50 +175,207 @@
 			return Math.sqrt(ss / l.length);
 		}
 
+		/**
+		 * A metric only counts as changed when the relative change is at least
+		 * `REL_THRESHOLD` AND the difference in means exceeds `NOISE_SIGMAS`
+		 * standard errors of the two samples combined. Everything else is noise.
+		 */
+		const REL_THRESHOLD = 0.03;
+		const NOISE_SIGMAS = 2;
+
+		const STATUS_LABEL = { regressed: "Regressed", same: "Unchanged", improved: "Improved" };
+		const STATUS_RANK = { improved: 0, same: 1, regressed: 2 };
+
+		/**
+		 * Compare two samples of a "lower is better" metric.
+		 *
+		 * @param {number[] | null} s
+		 * @param {number[] | null} e
+		 * @returns {{ rel: number, status: "regressed" | "same" | "improved" }}
+		 */
+		function compare(s, e) {
+			if (!s || !e || s.length === 0 || e.length === 0) return { rel: NaN, status: "same" };
+			const ms = mean(s), me = mean(e);
+			const rel = (me - ms) / ms;
+			const se = Math.sqrt(std(s) ** 2 / s.length + std(e) ** 2 / e.length);
+			const significant = Math.abs(rel) >= REL_THRESHOLD && Math.abs(me - ms) > NOISE_SIGMAS * se;
+			if (!significant) return { rel, status: "same" };
+			return { rel, status: rel > 0 ? "regressed" : "improved" };
+		}
+
+		/** Worst status over all metric columns: any regression wins. */
+		function rowStatus(row) {
+			let status = "same";
+			for (const col of columns) {
+				if (col.type !== "list-stat") continue;
+				const c = compare(row.start[col.data], row.end[col.data]);
+				if (c.status === "regressed") return "regressed";
+				if (c.status === "improved") status = "improved";
+			}
+			return status;
+		}
+
+		/** Format a number with 3 significant digits so small timings stay readable. */
+		function fmtNum(x) {
+			return Number.isFinite(x) ? x.toPrecision(3) : "—";
+		}
+
 		let sortColumn = null;
+		let statusFilter = null;
 		const columns = [
+			{ title: "Status", type: "status" },
 			{ title: "Name", type: "name" },
 			{ title: "Optimization Level", type: "param", data: "opt" },
 			{ title: "Logic Mode", type: "param", data: "mode" },
 			{ title: "Backend", type: "param", data: "backend" },
 			{ title: "Compilation Time (s)", type: "list-stat", data: "ctime" },
 			{ title: "Runtime Time (s)", type: "list-stat", data: "rtime" },
+			{ title: "VIR Instructions", type: "count", data: "vir" },
+			{ title: "Events", type: "count", data: "events" },
 		]
-		const rows = [
-			{"name": "canright", "backend": "bytecode", "opt": 10, "mode": "tv", "start": {"ctime": [0.02781784, 0.02764791, 0.027442083, 0.027458984, 0.026950629], "rtime": [0.096886512, 0.096942297, 0.096388135, 0.096843131, 0.096351014]}, "end": {"ctime": [0.017564189, 0.01756062, 0.017191599, 0.018178228, 0.017432645], "rtime": [0.06030751, 0.060187453, 0.060113299, 0.059557838, 0.058911358]}},
-			{"name": "canright", "backend": "clif", "opt": 10, "mode": "tv", "start": {"ctime": [0.232047482, 0.232136658, 0.235284416, 0.231783103, 0.22790257], "rtime": [0.019723367, 0.019518421, 0.019623042, 0.019515869, 0.019329809]}, "end": {"ctime": [0.155129509, 0.154668106, 0.152239279, 0.153453922, 0.155858733], "rtime": [0.013564181, 0.013546874, 0.013206626, 0.013224622, 0.013566747]}},
-			{"name": "canright", "backend": "bytecode", "opt": 10, "mode": "fv", "start": {"ctime": [0.027204296, 0.027625065, 0.027743031, 0.027751064, 0.027975315], "rtime": [0.171612086, 0.172600116, 0.173331594, 0.172190507, 0.172938601]}, "end": {"ctime": [0.018174867, 0.017407371, 0.017989399, 0.017610033, 0.017324457], "rtime": [0.103830828, 0.105486761, 0.1055233, 0.103840712, 0.103067512]}},
-			{"name": "canright", "backend": "clif", "opt": 10, "mode": "fv", "start": {"ctime": [0.305297873, 0.309202566, 0.305277169, 0.309698309, 0.309362972], "rtime": [0.026529705, 0.026658277, 0.026987738, 0.027337865, 0.027280257]}, "end": {"ctime": [0.200933018, 0.204079037, 0.201786276, 0.200010792, 0.202501843], "rtime": [0.016974088, 0.016876545, 0.017700875, 0.017006641, 0.017324177]}},
-		];
 
+		/** Relative change of a single deterministic count; `NaN` when missing. */
+		function countRel(s, e) {
+			if (s == null || e == null) return NaN;
+			if (s === e) return 0;
+			return s === 0 ? Infinity : (e - s) / s;
+		}
+
+		/** Thousands-separated integer. */
+		function fmtCount(x) {
+			return x == null ? "—" : x.toLocaleString("en-US");
+		}
+const rows = [
+	{"name": "canright", "backend": "bytecode", "opt": 10, "mode": "tv", "start": {"ctime": [0.017566607, 0.017479571, 0.017482322, 0.017409149, 0.017430728], "rtime": [0.059166705, 0.059159692, 0.059921328, 0.059132272, 0.058732249], "vir": 10362275, "events": 1536802}, "end": {"ctime": [0.017751798, 0.017831962, 0.01746139, 0.018297914, 0.017604216], "rtime": [0.060939917, 0.060233442, 0.060998401, 0.060338216, 0.06032076], "vir": 10362275, "events": 1536802}},
+	{"name": "canright", "backend": "clif", "opt": 10, "mode": "tv", "start": {"ctime": [0.1503168, 0.152436133, 0.150668713, 0.152788939, 0.1522995], "rtime": [0.013010855, 0.013266711, 0.012936344, 0.013202881, 0.013130584], "vir": 10362275, "events": 1536802}, "end": {"ctime": [0.160008789, 0.161010678, 0.157292677, 0.156509401, 0.153518233], "rtime": [0.014049185, 0.013598528, 0.013424721, 0.013427814, 0.013416492], "vir": 10362275, "events": 1536802}},
+	{"name": "canright", "backend": "bytecode", "opt": 10, "mode": "fv", "start": {"ctime": [0.017402896, 0.017639828, 0.017208319, 0.01718256, 0.018496795], "rtime": [0.099115557, 0.101064458, 0.099281008, 0.101613339, 0.102738261], "vir": 11436565, "events": 1532586}, "end": {"ctime": [0.017374825, 0.017754316, 0.017770543, 0.017825634, 0.017995157], "rtime": [0.104243551, 0.104547574, 0.103288521, 0.103213588, 0.102787688], "vir": 11436565, "events": 1532586}},
+	{"name": "canright", "backend": "clif", "opt": 10, "mode": "fv", "start": {"ctime": [0.202847609, 0.199126571, 0.198271165, 0.197171834, 0.200947052], "rtime": [0.016717331, 0.016765525, 0.016858833, 0.017999583, 0.01705643], "vir": 11436565, "events": 1532586}, "end": {"ctime": [0.206889179, 0.204320601, 0.206373544, 0.202940922, 0.201960948], "rtime": [0.018238336, 0.017764516, 0.017448162, 0.017661961, 0.0169943], "vir": 11436565, "events": 1532586}},
+	{"name": "prime", "backend": "bytecode", "opt": 10, "mode": "tv", "start": {"ctime": [0.020277739, 0.019552741, 0.019949802, 0.019714755, 0.019467512], "rtime": [29.342894578, 29.168158076, 29.146150552, 29.217710792, 29.117280178], "vir": 6440687623, "events": 624763872}, "end": {"ctime": [0.012081514, 0.011843311, 0.012331672, 0.011455462, 0.011833147], "rtime": [17.877426866, 17.889964322, 17.850036483, 17.49184965, 17.381892775], "vir": 3017834966, "events": 93222047}},
+	{"name": "prime", "backend": "clif", "opt": 10, "mode": "tv", "start": {"ctime": [0.140962394, 0.144198489, 0.137320792, 0.138072949, 0.136933039], "rtime": [3.488044296, 3.631330382, 3.532594295, 3.516058959, 3.523109763], "vir": 6440687623, "events": 624763872}, "end": {"ctime": [0.053598861, 0.051072272, 0.051428166, 0.051803305, 0.054282047], "rtime": [4.970876746, 4.966047837, 4.945923698, 4.967303763, 5.022343152], "vir": 3017834966, "events": 93222047}},
+	{"name": "uart-aes", "backend": "bytecode", "opt": 10, "mode": "tv", "start": {"ctime": [0.637193239, 0.630425298, 0.627982215, 0.652637373, 0.635056348], "rtime": [9.932499847, 9.877988613, 9.878570284, 9.893125883, 9.877706724], "vir": 3394634386, "events": 569956657}, "end": {"ctime": [0.647556915, 0.601073185, 0.629211333, 0.609365448, 0.60445369], "rtime": [8.199887582, 8.074474977, 8.145798751, 8.043832402, 8.155293461], "vir": 2896194531, "events": 498750896}},
+	{"name": "uart-aes", "backend": "clif", "opt": 10, "mode": "tv", "start": {"ctime": [4.399601646, 4.345852621, 4.315510642, 4.390766482, 4.411132297], "rtime": [7.091121513, 6.965926259, 6.563651359, 7.100046034, 6.51171368], "vir": 3394634386, "events": 569956657}, "end": {"ctime": [4.047546817, 4.00555947, 4.04004995, 4.058863949, 4.063107461], "rtime": [5.518325306, 5.201174602, 5.458966527, 5.572190009, 5.54697545], "vir": 2896194531, "events": 498750896}},
+	{"name": "uart-aes", "backend": "bytecode", "opt": 10, "mode": "fv", "start": {"ctime": [0.787031004, 0.765012291, 0.782616369, 0.782251214, 0.763054006], "rtime": [17.003305328, 16.75179773, 16.80377778, 16.872488403, 16.991599183], "vir": 3999346866, "events": 569965167}, "end": {"ctime": [0.753898067, 0.73298922, 0.754492397, 0.741504867, 0.73984974], "rtime": [14.034257243, 14.0610462, 14.092316932, 14.052919378, 14.075768479], "vir": 3429700538, "events": 498759409}},
+	{"name": "uart-aes", "backend": "clif", "opt": 10, "mode": "fv", "start": {"ctime": [6.069354223, 6.159893203, 6.065584881, 6.103247678, 6.323012144], "rtime": [7.711024539, 7.532541926, 7.586804003, 8.450106775, 7.828689196], "vir": 3999346866, "events": 569965167}, "end": {"ctime": [5.680334366, 5.689283787, 5.672465796, 5.608456836, 5.6559654649999995], "rtime": [5.931783136, 6.182476733, 5.72823153, 5.472361587, 5.750627299], "vir": 3429700538, "events": 498759409}},
+	{"name": "logikbench-blocks-gearbox66", "backend": "bytecode", "opt": 10, "mode": "tv", "start": {"ctime": [0.009250356, 0.009058635, 0.009293022, 0.009272859, 0.009514446], "rtime": [0.444323729, 0.451974008, 0.442136297, 0.452009896, 0.443431213], "vir": 44490414, "events": 3421100}, "end": {"ctime": [0.008219532, 0.008200502, 0.008502841, 0.008248033, 0.008340405], "rtime": [0.449990265, 0.451264803, 0.443233004, 0.447161864, 0.444089908], "vir": 44335578, "events": 3398802}},
+	{"name": "logikbench-blocks-gearbox66", "backend": "clif", "opt": 10, "mode": "tv", "start": {"ctime": [0.087799534, 0.087379013, 0.088128705, 0.089038388, 0.088515962], "rtime": [0.147844794, 0.142277698, 0.137436874, 0.143523025, 0.135606753], "vir": 44490414, "events": 3421100}, "end": {"ctime": [0.072494358, 0.073991321, 0.071635841, 0.073523007, 0.073175312], "rtime": [0.149262872, 0.143031377, 0.13895061, 0.148291452, 0.139823564], "vir": 44335578, "events": 3398802}},
+	{"name": "logikbench-blocks-gearbox66", "backend": "bytecode", "opt": 10, "mode": "fv", "start": {"ctime": [0.00907769, 0.009141832, 0.009189713, 0.009328959, 0.009320156], "rtime": [0.645686973, 0.648750708, 0.654313752, 0.646491391, 0.646906676], "vir": 44690764, "events": 3432683}, "end": {"ctime": [0.008544839, 0.008336498, 0.008206103, 0.008382491, 0.007936898], "rtime": [0.649052617, 0.715962354, 0.658322428, 0.662993363, 0.647776101], "vir": 44513550, "events": 3410375}},
+	{"name": "logikbench-blocks-gearbox66", "backend": "clif", "opt": 10, "mode": "fv", "start": {"ctime": [0.168920584, 0.16509667, 0.163148762, 0.16631012, 0.166064884], "rtime": [0.299436079, 0.299204997, 0.283396191, 0.304831974, 0.314096666], "vir": 44690764, "events": 3432683}, "end": {"ctime": [0.15187303, 0.146856705, 0.147465745, 0.150681617, 0.152342152], "rtime": [0.312893705, 0.292032486, 0.29644586, 0.304133047, 0.305739852], "vir": 44513550, "events": 3410375}},
+	{"name": "logikbench-blocks-hamming", "backend": "bytecode", "opt": 10, "mode": "tv", "start": {"ctime": [0.003111583, 0.002939444, 0.002981982, 0.002940307, 0.002906547], "rtime": [0.066122682, 0.066735608, 0.066219635, 0.065984296, 0.064901569], "vir": 13488188, "events": 6827}, "end": {"ctime": [0.002775812, 0.002625494, 0.002604064, 0.002565591, 0.002612129], "rtime": [0.067097825, 0.066498307, 0.066168279, 0.06539458, 0.065007709], "vir": 13467063, "events": 3809}},
+	{"name": "logikbench-blocks-hamming", "backend": "clif", "opt": 10, "mode": "tv", "start": {"ctime": [0.024902052, 0.025423846, 0.025121664, 0.025419946, 0.025316881], "rtime": [0.010079658, 0.010221231, 0.010140401, 0.010080699, 0.010117357], "vir": 13488188, "events": 6827}, "end": {"ctime": [0.023687928, 0.022295041, 0.022411303, 0.02254651, 0.022649364], "rtime": [0.01043344, 0.010046119, 0.010159377, 0.010248444, 0.010254603], "vir": 13467063, "events": 3809}},
+	{"name": "logikbench-blocks-hamming", "backend": "bytecode", "opt": 10, "mode": "fv", "start": {"ctime": [0.003146338, 0.003182421, 0.003135389, 0.003073646, 0.003221853], "rtime": [0.102944686, 0.102378182, 0.101801983, 0.102927012, 0.10223533], "vir": 15084193, "events": 6836}, "end": {"ctime": [0.002819955, 0.002897202, 0.002835208, 0.002797072, 0.002837723], "rtime": [0.106791057, 0.1064456, 0.105502302, 0.106854289, 0.106869478], "vir": 15060049, "events": 3818}},
+	{"name": "logikbench-blocks-hamming", "backend": "clif", "opt": 10, "mode": "fv", "start": {"ctime": [0.031562739, 0.032407216, 0.033380823, 0.032858509, 0.033270593], "rtime": [0.012670566, 0.012545801, 0.013173972, 0.013320923, 0.012936811], "vir": 15084193, "events": 6836}, "end": {"ctime": [0.032256175, 0.033368111, 0.032204856, 0.032490003, 0.032237983], "rtime": [0.012914071, 0.013274005, 0.013192043, 0.013310056, 0.01318966], "vir": 15060049, "events": 3818}},
+];
+
+		/** Sort key. Metric columns sort by relative change, so the biggest regressions come first descending. */
 		function calculateCell(row, column) {
 			switch (column.type) {
+				case "status":    return STATUS_RANK[rowStatus(row)];
 				case "name":      return row.name;
 				case "param":     return row[column.data];
-				case "list-stat": return calcListStat(row.start[column.data]);
+				case "list-stat": {
+					const rel = compare(row.start[column.data], row.end[column.data]).rel;
+					return Number.isFinite(rel) ? rel : -Infinity;
+				}
+				case "count": {
+					const rel = countRel(row.start[column.data], row.end[column.data]);
+					return Number.isNaN(rel) ? -Infinity : rel;
+				}
 
 				default: console.error(`Invalid type: ${column.type}`);
 			}
 		}
-		function fmtCell(row, column) {
+		/** Fill a table cell for `column` of `row`. */
+		function fillCell(td, row, column) {
 			switch (column.type) {
-				case "name":      return row.name;
-				case "param":     return row[column.data];
-				case "list-stat": return fmtListStat(row.start[column.data], row.end[column.data]);
+				case "status": {
+					const st = rowStatus(row);
+					const pill = el("span", STATUS_LABEL[st]);
+					pill.className = `status ${st}`;
+					td.appendChild(pill);
+					return;
+				}
+				case "name":      td.textContent = row.name; return;
+				case "param":     td.textContent = row[column.data]; return;
+				case "list-stat": fillListStat(td, row.start[column.data], row.end[column.data]); return;
+				case "count":     fillCount(td, row.start[column.data], row.end[column.data]); return;
 
 				default: console.error(`Invalid type: ${column.type}`);
 			}
 		}
 
-		function calcListStat(l) {
-			return mean(l)
+		/**
+		 * Counts are deterministic, so any difference is real, but it is not a
+		 * speed regression by itself: it is marked neutrally and does not feed
+		 * into the row status.
+		 */
+		function fillCount(td, s, e) {
+			td.className = "num";
+			const rel = countRel(s, e);
+
+			if (rel === 0) {
+				const same = el("span", fmtCount(s));
+				same.className = "count-same";
+				td.appendChild(same);
+				return;
+			}
+
+			const label = Number.isNaN(rel) ? "—"
+				: !Number.isFinite(rel) ? "new"
+				: `${rel > 0 ? "+" : ""}${(rel * 100).toFixed(1)}%`;
+			const delta = el("span", label);
+			delta.className = Number.isNaN(rel) ? "delta same" : "delta changed";
+			td.appendChild(delta);
+
+			if (s != null || e != null) {
+				const detail = el("span", `${fmtCount(s)} ${arrowRight} ${fmtCount(e)}`);
+				detail.className = "detail";
+				td.appendChild(detail);
+			}
 		}
-		function fmtListStat(s, e) {
-			const sMean = mean(s).toFixed(2)
-			const sStd = std(s).toFixed(2)
-			const eMean = mean(e).toFixed(2)
-			const eStd = std(e).toFixed(2)
-			return `${sMean} (± ${sStd}) ${arrowRight} ${eMean} (± ${eStd})`
+
+		function fillListStat(td, s, e) {
+			td.className = "num";
+			const { rel, status } = compare(s, e);
+
+			const delta = el("span", Number.isFinite(rel) ? `${rel > 0 ? "+" : ""}${(rel * 100).toFixed(1)}%` : "—");
+			delta.className = `delta ${status}`;
+			td.appendChild(delta);
+
+			if (s && e) {
+				const detail = el("span",
+					`${fmtNum(mean(s))} ± ${fmtNum(std(s))} ${arrowRight} ${fmtNum(mean(e))} ± ${fmtNum(std(e))}`);
+				detail.className = "detail";
+				td.appendChild(detail);
+			}
+		}
+
+		function renderSummary() {
+			const summary = document.getElementById("summary");
+			const counts = { regressed: 0, same: 0, improved: 0 };
+			for (const row of rows) counts[rowStatus(row)]++;
+
+			const chip = (key, label, count) => {
+				const btn = el("button", label);
+				btn.appendChild(el("b", String(count)));
+				btn.className = (key ?? "") + (statusFilter === key ? " active" : "");
+				btn.addEventListener("click", () => {
+					statusFilter = statusFilter === key ? null : key;
+					render();
+				});
+				return btn;
+			};
+
+			const note = el("span",
+				`Changed = ≥${REL_THRESHOLD * 100}% and > ${NOISE_SIGMAS}σ of run-to-run noise`);
+			note.className = "note";
+
+			summary.replaceChildren(
+				chip(null, "All", rows.length),
+				chip("regressed", STATUS_LABEL.regressed, counts.regressed),
+				chip("same", STATUS_LABEL.same, counts.same),
+				chip("improved", STATUS_LABEL.improved, counts.improved),
+				note,
+			);
 		}
 
 		/**
@@ -184,7 +412,7 @@
 			columns.forEach((col, i) => {
 				const th = el("th", col.title)
 				th.setAttribute("scope", "col") 
-				if (col.type !== "name") {
+				if (col.type !== "name" && col.type !== "status") {
 					const btn = el("button")
 						btn.innerHTML = iconSortAscending;
 					if (sortColumn !== null && sortColumn[0] === i) {
@@ -200,7 +428,8 @@
 			});
 
 			// Rows.
-			const sortColumns = [[0, 1], [1, 1], [2, 1]]
+			// Default: regressions first, then by name / opt / mode.
+			const sortColumns = [[0, -1], [1, 1], [2, 1], [3, 1]]
 			if (sortColumn !== null) {
 				sortColumns.unshift(sortColumn)
 			}
@@ -216,13 +445,18 @@
 			});
 			tbody = el("tbody")
 			for (const row of rows) {
+				const st = rowStatus(row);
+				if (statusFilter !== null && st !== statusFilter) continue;
 				const tr = el("tr"); tbody.appendChild(tr);
+				tr.className = st;
 				for (const col of columns) {
-					const td = el("td", fmtCell(row, col))
+					const td = el("td")
+					fillCell(td, row, col)
 					tr.appendChild(td)
 				}
 			}
 			tbl.replaceChildren(...[thead, tbody]);
+			renderSummary();
 		}
 
 		render();

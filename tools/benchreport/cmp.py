@@ -42,8 +42,18 @@ def cmp(start: str, end: str) -> pl.DataFrame:
             "backend": r["backend"],
             "opt": r["opt_rounds"],
             "mode": r["mode"],
-            "start": {"ctime": r["compile_time"], "rtime": r["run_time"]},
-            "end": {"ctime": r["compile_time_right"], "rtime": r["run_time_right"]},
+            "start": {
+                "ctime": r["compile_time"],
+                "rtime": r["run_time"],
+                "vir": r["vir_instructions"],
+                "events": r["events"],
+            },
+            "end": {
+                "ctime": r["compile_time_right"],
+                "rtime": r["run_time_right"],
+                "vir": r["vir_instructions_right"],
+                "events": r["events_right"],
+            },
         }
         for r in lr.iter_rows(named=True)
     ]
