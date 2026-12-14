@@ -4,8 +4,20 @@ use slotmap::SlotMap;
 use vogls_utils::VgHashMap;
 
 use crate::{
-    BasicBlock, BasicBlockKey, BasicBlockTerminator, SignalKey, TemporalRegionKey, WatchCondition,
+    BasicBlock, BasicBlockKey, BasicBlockTerminator, GlobalContext, Process, SignalKey,
+    TemporalRegionKey, WatchCondition,
 };
+
+/// How a process starts the simulation. See [`Process::standing`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessStart {
+    /// Scheduled in the active region at `t=0`.
+    Scheduled,
+    /// Standing, with its watch armed before the simulation begins.
+    Armed(usize),
+    /// Standing without conditions: it is never scheduled and nothing can wake it.
+    Never,
+}
 
 #[derive(Debug)]
 pub struct WatchMap {
@@ -63,6 +75,20 @@ impl WatchMap {
             bb_lookup,
             watch_lookup,
             targets,
+        }
+    }
+
+    pub fn process_start(&self, gl: &GlobalContext, process: &Process) -> ProcessStart {
+        match &process.standing {
+            Some(conditions) if conditions.is_empty() => ProcessStart::Never,
+            Some(conditions) if conditions.iter().all(|c| !c.is_poked_t0(gl)) => {
+                let entry = process.regions[0];
+                let index = self
+                    .find_watch_index(entry, conditions)
+                    .expect("standing process has no watch on its entry region");
+                ProcessStart::Armed(index)
+            }
+            Some(_) | None => ProcessStart::Scheduled,
         }
     }
 

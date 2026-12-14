@@ -10,9 +10,10 @@ use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::{Bits, GlobalContext, Mode, ReadMem, VectorSize};
 use vogls_runtime::plugins::RuntimePluginState;
-use vogls_runtime::poke::{PokeCondition, SignalPoke};
+use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
+use vogls_runtime::watch::{Listening, WatchTable};
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
 use vogls_utils::SyncWrapper;
 use vogls_world::World;
@@ -21,7 +22,7 @@ pub type Schedule = vogls_runtime::schedule::Schedule<EventT>;
 
 type Time = u64;
 type HeapPtr = Option<NonNull<u64>>;
-type Listening = Option<NonNull<u64>>;
+type ListeningPtr = Option<NonNull<u64>>;
 type LastActiveTime = Option<NonNull<u64>>;
 
 /// Field offsets / sizes of the `#[repr(C)]` ABI structs, computed from the
@@ -121,7 +122,7 @@ pub type EmptyActiveEventQueueFn = extern "C" fn(
     HeapPtr,
     NonNull<Schedule>,
     Time,
-    Listening,
+    ListeningPtr,
     LastActiveTime,
     NonNull<ColdContextT>,
 ) -> ReturnValue;
@@ -571,7 +572,7 @@ impl EventT {
 
 pub struct ClifDesignState {
     schedule: Schedule,
-    listening: Vec<u64>,
+    listening: Listening,
     pub txs: Transactions,
     pub runtime: RuntimeState,
     pub plugins: Vec<RuntimePluginState>,
@@ -615,69 +616,8 @@ impl Drop for JITCode {
     }
 }
 
-pub struct ClifWatchers {
-    offsets: Vec<u32>,
-    entries: Vec<(u32, EventT)>,
-    /// The condition of each entry.
-    conditions: Vec<PokeCondition>,
-    /// The last update time index of each runtime signal, if it has one.
-    lupdt_indexes: Vec<Option<u64>>,
-}
-
-impl ClifWatchers {
-    pub fn new(
-        offsets: Vec<u32>,
-        entries: Vec<(u32, EventT)>,
-        conditions: Vec<PokeCondition>,
-        lupdt_indexes: Vec<Option<u64>>,
-    ) -> Self {
-        debug_assert!(!offsets.is_empty());
-        debug_assert_eq!(offsets[offsets.len() - 1] as usize, entries.len());
-        debug_assert_eq!(entries.len(), conditions.len());
-        Self {
-            offsets,
-            entries,
-            conditions,
-            lupdt_indexes,
-        }
-    }
-
-    /// Wakes the watches of `signal` that a write from outside of the generated code triggered.
-    ///
-    /// `poke` holds the written slice from before the write; `heap` holds it after.
-    #[expect(clippy::too_many_arguments)]
-    fn poke(
-        &self,
-        signal: RtSignalKey,
-        poke: &SignalPoke,
-        heap: &[u64],
-        schedule: &mut Schedule,
-        listening: &mut [u64],
-        last_active_time: &mut [u64],
-        time: Time,
-        txs: &mut Transactions,
-    ) {
-        let start = self.offsets[signal.as_usize()] as usize;
-        let end = self.offsets[signal.as_usize() + 1] as usize;
-        let entries = &self.entries[start..end];
-        let changed = poke.after(heap, self.conditions[start..end].iter().copied(), |i| {
-            let (offset, target) = entries[i];
-            let word = offset as usize / 64;
-            let bit = 1u64 << (offset % 64);
-            if listening[word] & bit != 0 {
-                listening[word] ^= bit;
-                schedule.push_active(target);
-            }
-        });
-        if !changed {
-            return;
-        }
-        if let Some(index) = self.lupdt_indexes[signal.as_usize()] {
-            last_active_time[index as usize] = time;
-        }
-        txs.push(signal);
-    }
-}
+/// The watches of a CLIF design.
+pub type ClifWatchers = WatchTable<EventT>;
 
 /// A `$readmem` of the design.
 pub struct ClifReadMem {
@@ -693,7 +633,7 @@ type ReadMemFn = extern "C" fn(
     entry: NonNull<ClifReadMem>,
     cldctx: NonNull<ColdContextT>,
     schedule: NonNull<Schedule>,
-    listening: Listening,
+    listening: ListeningPtr,
     last_active_time: LastActiveTime,
     time: Time,
 ) -> u8;
@@ -719,8 +659,6 @@ pub struct ClifDesign {
     /// Standing processes: armed at startup but not seeded into the active
     /// region (their body must not run at t=0).
     standing_procs: vogls_utils::VgHashSet<usize>,
-    /// Listener offsets to pre-arm at startup for the standing processes.
-    standing_arm_offsets: Vec<u32>,
 }
 
 impl ClifDesign {
@@ -738,7 +676,6 @@ impl ClifDesign {
         heap_wide_ptr: u64,
         num_regions: u8,
         standing_procs: vogls_utils::VgHashSet<usize>,
-        standing_arm_offsets: Vec<u32>,
     ) -> Self {
         Self {
             module: JITCode::new(module),
@@ -752,14 +689,13 @@ impl ClifDesign {
             time_resolution,
             num_regions,
             standing_procs,
-            standing_arm_offsets,
         }
     }
 
     pub fn new_state(
         &self,
         num_signals: usize,
-        num_listening: usize,
+        listening: Listening,
         runtime: RuntimeState,
         gl: &GlobalContext,
     ) -> ClifDesignState {
@@ -770,13 +706,14 @@ impl ClifDesign {
                 .map(|i| self.procs[i]),
         );
 
-        // Standing processes are not seeded above; instead pre-arm their
-        // listeners so their body runs only when a watched signal is poked.
-        let mut listening = vec![0u64; num_listening.div_ceil(64)];
-        for &off in &self.standing_arm_offsets {
-            listening[off as usize / 64] |= 1u64 << (off % 64);
-        }
+        // The generated code indexes `listening` without bounds checks.
+        assert_eq!(
+            listening.as_slice().len() as u64,
+            self.watchers.layout().num_watches().div_ceil(64),
+            "listening must have one bit per watch",
+        );
 
+        // Standing processes are not seeded above.
         ClifDesignState {
             schedule,
             listening,
@@ -827,7 +764,7 @@ impl ClifDesign {
             heap_wide_ptr,
             readmem: read_mem,
             watchers: &self.watchers,
-            listening_len: state.listening.len(),
+            listening_len: state.listening.as_slice().len(),
             last_active_time_len: state.runtime.last_active_time.len(),
             stats: state.runtime.stats,
             pending_event: EventT::from_ptr(std::ptr::null()),
@@ -841,7 +778,7 @@ impl ClifDesign {
                 NonNull::new(state.runtime.heap.0.as_mut_ptr()),
                 NonNull::from(&mut state.schedule),
                 state.runtime.time,
-                NonNull::new(state.listening.as_mut_ptr()),
+                NonNull::new(state.listening.as_mut_slice().as_mut_ptr()),
                 NonNull::new(state.runtime.last_active_time.as_mut_ptr()),
                 NonNull::from(&mut cldctx),
             );
@@ -910,12 +847,13 @@ impl ClifDesign {
     ///
     /// `poke` holds the written slice from before the write; the heap holds it after.
     pub fn poke_signal(&self, state: &mut ClifDesignState, signal: RtSignalKey, poke: &SignalPoke) {
+        let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
         self.watchers.poke(
             signal,
             poke,
             &state.runtime.heap.0,
+            &mut listeners,
             &mut state.schedule,
-            &mut state.listening,
             &mut state.runtime.last_active_time,
             state.runtime.time,
             &mut state.txs,
@@ -930,7 +868,7 @@ extern "C" fn read_mem(
     entry: NonNull<ClifReadMem>,
     mut cldctx: NonNull<ColdContextT>,
     mut schedule: NonNull<Schedule>,
-    listening: Listening,
+    listening: ListeningPtr,
     last_active_time: LastActiveTime,
     time: Time,
 ) -> u8 {
@@ -975,8 +913,8 @@ extern "C" fn read_mem(
         *signal,
         &poke,
         heap,
+        &mut watchers.listeners(listening),
         schedule,
-        listening,
         last_active_time,
         time,
         &mut cldctx.txs,

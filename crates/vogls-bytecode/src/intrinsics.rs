@@ -496,9 +496,16 @@ fn execute_intrinsic(
                 (*mode).into(),
                 readmem,
             )?;
-            cldctx
-                .watchers
-                .poke(*rt_signal, &poke, state, schedule, listeners, cldctx.txs);
+            cldctx.watchers.poke(
+                *rt_signal,
+                &poke,
+                &state.heap.0,
+                listeners,
+                schedule,
+                &mut state.last_active_time,
+                state.time,
+                cldctx.txs,
+            );
         }
         O::SetTimeFormat(fmt) => state.time_format = fmt.clone(),
     }

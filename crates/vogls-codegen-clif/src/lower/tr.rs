@@ -5469,8 +5469,8 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                     }
                 }
                 T::Watch(_tr, _signals) => {
-                    // Offset + listener registration were assigned by the pre-pass
-                    // (collect_listeners); here we only arm the listener bit.
+                    // The watch map numbers the watch; `WatchLayout` holds its target and its
+                    // conditions. Here we only arm the listener bit.
                     let offset = self.compiler.watch_map.get_watch_index(k) as u32;
                     // Arm the listener: set the bit in `listening`.
                     let w = b

@@ -4,7 +4,7 @@ use std::{fmt, io};
 
 use slotmap::SlotMap;
 use vogls_bytecode::lower::{LowerBytecodeOptions, lower_process_to_bytecode};
-use vogls_bytecode::{BytecodeEncoder, BytecodeListeners, BytecodeWatchers, Schedule};
+use vogls_bytecode::{BytecodeEncoder, InstructionPtr, Schedule};
 use vogls_codegen::lsra::StackTracker;
 use vogls_codegen::{HeapBuilder, HeapOffset, HeapRef};
 use vogls_frontend::ident_table::IdentTable;
@@ -15,12 +15,10 @@ use vogls_ir::optimize::Optimizations;
 use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::token_range::TokenRange;
 use vogls_ir::watchers::WatchMap;
-use vogls_ir::{
-    GlobalContext, LogicMode, SCALAR_VSIZE, Signal, SignalFlags, SignalKey, SignalSlice,
-};
+use vogls_ir::{GlobalContext, LogicMode, SCALAR_VSIZE, Signal, SignalFlags, SignalKey};
 use vogls_runtime::plugins::RuntimePlugin;
-use vogls_runtime::poke::{PokeCondition, PokeEdge};
 use vogls_runtime::transactions::Transactions;
+use vogls_runtime::watch::WatchLayout;
 use vogls_runtime::{RtSignalKey, RuntimeState};
 use vogls_utils::{TableKey as _, VgHashMap};
 use vogls_verilog::lower::{Diagnostics, WarningsReport};
@@ -178,7 +176,6 @@ impl LoweredDesign {
         let mut bytecode = BytecodeEncoder::default();
         let mut schedule = Schedule::new(self.gl.processes.len(), NUM_REGIONS as usize);
         let watch_map = WatchMap::new(&self.gl.bbs);
-        let mut listeners = BytecodeListeners::new(watch_map.num_watches());
         let mut num_stack_words = 0;
         let options = LowerBytecodeOptions {
             emit: self.emit_vm,
@@ -191,51 +188,15 @@ impl LoweredDesign {
             .is_some()
             .then(vogls_bytecode::profile::BytecodeDebugInfo::default);
 
-        let mut offsets = vec![0u64; rt_signal_map.len() + 1];
-        let mut watchers = vec![0u64; watch_map.watchers().len()];
-        let mut conditions = vec![
-            PokeCondition {
-                slice: SignalSlice::with_end(SCALAR_VSIZE),
-                edge: PokeEdge::Any,
-            };
-            watch_map.watchers().len()
-        ];
-        for (signal, range) in watch_map.map() {
-            offsets[rt_signal_map[signal].as_usize()] = range.len() as u64;
-        }
-        let mut offset = 0u64;
-        offsets.iter_mut().for_each(|v| {
-            let num_watchers = *v;
-            *v = offset;
-            offset += num_watchers;
-        });
-        for (signal, range) in watch_map.map() {
-            let rt_signal = rt_signal_map[signal].as_usize();
-            let start = offsets[rt_signal];
-            let end = offsets[rt_signal + 1];
-            watchers[start as usize..end as usize]
-                .iter_mut()
-                .zip(&mut conditions[start as usize..end as usize])
-                .zip(
-                    watch_map.watchers()[range.clone()]
-                        .iter()
-                        .map(|(c, v)| (*v as u64, PokeCondition::from(*c))),
-                )
-                .for_each(|((d, o), (s, condition))| {
-                    *d = s;
-                    *o = condition;
-                });
-        }
-        let mut signal_lupdt_indexes = vec![None; rt_signal_map.len()];
-        for (rt_signal, index) in &lupdt_indexes {
-            signal_lupdt_indexes[rt_signal.as_usize()] = Some(*index);
-        }
-        let bc_watch_map = BytecodeWatchers {
-            offsets,
-            watchers,
-            conditions,
-            lupdt_indexes: signal_lupdt_indexes,
-        };
+        let (watch_layout, listening) = WatchLayout::new(
+            &self.gl,
+            &watch_map,
+            &rt_signal_map,
+            rt_signal_map.len(),
+            &lupdt_indexes,
+        );
+        let mut watch_targets =
+            vec![InstructionPtr(u64::MAX); watch_layout.num_watches() as usize].into_boxed_slice();
 
         for (process_index, process) in self.gl.processes.keys().enumerate() {
             lower_process_to_bytecode(
@@ -245,8 +206,9 @@ impl LoweredDesign {
                 &mut heap_builder,
                 &mut num_stack_words,
                 &watch_map,
+                &watch_layout,
                 &mut schedule,
-                &mut listeners,
+                &mut watch_targets,
                 &signal_to_heap,
                 &rt_signal_map,
                 &lupdt_indexes,
@@ -287,7 +249,7 @@ impl LoweredDesign {
             plugins,
             txs: Transactions::new(signal_to_heap.len()),
             schedule,
-            listeners,
+            listening,
         };
         let design = vogls_bytecode::Design {
             bytecode: bytecode.data,
@@ -297,7 +259,7 @@ impl LoweredDesign {
                 .into_iter()
                 .map(|v| v.0)
                 .collect(),
-            watchers: bc_watch_map,
+            watchers: watch_layout.with_targets(watch_targets),
             stack_offset,
             itrace: self.itrace,
             opcode_histogram: self.opcode_histogram,
@@ -364,8 +326,8 @@ impl LoweredDesign {
         };
         let mut heap = heap_builder.finish();
 
-        let num_listening = compiled.num_listening;
-        let design = compiled.into_design(self.time_resolution, scratch_base_word, NUM_REGIONS);
+        let (design, listening) =
+            compiled.into_design(self.time_resolution, scratch_base_word, NUM_REGIONS);
 
         let mut lupdt_updated = vec![false; lupdt_indexes.len()];
         for (key, signal) in &self.gl.signals {
@@ -385,7 +347,7 @@ impl LoweredDesign {
 
         let time_format = vogls_ir::time::TimeFormat::new(self.time_resolution);
         let runtime = vogls_runtime::RuntimeState::new(heap, &lupdt_updated, time_format);
-        let mut state = design.new_state(signal_to_heap.len(), num_listening, runtime, &self.gl);
+        let mut state = design.new_state(signal_to_heap.len(), listening, runtime, &self.gl);
         state.plugins = plugins;
         let state = DesignState::Cranelift(state);
 

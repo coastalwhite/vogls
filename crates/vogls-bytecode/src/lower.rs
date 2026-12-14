@@ -2,7 +2,7 @@ use vogls_bits::arithmetic::FvLogicValue;
 use vogls_bits::{Bits, BitsDataRef, SixBitSize};
 use vogls_codegen::lsra::{Slot, StackOffsets, StackTracker};
 use vogls_codegen::{HeapAlignment, HeapBuilder, HeapRef, insert_bb_arg_copies};
-use vogls_ir::watchers::WatchMap;
+use vogls_ir::watchers::{ProcessStart, WatchMap};
 use vogls_ir::{
     BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, ContextFormat, DisplayContext,
     GlobalContext, Instruction, IntrinsicOp, LabelDisplay, LogicMode, Offset, ProcessKey, ResizeOp,
@@ -10,12 +10,13 @@ use vogls_ir::{
     SignalSlice, UnaryOp, VSIZE_64, VariableKey, VariableMap, WatchEdge,
 };
 use vogls_runtime::RtSignalKey;
+use vogls_runtime::watch::WatchLayout;
 use vogls_utils::{VgHashMap, VgHashSet};
 
 use crate::profile::BytecodeDebugInfo;
 use crate::{
-    BytecodeEncoder, BytecodeInstruction, BytecodeListeners, InlineAddrOffset, InstructionPtr,
-    IntrinsicOpEqWrap, Jump, Reg, Schedule, SignedImmediate,
+    BytecodeEncoder, BytecodeInstruction, InlineAddrOffset, InstructionPtr, IntrinsicOpEqWrap,
+    Jump, Reg, Schedule, SignedImmediate,
 };
 
 use super::{BranchFalse, BranchTrue, RescheduleListen, RescheduleRegion, RescheduleWait};
@@ -46,8 +47,9 @@ pub fn lower_process_to_bytecode(
     heap: &mut HeapBuilder,
     max_stack_words: &mut usize,
     watch_map: &WatchMap,
+    watch_layout: &WatchLayout,
     schedule: &mut Schedule,
-    listeners: &mut BytecodeListeners,
+    watch_targets: &mut [InstructionPtr],
     signals: &[HeapRef],
     io_signals: &VgHashMap<SignalKey, RtSignalKey>,
     lupdt_indexes: &VgHashMap<RtSignalKey, u64>,
@@ -89,17 +91,9 @@ pub fn lower_process_to_bytecode(
 
     // Standing processes are not scheduled in the active queue, instead their listeners are armed
     // right at the start.
-    match &process.standing {
-        // A standing process without conditions can never be woken up.
-        Some(conditions) if conditions.is_empty() => {}
-        Some(conditions) if conditions.iter().all(|c| !c.is_poked_t0(gl)) => {
-            let entry = process.regions[0];
-            let index = watch_map
-                .find_watch_index(entry, conditions.as_ref())
-                .unwrap();
-            listeners.arm(index)
-        }
-        Some(_) | None => schedule.push_active(InstructionPtr(bytecode.data.len() as u64)),
+    match watch_map.process_start(gl, process) {
+        ProcessStart::Armed(_) | ProcessStart::Never => {}
+        ProcessStart::Scheduled => schedule.push_active(InstructionPtr(bytecode.data.len() as u64)),
     }
 
     for tr in &process.regions {
@@ -179,6 +173,7 @@ pub fn lower_process_to_bytecode(
                     heap,
                     &stack_offsets,
                     watch_map,
+                    watch_layout,
                     signals,
                     io_signals,
                     lupdt_indexes,
@@ -399,7 +394,7 @@ pub fn lower_process_to_bytecode(
                 RescheduleRegion { region, offset }.encode()
             }
             JumpKind::Listen(index) => {
-                listeners.set_ptr(index as usize, InstructionPtr(target_offset as u64));
+                watch_targets[index as usize] = InstructionPtr(target_offset as u64);
                 RescheduleListen {
                     index: index as u32,
                 }
@@ -507,6 +502,7 @@ fn lower_instruction(
     heap_builder: &mut HeapBuilder,
     stack_offsets: &StackOffsets,
     watch_map: &WatchMap,
+    watch_layout: &WatchLayout,
     signals: &[HeapRef],
     io_signals: &VgHashMap<SignalKey, RtSignalKey>,
     lupdt_indexes: &VgHashMap<RtSignalKey, u64>,
@@ -2393,7 +2389,7 @@ fn lower_instruction(
                     &watchers[watcher_range.clone()],
                     |(c, _)| c,
                 ) {
-                    let start = (watcher_range.start + range_offset) as u64;
+                    let start = watch_layout.signal_start(io_signals[signal]) + range_offset as u64;
                     let end = start + slice.len() as u64;
                     range_offset += slice.len();
 
@@ -2600,7 +2596,7 @@ fn lower_instruction(
                     &watchers[watcher_range.clone()],
                     |(c, _)| c,
                 ) {
-                    let start = (watcher_range.start + range_offset) as u64;
+                    let start = watch_layout.signal_start(io_signals[signal]) + range_offset as u64;
                     let end = start + slice.len() as u64;
                     range_offset += slice.len();
 
@@ -2768,7 +2764,7 @@ fn lower_instruction(
                     &watchers[watcher_range.clone()],
                     |(c, _)| c,
                 ) {
-                    let start = (watcher_range.start + range_offset) as u64;
+                    let start = watch_layout.signal_start(io_signals[signal]) + range_offset as u64;
                     let end = start + slice.len() as u64;
                     range_offset += slice.len();
 
@@ -2960,7 +2956,7 @@ fn lower_instruction(
                     &watchers[watcher_range.clone()],
                     |(c, _)| c,
                 ) {
-                    let start = (watcher_range.start + range_offset) as u64;
+                    let start = watch_layout.signal_start(io_signals[signal]) + range_offset as u64;
                     let end = start + slice.len() as u64;
                     range_offset += slice.len();
 
