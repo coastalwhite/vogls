@@ -12,6 +12,7 @@ pub mod random;
 pub mod readmem;
 pub mod schedule;
 pub mod transactions;
+pub mod watch;
 
 new_table_key! { pub struct RtSignalKey; }
 

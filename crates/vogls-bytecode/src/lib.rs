@@ -40,6 +40,7 @@ use vogls_runtime::plugins::{RuntimePlugin, RuntimePluginState};
 use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
+use vogls_runtime::watch::Listening;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
 use vogls_utils::{IndexSet, NonMaxU32};
 
@@ -86,7 +87,7 @@ pub struct State {
     pub plugins: Vec<RuntimePluginState>,
     pub txs: Transactions,
     pub schedule: Schedule,
-    pub listeners: BytecodeListeners,
+    pub listening: Listening,
 }
 
 pub type Schedule = vogls_runtime::schedule::Schedule<InstructionPtr>;
@@ -102,7 +103,7 @@ impl Clone for State {
                 .collect(),
             txs: self.txs.clone(),
             schedule: self.schedule.clone(),
-            listeners: self.listeners.clone(),
+            listening: self.listening.clone(),
         }
     }
 }
@@ -539,12 +540,6 @@ opcodes![
     Stats,
 ];
 
-#[derive(Clone)]
-pub struct BytecodeListeners {
-    map: Vec<InstructionPtr>,
-    active: Vec<u64>,
-}
-
 #[derive(Clone, Copy)]
 pub struct InlineNBitSize<const N: usize>(Option<VectorSize>);
 
@@ -747,24 +742,6 @@ impl<const NBITS: usize> fmt::Display for InlineIndex<NBITS> {
 impl<const NBITS: usize> fmt::Display for SignedImmediate<NBITS> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
-    }
-}
-
-impl BytecodeListeners {
-    pub fn new(num_watches: usize) -> Self {
-        Self {
-            map: vec![InstructionPtr(u64::MAX); num_watches],
-            active: vec![0u64; num_watches.div_ceil(64)],
-        }
-    }
-
-    pub fn set_ptr(&mut self, index: usize, ptr: InstructionPtr) {
-        self.map[index] = ptr;
-    }
-
-    #[inline(always)]
-    fn arm(&mut self, index: usize) {
-        self.active[index / 64] |= 1u64 << (index % 64);
     }
 }
 
@@ -1097,6 +1074,7 @@ impl Design {
             max_time,
         );
         cldctx.stats = state.runtime.stats;
+        let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
         let entry = match state.schedule.pop_active() {
             Some(entry) => {
                 cldctx.stats.events += 1;
@@ -1111,14 +1089,7 @@ impl Design {
         let mut pc = entry.0;
         let mut regs = Regs::new(self.stack_offset);
 
-        tracer.start(
-            code,
-            &regs,
-            pc,
-            &state.runtime,
-            &state.schedule,
-            &state.listeners,
-        );
+        tracer.start(code, &regs, pc, &state.runtime, &state.schedule, &listeners);
 
         while let Some(&c) = code.get(pc as usize) {
             let opcode = c.opcode();
@@ -1129,7 +1100,7 @@ impl Design {
                 pc,
                 &state.runtime,
                 &state.schedule,
-                &state.listeners,
+                &listeners,
             );
             let f = LOOP_INSTR_FNS[opcode as usize];
             pc = (f)(
@@ -1139,7 +1110,7 @@ impl Design {
                 pc,
                 &mut state.runtime,
                 &mut state.schedule,
-                &mut state.listeners,
+                &mut listeners,
                 &mut cldctx,
             );
             tracer.post_exec(
@@ -1149,18 +1120,11 @@ impl Design {
                 pc,
                 &state.runtime,
                 &state.schedule,
-                &state.listeners,
+                &listeners,
             );
         }
 
-        tracer.finish(
-            code,
-            &regs,
-            pc,
-            &state.runtime,
-            &state.schedule,
-            &state.listeners,
-        );
+        tracer.finish(code, &regs, pc, &state.runtime, &state.schedule, &listeners);
 
         if !cldctx.plugins.is_empty() {
             let txs = cldctx.txs.drain(&mut cldctx.txs_out);
@@ -1202,6 +1166,7 @@ impl Design {
                 max_time,
             );
             cldctx.stats = state.runtime.stats;
+            let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
             let entry = match state.schedule.pop_active() {
                 Some(entry) => {
                     cldctx.stats.events += 1;
@@ -1227,7 +1192,7 @@ impl Design {
                 pc,
                 &mut state.runtime,
                 &mut state.schedule,
-                &mut state.listeners,
+                &mut listeners,
                 &mut cldctx,
             );
 
@@ -1248,12 +1213,15 @@ impl Design {
     }
 
     pub fn poke_signal(&self, state: &mut State, key: RtSignalKey, poke: &SignalPoke) {
+        let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
         self.watchers.poke(
             key,
             poke,
-            &mut state.runtime,
+            &state.runtime.heap.0,
+            &mut listeners,
             &mut state.schedule,
-            &mut state.listeners,
+            &mut state.runtime.last_active_time,
+            state.runtime.time,
             &mut state.txs,
         );
     }

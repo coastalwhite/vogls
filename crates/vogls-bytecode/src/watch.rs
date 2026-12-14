@@ -1,77 +1,24 @@
-use std::ops::{Range, RangeInclusive};
+use std::ops::RangeInclusive;
 use std::{cmp, fmt};
 
 use vogls_bits::SixBitSize;
 use vogls_ir::{LogicMode, SCALAR_VSIZE, VSIZE_32, VectorSize};
-use vogls_runtime::poke::{PokeCondition, SignalPoke};
-use vogls_runtime::transactions::Transactions;
+use vogls_runtime::watch::{Listeners, WatchTable};
 use vogls_runtime::{RtSignalKey, RuntimeState};
 use vogls_utils::{NonMaxU8, TableKey};
 
 use crate::reg::{Reg, RegInfo, RegStorage, Regs};
 use crate::{
-    Bytecode, BytecodeEncoder, BytecodeInstruction, BytecodeListeners, BytecodeOpcode, ColdContext,
-    InlineNBitSize, Schedule, decode_bytecode_u64, encode_bytecode_u64, safe_additional_slots,
+    Bytecode, BytecodeEncoder, BytecodeInstruction, BytecodeOpcode, ColdContext, InlineNBitSize,
+    InstructionPtr, Schedule, decode_bytecode_u64, encode_bytecode_u64, safe_additional_slots,
     write_padded_mnemonic,
 };
 
-pub struct BytecodeWatchers {
-    pub offsets: Vec<u64>,
-    pub watchers: Vec<u64>,
-    /// The condition of each entry of `watchers`.
-    pub conditions: Vec<PokeCondition>,
-    /// The last update time index of each runtime signal, if it has one.
-    pub lupdt_indexes: Vec<Option<u64>>,
-}
+/// The watches of a bytecode design.
+pub type BytecodeWatchers = WatchTable<InstructionPtr>;
 
-impl BytecodeWatchers {
-    #[inline(always)]
-    fn range(&self, index: usize) -> Range<usize> {
-        let end = index.saturating_add(1);
-        assert!(end < self.offsets.len());
-        self.offsets[index] as usize..self.offsets[end] as usize
-    }
-
-    #[inline(always)]
-    pub fn get(&self, index: usize) -> &[u64] {
-        &self.watchers[self.range(index)]
-    }
-
-    pub fn poke(
-        &self,
-        signal: RtSignalKey,
-        poke: &SignalPoke,
-        state: &mut RuntimeState,
-        schedule: &mut Schedule,
-        listeners: &mut BytecodeListeners,
-        txs: &mut Transactions,
-    ) {
-        let range = self.range(signal.as_usize());
-        let watchers = &self.watchers[range.clone()];
-        let changed = poke.after(&state.heap.0, self.conditions[range].iter().copied(), |i| {
-            wake_at_index(watchers[i], schedule, listeners)
-        });
-        if !changed {
-            return;
-        }
-        if let Some(index) = self.lupdt_indexes[signal.as_usize()] {
-            state.last_active_time[index as usize] = state.time;
-        }
-        txs.push(signal);
-    }
-}
-
-#[inline(always)]
-pub fn wake_at_index(index: u64, schedule: &mut Schedule, listeners: &mut BytecodeListeners) {
-    let index = index as usize;
-    let bit = 1u64 << (index % 64);
-    let is_listening = (listeners.active[index / 64] & bit) != 0;
-    if is_listening {
-        let offset = listeners.map[index];
-        schedule.push_active(offset);
-        listeners.active[index / 64] ^= bit;
-    }
-}
+/// The listeners of a bytecode design, as they are borrowed during a run.
+pub type BytecodeListeners<'a> = Listeners<'a, InstructionPtr>;
 
 pub struct HeapShiftReduceOr {
     rd: Reg,
@@ -185,12 +132,12 @@ impl BytecodeInstruction for Wake {
         let is_update = size.mask(is_update);
         let is_update = is_update != 0;
         if is_update {
-            let watchers = cldctx.watchers.watchers.as_slice();
+            let entries = cldctx.watchers.entries();
             let watch_start = decode_bytecode_u64(&additional_slots[..]);
             let watch_end = decode_bytecode_u64(&additional_slots[2..]);
 
-            for watch_index in &watchers[watch_start as usize..watch_end as usize] {
-                wake_at_index(*watch_index, schedule, listeners);
+            for watch_index in &entries[watch_start as usize..watch_end as usize] {
+                listeners.wake(*watch_index, schedule);
             }
         }
     }

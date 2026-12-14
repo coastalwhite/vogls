@@ -10,7 +10,7 @@ use crate::reg::{Reg, RegInfo, RegStorage, Regs};
 use crate::{
     Bytecode, BytecodeEncoder, BytecodeInstruction, BytecodeListeners, BytecodeOpcode, ColdContext,
     InlineNBitSize, Schedule, decode_bytecode_u64, encode_bytecode_u64, safe_additional_slots,
-    wake_at_index, write_padded_mnemonic,
+    write_padded_mnemonic,
 };
 
 pub struct TvPokePosedge {
@@ -229,11 +229,11 @@ fn execute_edge1<const IS_FV: bool, const IS_POSEDGE: bool>(
     };
 
     if is_edge {
-        let watchers = cldctx.watchers.watchers.as_slice();
+        let entries = cldctx.watchers.entries();
         let watch_start = decode_bytecode_u64(&additional_slots[1..]);
         let watch_end = decode_bytecode_u64(&additional_slots[3..]);
-        for watch_index in &watchers[watch_start as usize..watch_end as usize] {
-            wake_at_index(*watch_index, schedule, listeners);
+        for watch_index in &entries[watch_start as usize..watch_end as usize] {
+            listeners.wake(*watch_index, schedule);
         }
     }
 }
@@ -405,11 +405,11 @@ impl BytecodeInstruction for PokeEdgeRelative {
         };
 
         if is_edge {
-            let watchers = cldctx.watchers.watchers.as_slice();
+            let entries = cldctx.watchers.entries();
             let watch_start = decode_bytecode_u64(&additional_slots[3..]);
             let watch_end = decode_bytecode_u64(&additional_slots[5..]);
-            for watch_index in &watchers[watch_start as usize..watch_end as usize] {
-                wake_at_index(*watch_index, schedule, listeners);
+            for watch_index in &entries[watch_start as usize..watch_end as usize] {
+                listeners.wake(*watch_index, schedule);
             }
         }
     }

@@ -36,7 +36,7 @@ use vogls_bits::SixBitSize;
 use vogls_codegen::{HeapBuilder, HeapRef};
 use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
-use vogls_ir::watchers::WatchMap;
+use vogls_ir::watchers::{ProcessStart, WatchMap};
 use vogls_ir::{
     BasicBlockKey, GlobalContext, LogicMode, ShiftImmOp, SignalKey, TemporalRegionKey, VariableKey,
     VectorSize,
@@ -45,7 +45,7 @@ use vogls_runtime::RtSignalKey;
 use vogls_utils::{FfiVec, VgHashMap};
 
 use crate::runtime::{ClifReadMem, ColdContextT, EventT, Schedule, layout};
-use vogls_runtime::poke::PokeCondition;
+use vogls_runtime::watch::{Listening, WatchLayout};
 
 use self::tr::TrBuilder;
 
@@ -159,15 +159,16 @@ pub struct Compiled {
     pub module: JITModule,
     pub entry: FuncId,
     pub procs: Vec<FuncId>,
-    pub watch_offsets: Vec<u32>,
-    pub watch_entries: Vec<(u32, FuncId, PokeCondition)>,
-    pub lupdt_indexes: Vec<Option<u64>>,
-    pub num_listening: usize,
+    pub watch_layout: WatchLayout,
+    /// The listeners as they are before the simulation begins.
+    pub listening: Listening,
+    /// The temporal region each watch resumes into, by watch index. `None` for a watch whose
+    /// region no process lists: nothing can arm it.
+    pub watch_targets: Vec<Option<FuncId>>,
     pub dyn_fmt_strs: Vec<DynFormatString>,
     pub read_mems: Vec<ClifReadMem>,
     pub time_fmts: Vec<TimeFormat>,
     pub standing_procs: vogls_utils::VgHashSet<usize>,
-    pub standing_arm_offsets: Vec<u32>,
 }
 
 impl Compiled {
@@ -176,21 +177,19 @@ impl Compiled {
         time_resolution: TimeResolution,
         heap_wide_ptr: u64,
         num_regions: u8,
-    ) -> crate::runtime::ClifDesign {
-        use crate::runtime::{ClifDesign, ClifWatchers, EmptyActiveEventQueueFn, EventT};
+    ) -> (crate::runtime::ClifDesign, Listening) {
+        use crate::runtime::{ClifDesign, EmptyActiveEventQueueFn, EventT};
         let Compiled {
             module,
             entry: entry_id,
             procs: proc_ids,
-            watch_offsets,
-            watch_entries,
-            lupdt_indexes,
+            watch_layout,
+            listening,
+            watch_targets,
             dyn_fmt_strs,
             read_mems,
             time_fmts,
             standing_procs,
-            standing_arm_offsets,
-            num_listening: _,
         } = self;
         let entry: EmptyActiveEventQueueFn =
             unsafe { std::mem::transmute(module.get_finalized_function(entry_id)) };
@@ -198,15 +197,15 @@ impl Compiled {
             .iter()
             .map(|&id| EventT::from_ptr(module.get_finalized_function(id)))
             .collect();
-        let (watch_entries, conditions) = watch_entries
+        let targets = watch_targets
             .iter()
-            .map(|&(offset, id, condition)| {
-                let event = EventT::from_ptr(module.get_finalized_function(id));
-                ((offset, event), condition)
+            .map(|id| match id {
+                Some(id) => EventT::from_ptr(module.get_finalized_function(*id)),
+                None => EventT::from_ptr(std::ptr::null()),
             })
-            .unzip();
-        let watchers = ClifWatchers::new(watch_offsets, watch_entries, conditions, lupdt_indexes);
-        ClifDesign::from_parts(
+            .collect();
+        let watchers = watch_layout.with_targets(targets);
+        let design = ClifDesign::from_parts(
             module,
             entry,
             procs,
@@ -218,17 +217,9 @@ impl Compiled {
             heap_wide_ptr,
             num_regions,
             standing_procs,
-            standing_arm_offsets,
-        )
+        );
+        (design, listening)
     }
-}
-
-/// A registered listener: when `signal` is poked, if bit `offset` of `listening`
-/// is set, clear it and schedule `target` into the active region.
-struct Listener {
-    offset: u32,
-    target: FuncId,
-    condition: PokeCondition,
 }
 
 /// Wide (>64-bit) values with at most this many u64 words are stored in a
@@ -335,12 +326,6 @@ struct Compiler<'a> {
     wait_region_grow: Option<FuncId>,
     wait_time_grow: Option<FuncId>,
 
-    /// Listeners per signal (by `RtSignalKey::as_usize`), collected while
-    /// lowering `Watch` terminators.
-    listeners: Vec<Vec<Listener>>,
-    num_listening: u32,
-    /// Offset assigned to each `Watch` terminator, keyed by the BB it terminates.
-    /// Populated by the listener pre-pass so drive sites can inline the wake set.
     /// The IR's watch map, shared with the bytecode backend: it numbers every watch and groups
     /// them by signal, so neither backend invents its own idea of what a watch covers.
     watch_map: WatchMap,
@@ -352,8 +337,6 @@ struct Compiler<'a> {
     /// but their body must NOT run at t=0, so they are not seeded into the
     /// active region (mirrors the bytecode backend).
     standing_procs: vogls_utils::VgHashSet<usize>,
-    /// Listener offsets to pre-arm at startup for the standing processes.
-    standing_arm_offsets: Vec<u32>,
     /// Base u64-word offset into the runtime heap of the wide-value scratch
     /// region (for vars above `WIDE_HEAP_THRESHOLD_WORDS`).
     scratch_base: u32,
@@ -370,7 +353,6 @@ struct Compiler<'a> {
 
 impl<'a> Compiler<'a> {
     fn new(
-        num_signals: usize,
         num_plugins: usize,
         watch_map: WatchMap,
         gl: &'a GlobalContext,
@@ -413,15 +395,12 @@ impl<'a> Compiler<'a> {
             tr_funcs: VgHashMap::default(),
             wait_region_grow: None,
             wait_time_grow: None,
-            listeners: (0..num_signals).map(|_| Vec::new()).collect(),
-            num_listening: 0,
             watch_map,
             num_plugins,
             dyn_fmt_strs: Vec::new(),
             read_mems: Vec::new(),
             time_fmts: Vec::new(),
             standing_procs: vogls_utils::VgHashSet::default(),
-            standing_arm_offsets: Vec::new(),
             scratch_base: 0,
             stats: false,
             gl,
@@ -1695,7 +1674,6 @@ pub fn compile<'a>(
 ) -> Result<Compiled, String> {
     let num_signals = info.signal_to_heap.len();
     let mut c = Compiler::new(
-        num_signals,
         num_plugins,
         WatchMap::new(&gl.bbs),
         gl,
@@ -1723,52 +1701,13 @@ pub fn compile<'a>(
     }
     c.build_entry(&mut fb);
 
-    // Listeners come straight from the watch map, which has already numbered every watch and
-    // sorted them by signal, so a drive site can inline its complete wake set.
-    c.num_listening = c.watch_map.num_watches() as u32;
-    let listeners: Vec<(usize, Listener)> = c
-        .watch_map
-        .watchers()
-        .iter()
-        .filter_map(|(condition, index)| {
-            // @NOTE: The watch map covers every block in the slot map, and some belong to no
-            // process: the gate-level uart-aes bench leaves exactly one temporal region detached,
-            // at every optimization level, so this is not the optimizer dropping it. A watch whose
-            // target region no process lists can never be armed, so nothing can wake it and there
-            // is no function to wake it into. It keeps its index -- and so its bit in `listening`
-            // -- which just goes unused. Where those regions come from is still unexplained.
-            let target = *c.tr_funcs.get(&c.watch_map.watch_target(*index))?;
-            let rt = c.info.rt_signal_map[&condition.signal];
-            let listener = Listener {
-                offset: *index as u32,
-                target,
-                condition: PokeCondition::from(*condition),
-            };
-            Some((rt.as_usize(), listener))
-        })
-        .collect();
-    for (rt, listener) in listeners {
-        c.listeners[rt].push(listener);
-    }
-
     // A standing process is armed at its standing watch instead of being run at t=0.
-    for (pi, (_k, process)) in gl.processes.iter().enumerate() {
-        if let Some(conditions) = &process.standing
-            && conditions.iter().all(|c| !c.is_poked_t0(gl))
-        {
-            c.standing_procs.insert(pi);
-
-            // A standing process without conditions can never be woken up.
-            if conditions.is_empty() {
-                continue;
+    for (pi, process) in gl.processes.values().enumerate() {
+        match c.watch_map.process_start(gl, process) {
+            ProcessStart::Scheduled => {}
+            ProcessStart::Armed(_) | ProcessStart::Never => {
+                c.standing_procs.insert(pi);
             }
-
-            let entry = process.regions[0];
-            let index = c
-                .watch_map
-                .find_watch_index(entry, conditions.as_ref())
-                .unwrap();
-            c.standing_arm_offsets.push(index as u32);
         }
     }
 
@@ -1901,34 +1840,28 @@ pub fn compile<'a>(
     }
     c.module.finalize_definitions().unwrap();
 
-    // Flatten the per-signal listener sets into CSR form for `ClifWatchers`.
-    let mut watch_offsets = Vec::with_capacity(c.listeners.len() + 1);
-    let mut watch_entries = Vec::new();
-    watch_offsets.push(0u32);
-    for sig_listeners in &c.listeners {
-        for l in sig_listeners {
-            watch_entries.push((l.offset, l.target, l.condition));
-        }
-        watch_offsets.push(watch_entries.len() as u32);
-    }
-
-    let mut lupdt_indexes = vec![None; c.listeners.len()];
-    for (rt_signal, index) in c.info.lupdt_indexes {
-        lupdt_indexes[rt_signal.as_usize()] = Some(*index);
-    }
+    let (watch_layout, listening) = WatchLayout::new(
+        gl,
+        &c.watch_map,
+        c.info.rt_signal_map,
+        num_signals,
+        c.info.lupdt_indexes,
+    );
+    // @NOTE: The watch map covers every block in the slot map, and some belong to no process.
+    let watch_targets = (0..c.watch_map.num_watches())
+        .map(|index| c.tr_funcs.get(&c.watch_map.watch_target(index)).copied())
+        .collect();
 
     Ok(Compiled {
         module: c.module,
         entry: c.entry,
         procs,
-        watch_offsets,
-        watch_entries,
-        lupdt_indexes,
-        num_listening: c.num_listening as usize,
+        watch_layout,
+        listening,
+        watch_targets,
         dyn_fmt_strs: c.dyn_fmt_strs,
         read_mems: c.read_mems,
         time_fmts: c.time_fmts,
         standing_procs: c.standing_procs,
-        standing_arm_offsets: c.standing_arm_offsets,
     })
 }
