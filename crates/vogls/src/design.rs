@@ -230,11 +230,11 @@ impl Design {
 
             match (&self.backend, state) {
                 (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
-                    design.poke_signal(state, signal.key, &poke)
+                    design.watchers.poke_signal(state, signal.key, &poke)
                 }
                 #[cfg(feature = "native")]
                 (DesignBackend::Cranelift { design }, DesignState::Cranelift(state)) => {
-                    design.poke_signal(state, signal.key, &poke)
+                    design.watchers().poke_signal(state, signal.key, &poke)
                 }
 
                 #[allow(unreachable_patterns)]

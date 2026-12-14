@@ -36,11 +36,9 @@ use vogls_bits::{BitsDataRef, SixBitSize};
 use vogls_codegen::{Heap, HeapOffset, HeapRef};
 use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, LogicMode, VSIZE_64, VectorSize};
-use vogls_runtime::plugins::{RuntimePlugin, RuntimePluginState};
-use vogls_runtime::poke::SignalPoke;
+use vogls_runtime::plugins::RuntimePluginState;
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
-use vogls_runtime::watch::Listening;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
 use vogls_utils::{IndexSet, NonMaxU32};
 
@@ -82,31 +80,8 @@ pub struct Design {
     pub debug_info: Option<Arc<BytecodeDebugInfo>>,
     pub time_resolution: TimeResolution,
 }
-pub struct State {
-    pub runtime: RuntimeState,
-    pub plugins: Vec<RuntimePluginState>,
-    pub txs: Transactions,
-    pub schedule: Schedule,
-    pub listening: Listening,
-}
-
+pub type State = vogls_runtime::state::State<InstructionPtr>;
 pub type Schedule = vogls_runtime::schedule::Schedule<InstructionPtr>;
-
-impl Clone for State {
-    fn clone(&self) -> Self {
-        Self {
-            runtime: self.runtime.clone(),
-            plugins: self
-                .plugins
-                .iter()
-                .map(|p| RuntimePlugin::clone(p.as_ref()))
-                .collect(),
-            txs: self.txs.clone(),
-            schedule: self.schedule.clone(),
-            listening: self.listening.clone(),
-        }
-    }
-}
 
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1210,20 +1185,6 @@ impl Design {
                 Some(err) => Err(err),
             }
         }
-    }
-
-    pub fn poke_signal(&self, state: &mut State, key: RtSignalKey, poke: &SignalPoke) {
-        let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
-        self.watchers.poke(
-            key,
-            poke,
-            &state.runtime.heap.0,
-            &mut listeners,
-            &mut state.schedule,
-            &mut state.runtime.last_active_time,
-            state.runtime.time,
-            &mut state.txs,
-        );
     }
 }
 

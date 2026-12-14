@@ -8,6 +8,7 @@ use vogls_utils::VgHashMap;
 use crate::RtSignalKey;
 use crate::poke::{PokeCondition, SignalPoke};
 use crate::schedule::Schedule;
+use crate::state::State;
 use crate::transactions::Transactions;
 
 /// The watches of every runtime signal.
@@ -131,6 +132,20 @@ impl<E: Copy> WatchTable<E> {
             active,
             targets: &self.targets,
         }
+    }
+
+    pub fn poke_signal(&self, state: &mut State<E>, signal: RtSignalKey, poke: &SignalPoke) {
+        let mut listeners = self.listeners(state.listening.as_mut_slice());
+        self.poke(
+            signal,
+            poke,
+            &state.runtime.heap.0,
+            &mut listeners,
+            &mut state.schedule,
+            &mut state.runtime.last_active_time,
+            state.runtime.time,
+            &mut state.txs,
+        );
     }
 
     /// Wakes the watches of `signal` that a write from outside of the generated code triggered.
