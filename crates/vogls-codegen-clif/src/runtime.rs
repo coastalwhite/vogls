@@ -9,7 +9,6 @@ use vogls_codegen::HeapRef;
 use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::{Bits, GlobalContext, Mode, ReadMem, VectorSize};
-use vogls_runtime::plugins::RuntimePluginState;
 use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
@@ -570,25 +569,7 @@ impl EventT {
     }
 }
 
-pub struct ClifDesignState {
-    schedule: Schedule,
-    listening: Listening,
-    pub txs: Transactions,
-    pub runtime: RuntimeState,
-    pub plugins: Vec<RuntimePluginState>,
-}
-
-impl Clone for ClifDesignState {
-    fn clone(&self) -> Self {
-        Self {
-            schedule: self.schedule.clone(),
-            listening: self.listening.clone(),
-            txs: self.txs.clone(),
-            runtime: self.runtime.clone(),
-            plugins: self.plugins.iter().map(|p| p.as_ref().clone()).collect(),
-        }
-    }
-}
+pub type ClifDesignState = vogls_runtime::state::State<EventT>;
 
 struct JITCode(SyncWrapper<ManuallyDrop<JITModule>>);
 
@@ -648,7 +629,6 @@ pub struct ClifDesign {
     /// One process entry-point per process, in process order (the `PROCS` array
     /// equivalent).
     procs: Vec<EventT>,
-    /// Per-signal listener wake sets, consulted by [`Self::poke_signal`].
     watchers: ClifWatchers,
     dyn_fmt_strs: Vec<DynFormatString>,
     read_mems: Vec<ClifReadMem>,
@@ -690,6 +670,11 @@ impl ClifDesign {
             num_regions,
             standing_procs,
         }
+    }
+
+    /// The watches of the design.
+    pub fn watchers(&self) -> &ClifWatchers {
+        &self.watchers
     }
 
     pub fn new_state(
@@ -841,23 +826,6 @@ impl ClifDesign {
             }
         }
         Ok(())
-    }
-
-    /// Wakes the watches of `signal` that a write from outside of the design triggered.
-    ///
-    /// `poke` holds the written slice from before the write; the heap holds it after.
-    pub fn poke_signal(&self, state: &mut ClifDesignState, signal: RtSignalKey, poke: &SignalPoke) {
-        let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
-        self.watchers.poke(
-            signal,
-            poke,
-            &state.runtime.heap.0,
-            &mut listeners,
-            &mut state.schedule,
-            &mut state.runtime.last_active_time,
-            state.runtime.time,
-            &mut state.txs,
-        );
     }
 }
 

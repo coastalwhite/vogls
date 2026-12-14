@@ -11,6 +11,7 @@ pub mod poke;
 pub mod random;
 pub mod readmem;
 pub mod schedule;
+pub mod state;
 pub mod transactions;
 pub mod watch;
 
