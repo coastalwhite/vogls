@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/arithmetic/addsub/testbench/test_addsub_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

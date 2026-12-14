@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/arithmetic/shiftb/testbench/test_shiftb_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/codec8b10b/testbench/test_codec8b10b_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED (1056 cycles checked)
 [FINISH]

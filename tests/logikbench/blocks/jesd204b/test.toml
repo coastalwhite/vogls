@@ -11,6 +11,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/jesd204b/testbench/test_jesd204b_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 link synced
 PASSED (332 samples)

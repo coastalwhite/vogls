@@ -9,6 +9,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/beamformer/testbench/test_beamformer_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

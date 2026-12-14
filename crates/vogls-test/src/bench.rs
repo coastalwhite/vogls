@@ -55,11 +55,19 @@ pub struct BenchArgs {
     /// Measure by invoking this `vogls` CLI binary instead of compiling in-process.
     #[arg(long, value_name = "PATH")]
     cli: Option<PathBuf>,
+
+    /// Also measure the tests that have `bench = false` in their `test.toml`. A test named
+    /// explicitly on the command line is always measured.
+    #[arg(short, long)]
+    all: bool,
 }
 
 impl BenchArgs {
     pub fn run(&self) -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
-        let tests = self.selection.collect()?;
+        let mut tests = self.selection.collect()?;
+        if !self.all && self.selection.name().is_none() {
+            tests.retain(|test| test.bench);
+        }
 
         let mut out: Box<dyn Write> = match &self.output {
             Some(path) => Box::new(BufWriter::new(File::create(path)?)),

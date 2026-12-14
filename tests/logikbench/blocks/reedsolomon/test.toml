@@ -11,6 +11,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/reedsolomon/testbench/test_reedsolomon_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASS [noerr] recovered (e=0)
 PASS [e10] recovered (e=10)

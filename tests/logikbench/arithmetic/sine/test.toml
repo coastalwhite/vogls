@@ -8,6 +8,7 @@ include_dirs = [
     "../../../../submodules/logikbench/logikbench/benchmarks/arithmetic/sine/rtl",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

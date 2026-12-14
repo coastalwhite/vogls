@@ -8,6 +8,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/large/ofdm/testbench/test_ofdm_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASS [qpsk-1]
 PASS [qpsk-2]

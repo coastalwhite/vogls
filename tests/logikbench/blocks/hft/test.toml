@@ -11,6 +11,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/hft/testbench/test_hft_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASSED (400 orders checked)
 [FINISH]

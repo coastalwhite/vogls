@@ -9,6 +9,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/ddc/testbench/test_ddc_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASS [in-band]  |IQ|=0.249977 want=0.250000 err=0.000023 ncap=256
 PASS [decim]    out_valid count=256 (~256, one per R=8)

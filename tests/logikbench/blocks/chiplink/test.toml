@@ -9,6 +9,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/chiplink/testbench/test_chiplink_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

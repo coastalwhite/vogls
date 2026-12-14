@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/arithmetic/atan/testbench/test_atan_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASSED
 [FINISH]

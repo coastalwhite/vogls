@@ -8,6 +8,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/sha256/testbench/test_sha256_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

@@ -56,6 +56,8 @@ pub struct CollectedTest {
     pub test_toml: PathBuf,
     /// The reason the test is skipped. A skipped test has no configurations.
     pub skip: Option<String>,
+    /// The `bench` flag of the `test.toml`.
+    pub bench: bool,
     pub configs: Vec<Test>,
 }
 
@@ -90,6 +92,9 @@ pub struct TestConfig {
     opt_rounds: Vec<u8>,
     /// Skip this test, with the reason why (e.g. it does not terminate yet).
     skip: Option<String>,
+    /// Whether `vogls-test bench` runs this test by default. Required so every new test makes an
+    /// explicit choice; tests that finish in microseconds only add noise to a benchmark run.
+    bench: bool,
 }
 
 pub struct Test {
@@ -150,6 +155,11 @@ fn collect_tests() -> Result<Vec<PathBuf>, Box<dyn Error + Send + Sync>> {
 }
 
 impl Selection {
+    /// The test explicitly named on the command line, if any.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// Collect every integration test that matches the selection, with its configurations, in
     /// a stable order.
     pub fn collect(&self) -> Result<Vec<CollectedTest>, Box<dyn Error + Send + Sync>> {
@@ -176,6 +186,7 @@ impl Selection {
                     name: config.name,
                     test_toml: test.clone(),
                     skip: Some(reason),
+                    bench: config.bench,
                     configs: Vec::new(),
                 });
                 continue;
@@ -236,6 +247,7 @@ impl Selection {
                 name: config.name,
                 test_toml: test.clone(),
                 skip: None,
+                bench: config.bench,
                 configs,
             });
         }
