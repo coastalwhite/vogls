@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/arithmetic/premul/testbench/test_premul_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

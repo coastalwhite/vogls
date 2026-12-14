@@ -6,6 +6,7 @@ sources    = [
 ]
 skip = "https://github.com/zeroasiccorp/logikbench/pull/76"
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

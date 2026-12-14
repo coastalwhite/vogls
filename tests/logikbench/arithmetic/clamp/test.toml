@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/arithmetic/clamp/testbench/test_clamp_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

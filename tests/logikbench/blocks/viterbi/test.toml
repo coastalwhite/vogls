@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/viterbi/testbench/test_viterbi_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASS [32 clean] ndata=32 nerr=0
 PASS [64 clean] ndata=64 nerr=0

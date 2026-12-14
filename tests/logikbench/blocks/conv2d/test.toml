@@ -7,6 +7,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/conv2d/testbench/test_conv2d_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASS [identity] matches reference
 PASS [blur] matches reference

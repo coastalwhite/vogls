@@ -7,6 +7,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/memory/ramsp/testbench/test_ramsp_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

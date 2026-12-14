@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/fft/testbench/test_fft_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASS [impulse] maxerr=0.000061 offset=70
 PASS [dc] maxerr=0.000000 offset=70

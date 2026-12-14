@@ -12,6 +12,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/large/lz77/testbench/test_lz77_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASS [rand32] 32 bytes
 PASS [periodic] 64 bytes

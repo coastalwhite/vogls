@@ -6,6 +6,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/basic/icg/testbench/test_icg_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

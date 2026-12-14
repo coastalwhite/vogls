@@ -5,6 +5,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/crc32/testbench/test_crc32_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASS [ref KAT] CRC32("123456789")=cbf43926
 PASS [9B 123456789] crc=cbf43926 (9 bytes)

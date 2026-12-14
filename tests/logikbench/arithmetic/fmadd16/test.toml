@@ -6,6 +6,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/arithmetic/fmadd16/testbench/test_fmadd16_smoke.v",
 ]
 defines    = []
+bench      = true
 output = """
 PASSED
 [FINISH]

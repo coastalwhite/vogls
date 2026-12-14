@@ -9,6 +9,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/dma/testbench/test_dma_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASSED
 [FINISH]

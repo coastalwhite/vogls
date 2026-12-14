@@ -7,6 +7,7 @@ sources    = [
     "../../../../submodules/logikbench/logikbench/benchmarks/blocks/median3x3/testbench/test_median3x3_smoke.v",
 ]
 defines    = []
+bench      = false
 output = """
 PASS [median] 8x8 matches reference
 
