@@ -12,6 +12,8 @@ pub struct HeapBuilder {
     top: usize,
     padding: usize,
     constants: Vec<(HeapOffset, Bits, LogicMode)>,
+    /// Constants in the word layout of [`Self::claim_constant_words`], by word index.
+    word_constants: Vec<(usize, Bits, LogicMode)>,
 }
 
 impl HeapBuilder {
@@ -20,6 +22,7 @@ impl HeapBuilder {
             top: 0,
             padding: 0,
             constants: Vec::new(),
+            word_constants: Vec::new(),
         }
     }
 
@@ -53,6 +56,18 @@ impl HeapBuilder {
         heap_ref
     }
 
+    /// Claims a constant in whole words.
+    pub fn claim_constant_words(&mut self, mode: LogicMode, bits: Bits) -> usize {
+        let nwords = bits.size().get().div_ceil(64) as usize;
+        let planes = match mode {
+            LogicMode::TwoValue => 1,
+            LogicMode::FourValue => 2,
+        };
+        let word = self.claim_words(planes * nwords) / 64;
+        self.word_constants.push((word, bits, mode));
+        word
+    }
+
     pub fn claim_words(&mut self, num_words: usize) -> usize {
         self.padding += self.top.next_multiple_of(64) - self.top;
         self.top = self.top.next_multiple_of(64);
@@ -72,6 +87,32 @@ impl HeapBuilder {
         let mut heap = Heap(vec![0u64; self.top.div_ceil(64)].into());
         for (heap_offset, value, mode) in self.constants {
             heap.store_bits(heap_offset.to_ref(value.size()), mode, &value);
+        }
+        for (word, value, mode) in self.word_constants {
+            let size = value.size();
+            let nwords = size.get().div_ceil(64) as usize;
+            // Two-valued data is fully known: a special plane of all ones.
+            let known = || {
+                (0..nwords).map(move |i| {
+                    let bits = (size.get() - 64 * i as u32).min(64);
+                    u64::MAX >> (64 - bits)
+                })
+            };
+            let words: Vec<u64> = match (value.as_data_ref(), mode) {
+                (BitsDataRef::InlineTv(val), LogicMode::TwoValue) => vec![val],
+                (BitsDataRef::InlineTv(val), LogicMode::FourValue) => {
+                    known().chain([val]).collect()
+                }
+                (BitsDataRef::InlineFv(_, val), LogicMode::TwoValue) => vec![val],
+                (BitsDataRef::InlineFv(spc, val), LogicMode::FourValue) => vec![spc, val],
+                (BitsDataRef::SeparateTv(words), LogicMode::TwoValue)
+                | (BitsDataRef::SeparateFv(words), LogicMode::FourValue) => words.to_vec(),
+                (BitsDataRef::SeparateTv(words), LogicMode::FourValue) => {
+                    known().chain(words.iter().copied()).collect()
+                }
+                (BitsDataRef::SeparateFv(words), LogicMode::TwoValue) => words[nwords..].to_vec(),
+            };
+            heap.0[word..word + words.len()].copy_from_slice(&words);
         }
         heap
     }

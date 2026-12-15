@@ -850,10 +850,11 @@ impl<'a> Compiler<'a> {
     ) -> (Value, Value, Value) {
         let dst_base = wide_map[&dst].addr(b, self.ptr, params.cldctx, 0);
         let src_base = self.value_words_ptr(b, src, vmap, spc_map, wide_map, params.cldctx);
-        let imm_ref = self.heap_builder.claim_constant(dst.mode(), imm.clone());
-        let imm_base = b
-            .ins()
-            .iadd_imm_u(params.heap_ptr, (imm_ref.offset.bit_offset / 8) as i64);
+        // `clif_concat` reads whole words per plane.
+        let imm_word = self
+            .heap_builder
+            .claim_constant_words(dst.mode(), imm.clone());
+        let imm_base = b.ins().iadd_imm_u(params.heap_ptr, (imm_word * 8) as i64);
         (dst_base, src_base, imm_base)
     }
 
