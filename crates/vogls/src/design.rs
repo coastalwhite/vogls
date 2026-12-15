@@ -7,8 +7,8 @@ use vogls_frontend::ident_table::IdentTable;
 use vogls_frontend::symbol_table::FrozenSymbolTable;
 use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, GlobalContext, LogicMode, SignalKey, SignalSlice, VectorSize};
+use vogls_runtime::commit::WriteTx;
 use vogls_runtime::plugins::RuntimePluginState;
-use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::VgHashMap;
 pub use vogls_verilog::arena::Arena;
@@ -211,35 +211,23 @@ impl Design {
     pub fn set_signal(&self, state: &mut DesignState, signal: RtSignal, bits: &Bits) {
         let heap_ref = self.get_heap_ref(signal.key);
         let mode = self.signal_mode[signal.key.as_usize()];
-        let signal_bits = state.runtime().heap.load_bits(heap_ref, mode);
-        let updated = match signal.slice {
-            None => &signal_bits != bits,
-            Some(slice) => &signal_bits.slicez(slice.lsb(), slice.width()) != bits,
-        };
+        let slice = signal
+            .slice
+            .unwrap_or_else(|| SignalSlice::with_end(heap_ref.size));
+        let mut scratch = Vec::new();
+        let (write, spill) = WriteTx::from_bits(slice, mode, bits, &mut scratch);
 
-        if updated {
-            let value = match signal.slice {
-                None => bits.clone(),
-                Some(slice) => signal_bits.set_slice(slice.lsb(), bits),
-            };
-            let written = signal
-                .slice
-                .unwrap_or_else(|| SignalSlice::with_end(heap_ref.size));
-            let poke = SignalPoke::before(&state.runtime().heap.0, heap_ref, mode.into(), written);
-            state.runtime_mut().heap.store_bits(heap_ref, mode, &value);
-
-            match (&self.backend, state) {
-                (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
-                    design.watchers.poke_signal(state, signal.key, &poke)
-                }
-                #[cfg(feature = "native")]
-                (DesignBackend::Cranelift { design }, DesignState::Cranelift(state)) => {
-                    design.watchers().poke_signal(state, signal.key, &poke)
-                }
-
-                #[allow(unreachable_patterns)]
-                _ => unreachable!(),
+        match (&self.backend, state) {
+            (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
+                design.watchers.poke_signal(state, signal.key, write, spill)
             }
+            #[cfg(feature = "native")]
+            (DesignBackend::Cranelift { design }, DesignState::Cranelift(state)) => design
+                .watchers()
+                .poke_signal(state, signal.key, write, spill),
+
+            #[allow(unreachable_patterns)]
+            _ => unreachable!(),
         }
     }
 

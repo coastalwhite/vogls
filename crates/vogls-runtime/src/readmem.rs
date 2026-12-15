@@ -6,10 +6,11 @@ use std::path::Path;
 
 use vogls_bits::Mode;
 use vogls_codegen::{HeapAlignment, HeapRef};
-use vogls_ir::{ReadMem, ReadMemVariant, SignalSlice, VectorSize};
+use vogls_ir::{LogicMode, ReadMem, ReadMemVariant, SignalSlice, VectorSize};
 use vogls_world::{World, WorldError};
 
 use crate::RuntimeError;
+use crate::commit::{WriteTx, push_heap_words};
 
 #[derive(Debug)]
 pub struct ReadMemError {
@@ -72,11 +73,90 @@ pub fn written_slice(readmem: &ReadMem) -> SignalSlice {
     .expect("memory does not fit in a slice")
 }
 
+/// Reads the memory of `readmem` into the signal at `signal` on `heap`, as a write.
+pub fn read_mem_write(
+    world: &mut dyn World,
+    heap: &[u64],
+    signal: HeapRef,
+    mode: LogicMode,
+    readmem: &ReadMem,
+    spill: &mut Vec<u64>,
+) -> Result<WriteTx, RuntimeError> {
+    assert_fits(signal, readmem);
+    let slice = written_slice(readmem);
+    let width = slice.width();
+    let spc_offset = signal.offset.bit_offset as u64 + u64::from(slice.lsb());
+
+    let base = spill.len();
+    push_heap_words(heap, spc_offset, width, spill);
+    let val_base = match mode {
+        LogicMode::TwoValue => None,
+        LogicMode::FourValue => {
+            let plane = spill.len() - base;
+            let val_offset = HeapAlignment::spc_offset_to_val_offset(signal.size, spc_offset);
+            push_heap_words(heap, val_offset, width, spill);
+            Some(64 * plane as u64)
+        }
+    };
+    if let Err(err) = read_mem_at(world, &mut spill[base..], 0, val_base, readmem) {
+        spill.truncate(base);
+        return Err(err);
+    }
+
+    // Writes that fit in `data` do not use the spill.
+    let data = match mode {
+        LogicMode::TwoValue if width.get() <= 64 => spill[base],
+        LogicMode::FourValue if width.get() <= 32 => spill[base] | (spill[base + 1] << 32),
+        _ => {
+            return Ok(WriteTx {
+                data: base as u64,
+                slice,
+            });
+        }
+    };
+    spill.truncate(base);
+    Ok(WriteTx { data, slice })
+}
+
+fn assert_fits(signal: HeapRef, readmem: &ReadMem) {
+    assert!(
+        u64::from(readmem.offset) + u64::from(readmem.limit) * u64::from(readmem.stride.get())
+            <= u64::from(signal.size.get()),
+        "memory does not fit in its signal"
+    );
+}
+
 pub fn read_mem(
     world: &mut dyn World,
     heap: &mut [u64],
     signal: HeapRef,
     mode: Mode,
+    readmem: &ReadMem,
+) -> Result<(), RuntimeError> {
+    assert_fits(signal, readmem);
+    let spc_offset = signal.offset.bit_offset as u64;
+    let val_offset = match mode {
+        Mode::TwoValue => None,
+        Mode::FourValue => Some(HeapAlignment::spc_offset_to_val_offset(
+            signal.size,
+            spc_offset,
+        )),
+    };
+    let offset = u64::from(readmem.offset);
+    read_mem_at(
+        world,
+        heap,
+        spc_offset + offset,
+        val_offset.map(|val_offset| val_offset + offset),
+        readmem,
+    )
+}
+
+fn read_mem_at(
+    world: &mut dyn World,
+    buf: &mut [u64],
+    spc_base: u64,
+    val_base: Option<u64>,
     readmem: &ReadMem,
 ) -> Result<(), RuntimeError> {
     let error = |line, kind| {
@@ -89,11 +169,6 @@ pub fn read_mem(
     };
 
     let stride = readmem.stride;
-    assert!(
-        u64::from(readmem.offset) + u64::from(readmem.limit) * u64::from(stride.get())
-            <= u64::from(signal.size.get()),
-        "memory does not fit in its signal"
-    );
 
     // The address range that is written to, in the order it is written.
     let lowest = readmem.base_address;
@@ -117,14 +192,6 @@ pub fn read_mem(
         .read(Path::new(&readmem.path))
         .map_err(|err| error(None, ReadMemErrorKind::Open(err)))?;
 
-    let base_offset = signal.offset.bit_offset as u64;
-    let val_offset = match mode {
-        Mode::TwoValue => None,
-        Mode::FourValue => Some(HeapAlignment::spc_offset_to_val_offset(
-            signal.size,
-            base_offset,
-        )),
-    };
     let (bits_per_digit, digit_mask, base) = match readmem.variant {
         ReadMemVariant::Binary => (1, 0b1, 2),
         ReadMemVariant::Hexadecimal => (4, 0b1111, 16),
@@ -253,25 +320,20 @@ pub fn read_mem(
                 };
 
                 let elem = (at - lowest) as u64;
-                let bit_offset = u64::from(readmem.offset) + elem * u64::from(stride.get());
-                match val_offset {
+                let bit_offset = elem * u64::from(stride.get());
+                match val_base {
                     None => {
                         // Two-valued logic reads `x` and `z` as 0.
                         for (i, (&spc, &val)) in scratch_spc.iter().zip(&scratch_val).enumerate() {
                             let n = (stride.get() - 64 * i as u32).min(64);
-                            write_bits(
-                                heap,
-                                base_offset + bit_offset + 64 * i as u64,
-                                spc & val,
-                                n,
-                            );
+                            write_bits(buf, spc_base + bit_offset + 64 * i as u64, spc & val, n);
                         }
                     }
                     Some(val_base) => {
                         for (i, (&spc, &val)) in scratch_spc.iter().zip(&scratch_val).enumerate() {
                             let n = (stride.get() - 64 * i as u32).min(64);
-                            write_bits(heap, base_offset + bit_offset + 64 * i as u64, spc, n);
-                            write_bits(heap, val_base + bit_offset + 64 * i as u64, val, n);
+                            write_bits(buf, spc_base + bit_offset + 64 * i as u64, spc, n);
+                            write_bits(buf, val_base + bit_offset + 64 * i as u64, val, n);
                         }
                     }
                 }
@@ -857,6 +919,76 @@ mod tests {
                 prop_assert_eq!(gotten.select_value(i), init.select_value(i), "bit {}", i);
             }
             assert_guards(&setup, config.mode)?;
+        }
+    }
+
+    /// The value of bit `i` of `write`, a write in `mode` with its spill words in `spill`.
+    fn write_bit(mode: LogicMode, write: WriteTx, spill: &[u64], i: u32) -> FvLogicValue {
+        let width = write.slice.width().get();
+        let word = |plane: u32| {
+            spill[write.data as usize + (plane * width.div_ceil(64) + i / 64) as usize]
+        };
+        let (spc, val) = match mode {
+            LogicMode::TwoValue if width <= 64 => (1, write.data >> i),
+            LogicMode::TwoValue => (1, word(0) >> (i % 64)),
+            LogicMode::FourValue if width <= 32 => (write.data >> i, write.data >> (32 + i)),
+            LogicMode::FourValue => (word(0) >> (i % 64), word(1) >> (i % 64)),
+        };
+        match (spc & 1, val & 1) {
+            (1, 0) => FvLogicValue::L0,
+            (1, _) => FvLogicValue::L1,
+            (_, 0) => FvLogicValue::X,
+            (_, _) => FvLogicValue::Z,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_readmem_write_matches_read_mem(
+            config in any_config(),
+            file in prop::collection::vec(
+                prop::sample::select(b"0123456789abcdefxXzZ_@ \n".to_vec()),
+                0..200,
+            ),
+            junk in prop::collection::vec(any::<u64>(), 0..4),
+        ) {
+            let init: Vec<_> = (0..config.signal_size().get())
+                .map(|i| [FvLogicValue::Z, FvLogicValue::L1, FvLogicValue::X, FvLogicValue::L0][i as usize % 4])
+                .collect();
+            let mut setup = setup(&config, &init);
+            let heap_before = setup.heap.0.clone();
+            let mut world = FileWorld { file: Some(file.clone()), stderr: Rc::default() };
+            let mut spill = junk.clone();
+            let write = read_mem_write(
+                &mut world,
+                &heap_before,
+                setup.signal,
+                config.mode,
+                &config.readmem(),
+                &mut spill,
+            );
+            let (expected, _) = run(&config, &mut setup, file);
+
+            prop_assert_eq!(&spill[..junk.len()], &junk[..]);
+            let write = match (write, expected) {
+                (Ok(write), Ok(())) => write,
+                (Err(_), Err(_)) => {
+                    prop_assert_eq!(spill.len(), junk.len());
+                    return Ok(());
+                }
+                (write, expected) => {
+                    return Err(TestCaseError::fail(format!("{write:?} != {expected:?}")));
+                }
+            };
+            prop_assert_eq!(write.slice, written_slice(&config.readmem()));
+            let gotten = setup.heap.load_bits(setup.signal, config.mode);
+            for i in 0..write.slice.width().get() {
+                prop_assert_eq!(
+                    write_bit(config.mode, write, &spill, i),
+                    gotten.select_value(write.slice.lsb() + i),
+                    "bit {}", i,
+                );
+            }
         }
     }
 

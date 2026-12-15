@@ -1,15 +1,25 @@
 use std::ops::Range;
 
+use vogls_codegen::HeapRef;
 use vogls_ir::GlobalContext;
+use vogls_ir::LogicMode;
 use vogls_ir::SignalKey;
+use vogls_ir::VectorSize;
 use vogls_ir::watchers::{ProcessStart, WatchMap};
 use vogls_utils::VgHashMap;
 
 use crate::RtSignalKey;
-use crate::poke::{PokeCondition, SignalPoke};
+use crate::commit::{WriteTx, commit};
+use crate::poke::PokeCondition;
 use crate::schedule::Schedule;
 use crate::state::State;
-use crate::transactions::Transactions;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Site {
+    pub offset: u64,
+    pub mode: LogicMode,
+    pub bit_length: VectorSize,
+}
 
 /// The watches of every runtime signal.
 #[derive(Debug, Clone)]
@@ -17,11 +27,13 @@ pub struct WatchLayout {
     /// The entries of runtime signal `s` are `offsets[s]..offsets[s + 1]`.
     offsets: Box<[u64]>,
     /// The watch index of each entry.
-    entries: Box<[u64]>,
+    pub(crate) entries: Box<[u64]>,
     /// The condition of each entry.
-    conditions: Box<[PokeCondition]>,
+    pub(crate) conditions: Box<[PokeCondition]>,
     /// The last update time index of each runtime signal, if it has one.
-    lupdt_indexes: Box<[Option<u64>]>,
+    pub(crate) lupdt_indexes: Box<[Option<u64>]>,
+    /// The heap location of each runtime signal.
+    pub(crate) sites: Box<[Site]>,
     num_watches: u64,
 }
 
@@ -30,9 +42,13 @@ impl WatchLayout {
         gl: &GlobalContext,
         watch_map: &WatchMap,
         rt_signal_map: &VgHashMap<SignalKey, RtSignalKey>,
-        num_signals: usize,
+        signal_to_heap: &[HeapRef],
+        signal_mode: &[LogicMode],
         lupdt_indexes: &VgHashMap<RtSignalKey, u64>,
     ) -> (Self, Listening) {
+        assert_eq!(signal_to_heap.len(), signal_mode.len());
+        let num_signals = signal_to_heap.len();
+
         let mut runs = vec![0..0; num_signals];
         for (signal, range) in watch_map.map() {
             runs[rt_signal_map[signal].as_usize()] = range.clone();
@@ -57,6 +73,16 @@ impl WatchLayout {
             signal_lupdt_indexes[rt_signal.as_usize()] = Some(*index);
         }
 
+        let sites = signal_to_heap
+            .iter()
+            .zip(signal_mode)
+            .map(|(heap_ref, &mode)| Site {
+                offset: heap_ref.offset.bit_offset as u64,
+                mode,
+                bit_length: heap_ref.size,
+            })
+            .collect();
+
         let num_watches = watch_map.num_watches();
         let mut listening = vec![0u64; num_watches.div_ceil(64)];
         for process in gl.processes.values() {
@@ -70,6 +96,7 @@ impl WatchLayout {
             entries: entries.into(),
             conditions: conditions.into(),
             lupdt_indexes: signal_lupdt_indexes.into(),
+            sites,
             num_watches: num_watches as u64,
         };
         (layout, Listening(listening.into()))
@@ -134,44 +161,26 @@ impl<E: Copy> WatchTable<E> {
         }
     }
 
-    pub fn poke_signal(&self, state: &mut State<E>, signal: RtSignalKey, poke: &SignalPoke) {
+    pub fn poke_signal(
+        &self,
+        state: &mut State<E>,
+        signal: RtSignalKey,
+        write: WriteTx,
+        spill: &[u64],
+    ) {
         let mut listeners = self.listeners(state.listening.as_mut_slice());
-        self.poke(
+        commit(
+            &self.layout,
             signal,
-            poke,
-            &state.runtime.heap.0,
+            write,
+            spill,
+            &mut state.runtime.heap.0,
             &mut listeners,
             &mut state.schedule,
             &mut state.runtime.last_active_time,
             state.runtime.time,
             &mut state.txs,
         );
-    }
-
-    /// Wakes the watches of `signal` that a write from outside of the generated code triggered.
-    #[expect(clippy::too_many_arguments)]
-    pub fn poke(
-        &self,
-        signal: RtSignalKey,
-        poke: &SignalPoke,
-        heap: &[u64],
-        listeners: &mut Listeners<'_, E>,
-        schedule: &mut Schedule<E>,
-        last_active_time: &mut [u64],
-        time: u64,
-        txs: &mut Transactions,
-    ) {
-        let range = self.layout.signal_range(signal);
-        let entries = &self.layout.entries[range.clone()];
-        let conditions = self.layout.conditions[range].iter().copied();
-        let changed = poke.after(heap, conditions, |i| listeners.wake(entries[i], schedule));
-        if !changed {
-            return;
-        }
-        if let Some(index) = self.layout.lupdt_indexes[signal.as_usize()] {
-            last_active_time[index as usize] = time;
-        }
-        txs.push(signal);
     }
 }
 

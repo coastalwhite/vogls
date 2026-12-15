@@ -1672,7 +1672,6 @@ pub fn compile<'a>(
     emit_clif: Option<Arc<Mutex<dyn io::Write + Send + Sync>>>,
     emit_disassembly: Option<Arc<Mutex<dyn io::Write + Send + Sync>>>,
 ) -> Result<Compiled, String> {
-    let num_signals = info.signal_to_heap.len();
     let mut c = Compiler::new(
         num_plugins,
         WatchMap::new(&gl.bbs),
@@ -1844,7 +1843,8 @@ pub fn compile<'a>(
         gl,
         &c.watch_map,
         c.info.rt_signal_map,
-        num_signals,
+        c.info.signal_to_heap,
+        c.info.signal_mode,
         c.info.lupdt_indexes,
     );
     // @NOTE: The watch map covers every block in the slot map, and some belong to no process.

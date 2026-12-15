@@ -8,8 +8,8 @@ use vogls_bits::BitsRef;
 use vogls_codegen::HeapRef;
 use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
-use vogls_ir::{Bits, GlobalContext, Mode, ReadMem, VectorSize};
-use vogls_runtime::poke::SignalPoke;
+use vogls_ir::{Bits, GlobalContext, LogicMode, Mode, ReadMem, VectorSize};
+use vogls_runtime::commit::commit;
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::watch::{Listening, WatchTable};
@@ -848,23 +848,26 @@ extern "C" fn read_mem(
     let cldctx = unsafe { cldctx.as_mut() };
     let heap = unsafe { std::slice::from_raw_parts_mut(heap, heap_len) };
     let mode = if mode == 0 {
-        Mode::TwoValue
+        LogicMode::TwoValue
     } else {
-        Mode::FourValue
+        LogicMode::FourValue
     };
 
-    let poke = SignalPoke::before(
+    let mut spill = Vec::new();
+    let write = match vogls_runtime::readmem::read_mem_write(
+        *cldctx.world,
         heap,
         *heap_ref,
         mode,
-        vogls_runtime::readmem::written_slice(read_mem),
-    );
-    if let Err(err) =
-        vogls_runtime::readmem::read_mem(*cldctx.world, heap, *heap_ref, mode, read_mem)
-    {
-        cldctx.error = Some(err);
-        return 1;
-    }
+        read_mem,
+        &mut spill,
+    ) {
+        Ok(write) => write,
+        Err(err) => {
+            cldctx.error = Some(err);
+            return 1;
+        }
+    };
 
     // SAFETY: The generated code passes the pointers of the running state, whose lengths the
     // cold context recorded when the run started.
@@ -877,9 +880,11 @@ extern "C" fn read_mem(
     let schedule = unsafe { schedule.as_mut() };
     let watchers = unsafe { &*cldctx.watchers };
 
-    watchers.poke(
+    commit(
+        watchers.layout(),
         *signal,
-        &poke,
+        write,
+        &spill,
         heap,
         &mut watchers.listeners(listening),
         schedule,

@@ -10,8 +10,8 @@ use vogls_ir::vcd::VcdVariableKey;
 use vogls_ir::{
     Bits, LogicMode, Mode, RandomKind, SCALAR_VSIZE, SignalSlice, VSIZE_32, VSIZE_64, VectorSize,
 };
+use vogls_runtime::commit::commit;
 use vogls_runtime::plugins::RuntimePluginState;
-use vogls_runtime::poke::SignalPoke;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::{NonMaxU16, SecondaryTable};
 use vogls_vcd::VcdScopeItem;
@@ -483,23 +483,21 @@ fn execute_intrinsic(
             }
             .to_ref(*size);
 
-            let poke = SignalPoke::before(
-                &state.heap.0,
-                signal,
-                (*mode).into(),
-                vogls_runtime::readmem::written_slice(readmem),
-            );
-            vogls_runtime::readmem::read_mem(
+            cldctx.heap_scratch.clear();
+            let write = vogls_runtime::readmem::read_mem_write(
                 cldctx.world,
-                state.heap.0.as_mut(),
-                signal,
-                (*mode).into(),
-                readmem,
-            )?;
-            cldctx.watchers.poke(
-                *rt_signal,
-                &poke,
                 &state.heap.0,
+                signal,
+                *mode,
+                readmem,
+                &mut cldctx.heap_scratch,
+            )?;
+            commit(
+                cldctx.watchers.layout(),
+                *rt_signal,
+                write,
+                &cldctx.heap_scratch,
+                &mut state.heap.0,
                 listeners,
                 schedule,
                 &mut state.last_active_time,

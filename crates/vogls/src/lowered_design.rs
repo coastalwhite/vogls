@@ -192,7 +192,8 @@ impl LoweredDesign {
             &self.gl,
             &watch_map,
             &rt_signal_map,
-            rt_signal_map.len(),
+            &signal_to_heap,
+            &signal_mode,
             &lupdt_indexes,
         );
         let mut watch_targets =
