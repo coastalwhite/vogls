@@ -6,10 +6,10 @@ use crate::token_range::TokenRange;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryImmOpSimplification,
     BinaryOp, Bits, GlobalContext, INTEGER_VSIZE, Instruction, IntrinsicOp, LogicMode, Offset,
-    Process, ProcessKey, ProcessKind, RandomKind, ResizeOp, ResizeOpSimplification, SCALAR_VSIZE,
-    SelectImmArm, SelectMerge, ShiftImmOp, SignalBounds, SignalKey, SignalSlice, TIME_VSIZE,
-    TemporalRegionKey, Time, UnaryOp, UnaryOpSimplification, VSIZE_32, VSIZE_64, VariableKey,
-    VectorSize, WatchCondition,
+    Process, ProcessKey, ProcessKind, RandomKind, Region, ResizeOp, ResizeOpSimplification,
+    SCALAR_VSIZE, SelectImmArm, SelectMerge, ShiftImmOp, SignalBounds, SignalKey, SignalSlice,
+    TIME_VSIZE, TemporalRegionKey, Time, UnaryOp, UnaryOpSimplification, VSIZE_32, VSIZE_64,
+    VariableKey, VectorSize, WatchCondition,
 };
 
 #[must_use]
@@ -920,6 +920,33 @@ impl BasicBlockBuilder {
         self.instrs
             .push(Instruction::Drive(dst, signal, src, offset, bounds));
         dst
+    }
+    /// Schedule a write of `src` into `signal` for when `region` is entered, optionally starting
+    /// at a bit offset. Bits of the write outside of the bounds are not written.
+    pub fn schedule_drive_opt_bounded_partial(
+        &mut self,
+        gl: &mut GlobalContext,
+        signal: SignalKey,
+        src: VariableKey,
+        partial: Option<(VariableKey, SignalBounds)>,
+        region: Region,
+    ) {
+        assert!(region.accepts_scheduled_drives());
+        let dst = gl.vars.insert(LogicMode::TwoValue, SCALAR_VSIZE);
+        let src = self.convert_mode(gl, src, gl.signals[signal].mode);
+        let (offset, bounds) = match partial {
+            None => (
+                Offset::Constant(0),
+                SignalBounds::whole(gl.signals[signal].size),
+            ),
+            Some((offset, bounds)) => {
+                assert_eq!(gl.vars.size(offset), INTEGER_VSIZE);
+                (Offset::Variable(offset), bounds)
+            }
+        };
+        self.instrs.push(Instruction::ScheduleDrive(
+            dst, signal, src, offset, bounds, region,
+        ));
     }
 
     pub fn probe(&mut self, gl: &mut GlobalContext, signal: SignalKey) -> VariableKey {

@@ -63,7 +63,7 @@ impl BytecodeInstruction for RescheduleWait {
         pc: &mut u64,
         state: &mut RuntimeState,
         schedule: &mut Schedule,
-        _listeners: &mut BytecodeListeners,
+        listeners: &mut BytecodeListeners,
         cldctx: &mut ColdContext,
     ) {
         let Self { rtime, offset } = self;
@@ -87,7 +87,7 @@ impl BytecodeInstruction for RescheduleWait {
         }
 
         std::hint::cold_path();
-        *pc = schedule_advance(schedule, state, cldctx).map_or(u64::MAX, |ptr| ptr.0);
+        *pc = schedule_advance(schedule, state, listeners, cldctx).map_or(u64::MAX, |ptr| ptr.0);
     }
 
     fn source_operands(&self, _code: &[Bytecode], _pc: u64, operands: &mut Vec<RegInfo>) {
@@ -140,7 +140,7 @@ impl BytecodeInstruction for RescheduleRegion {
         pc: &mut u64,
         state: &mut RuntimeState,
         schedule: &mut Schedule,
-        _listeners: &mut BytecodeListeners,
+        listeners: &mut BytecodeListeners,
         cldctx: &mut ColdContext,
     ) {
         let Self { region, offset } = self;
@@ -150,7 +150,9 @@ impl BytecodeInstruction for RescheduleRegion {
             return;
         }
 
-        schedule.regions[region as usize - 1].push(InstructionPtr(next_pc));
+        schedule.regions[region as usize - 1]
+            .events
+            .push(InstructionPtr(next_pc));
         if let Some(next) = schedule.pop_active() {
             cldctx.stats.events += 1;
             *pc = next.0;
@@ -158,7 +160,7 @@ impl BytecodeInstruction for RescheduleRegion {
         }
 
         std::hint::cold_path();
-        *pc = schedule_advance(schedule, state, cldctx).map_or(u64::MAX, |ptr| ptr.0);
+        *pc = schedule_advance(schedule, state, listeners, cldctx).map_or(u64::MAX, |ptr| ptr.0);
     }
 
     fn source_operands(&self, _code: &[Bytecode], _pc: u64, _operands: &mut Vec<RegInfo>) {}
@@ -187,7 +189,7 @@ impl BytecodeInstruction for NextEvent {
         pc: &mut u64,
         state: &mut RuntimeState,
         schedule: &mut Schedule,
-        _listeners: &mut BytecodeListeners,
+        listeners: &mut BytecodeListeners,
         cldctx: &mut ColdContext,
     ) {
         if let Some(next) = schedule.pop_active() {
@@ -197,7 +199,7 @@ impl BytecodeInstruction for NextEvent {
         }
 
         std::hint::cold_path();
-        *pc = schedule_advance(schedule, state, cldctx).map_or(u64::MAX, |ptr| ptr.0);
+        *pc = schedule_advance(schedule, state, listeners, cldctx).map_or(u64::MAX, |ptr| ptr.0);
     }
 
     fn source_operands(&self, _code: &[Bytecode], _pc: u64, _operands: &mut Vec<RegInfo>) {}
@@ -240,7 +242,7 @@ impl BytecodeInstruction for RescheduleListen {
         }
 
         std::hint::cold_path();
-        *pc = schedule_advance(schedule, state, cldctx).map_or(u64::MAX, |ptr| ptr.0);
+        *pc = schedule_advance(schedule, state, listeners, cldctx).map_or(u64::MAX, |ptr| ptr.0);
     }
 
     fn source_operands(&self, _code: &[Bytecode], _pc: u64, _operands: &mut Vec<RegInfo>) {}

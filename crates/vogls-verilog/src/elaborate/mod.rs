@@ -5,18 +5,18 @@ use std::sync::Arc;
 use vogls_frontend::ident_table::IdentId;
 use vogls_frontend::symbol_table::SymbolId;
 use vogls_ir::{
-    BasicBlockBuilder, BasicBlockKey, Bits, ConnectionDirection, GlobalContext, LogicMode,
-    ProcessKey, SCALAR_VSIZE, Signal, SignalBounds, SignalFlags, SignalKey, SignalSlice,
-    VariableKey, VectorSize,
+    BasicBlockBuilder, BasicBlockKey, ConnectionDirection, GlobalContext, LogicMode, ProcessKey,
+    Region, SCALAR_VSIZE, Signal, SignalBounds, SignalFlags, SignalKey, SignalSlice, VariableKey,
+    VectorSize,
 };
-use vogls_utils::{Entry, IndexMap, IndexSet, Table, VgHashMap, new_table_key};
+use vogls_utils::{IndexMap, IndexSet, Table, VgHashMap, new_table_key};
 
 use crate::ast::module::{
     Dimension, FunctionDeclaration, ModuleOrGenerateItem, NetType, OutputNet, PortDeclaration,
     Range, TaskDeclaration, TimeScale,
 };
 use crate::ast::{AstId, AstIdRange, AstItem, Identifier};
-use crate::lower::{Diagnostics, VType, VValue, create_nba_process, eval_constant_expr};
+use crate::lower::{Diagnostics, VType, VValue, eval_constant_expr};
 use crate::parser::{AstArenas, DefaultNettype};
 
 pub mod defparam;
@@ -276,19 +276,14 @@ impl Terminals {
         src: VariableKey,
         partial: Option<(VariableKey, SignalBounds)>,
     ) {
-        let blocking_signal = self.blocking_drive_signal();
-        let (_, value, mask) = match nbas.entry(blocking_signal) {
-            Entry::Vacant(entry) => *entry
-                .insert(create_nba_process(gl, blocking_signal, true))
-                .get(),
-            Entry::Occupied(mut entry) => *entry.get(),
-        };
-        bbb.drive_opt_bounded_partial(gl, value, src, partial);
-        if let Some(mask) = mask {
-            let size = gl.vars.size(src);
-            let mask_value = bbb.constant(gl, Bits::new_ones(size));
-            bbb.drive_opt_bounded_partial(gl, mask, mask_value, partial);
-        }
+        _ = nbas;
+        bbb.schedule_drive_opt_bounded_partial(
+            gl,
+            self.blocking_drive_signal(),
+            src,
+            partial,
+            Region::NonBlocking,
+        );
     }
 
     pub fn width(&self) -> VectorSize {

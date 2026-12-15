@@ -972,6 +972,47 @@ pub enum ShiftImmOp {
     ArithmeticShiftRight,
 }
 
+/// A Verilog scheduling region of a time step.
+///
+/// The number is the one used by [`BasicBlockTerminator::WaitRegion`]: `Active` is the active
+/// event queue itself and the others are 1-based indices into the runtime's region queues.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Region {
+    Active = 0,
+    Inactive = 1,
+    NonBlocking = 2,
+    Monitor = 3,
+}
+
+impl Region {
+    pub const ALL: [Self; 4] = [
+        Self::Active,
+        Self::Inactive,
+        Self::NonBlocking,
+        Self::Monitor,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Inactive => "inactive",
+            Self::NonBlocking => "nba",
+            Self::Monitor => "monitor",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.name() == name)
+    }
+
+    /// Whether a [`Instruction::ScheduleDrive`] may target this region. Writes into the active
+    /// region are plain [`Instruction::Drive`]s, and the monitor region is read-only.
+    pub fn accepts_scheduled_drives(self) -> bool {
+        matches!(self, Self::Inactive | Self::NonBlocking)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
     /// A constant offset.
@@ -1108,6 +1149,25 @@ pub enum Instruction {
     /// (dst, signal, src, offset, bounds)
     Drive(VariableKey, SignalKey, VariableKey, Offset, SignalBounds),
 
+    /// Schedule a write of `src` into a signal starting at the `offset`, to be applied when the
+    /// scheduler enters `region`, like a non-blocking assignment. The signal is not changed by
+    /// this instruction, so a probe after it still reads the old value.
+    ///
+    /// The `src`, `offset` and `bounds` are evaluated when the instruction executes and follow
+    /// the [`Instruction::Drive`] rules: bits outside of the bounds or the signal are not
+    /// written, and an `x` or `z` offset writes nothing. `dst` is a 1-bit two-valued dummy that
+    /// is always zero.
+    ///
+    /// (dst, signal, src, offset, bounds, region)
+    ScheduleDrive(
+        VariableKey,
+        SignalKey,
+        VariableKey,
+        Offset,
+        SignalBounds,
+        Region,
+    ),
+
     /// Read the block argument at an index of the parameters of the basic block it is in.
     ///
     /// (dst, index)
@@ -1195,7 +1255,8 @@ impl Instruction {
             | Self::LastUpdateTime(dst, _)
             | Self::Probe(dst, ..)
             | Self::Intrinsic(dst, _, _)
-            | Self::Drive(dst, ..) => *dst,
+            | Self::Drive(dst, ..)
+            | Self::ScheduleDrive(dst, ..) => *dst,
         }
     }
 
@@ -1215,7 +1276,8 @@ impl Instruction {
             | Self::LastUpdateTime(dst, _)
             | Self::Probe(dst, ..)
             | Self::Intrinsic(dst, _, _)
-            | Self::Drive(dst, ..) => Some(dst),
+            | Self::Drive(dst, ..)
+            | Self::ScheduleDrive(dst, ..) => Some(dst),
         }
     }
 
@@ -1234,7 +1296,7 @@ impl Instruction {
             | Self::BlockArg(..)
             | Self::LastUpdateTime(..)
             | Self::Probe(..) => false,
-            Self::Drive(..) | Self::Intrinsic(..) => true,
+            Self::Drive(..) | Self::ScheduleDrive(..) | Self::Intrinsic(..) => true,
         }
     }
 
@@ -1264,7 +1326,8 @@ impl Instruction {
                     *s = f(*s);
                 }
             }
-            Self::Drive(dst, _, src, offset, bounds) => {
+            Self::Drive(dst, _, src, offset, bounds)
+            | Self::ScheduleDrive(dst, _, src, offset, bounds, _) => {
                 *dst = f(*dst);
                 *src = f(*src);
                 *offset = offset.map_var(&mut f);
@@ -1312,7 +1375,8 @@ impl Instruction {
                     f(*s);
                 }
             }
-            Self::Drive(dst, _, src, offset, bounds) => {
+            Self::Drive(dst, _, src, offset, bounds)
+            | Self::ScheduleDrive(dst, _, src, offset, bounds, _) => {
                 f(*dst);
                 f(*src);
                 offset.foreach_var(&mut f);
@@ -1355,7 +1419,8 @@ impl Instruction {
                     f(*s);
                 }
             }
-            Self::Drive(_dst, _, src, offset, bounds) => {
+            Self::Drive(_dst, _, src, offset, bounds)
+            | Self::ScheduleDrive(_dst, _, src, offset, bounds, _) => {
                 f(*src);
                 offset.foreach_var(&mut f);
                 bounds.foreach_var(&mut f);
@@ -1377,6 +1442,7 @@ impl Instruction {
         match self {
             Instruction::Probe(_, s, _, _)
             | Instruction::Drive(_, s, _, _, _)
+            | Instruction::ScheduleDrive(_, s, _, _, _, _)
             | Instruction::LastUpdateTime(_, s) => *s = f(*s),
             Instruction::Constant(..)
             | Instruction::Unary(..)
@@ -1409,6 +1475,7 @@ impl Instruction {
             | Instruction::BlockArg(..)
             | Instruction::Probe(..)
             | Instruction::Drive(..)
+            | Instruction::ScheduleDrive(..)
             | Instruction::LastUpdateTime(..) => {}
         }
     }
@@ -1429,7 +1496,30 @@ impl Instruction {
             | Self::LastUpdateTime(..)
             | Self::Probe(..)
             | Self::BlockArg(..) => {}
-            Self::Drive(_, s, _, _, _) => *s = f(*s),
+            Self::Drive(_, s, _, _, _) | Self::ScheduleDrive(_, s, _, _, _, _) => *s = f(*s),
+        }
+    }
+
+    /// The region of a [`Instruction::ScheduleDrive`], `None` for any other instruction.
+    pub fn scheduled_region(&self) -> Option<Region> {
+        match self {
+            Self::ScheduleDrive(.., region) => Some(*region),
+            _ => None,
+        }
+    }
+
+    /// Builds a [`Instruction::Drive`] (`region` is `None`) or a [`Instruction::ScheduleDrive`].
+    pub fn drive_in(
+        region: Option<Region>,
+        dst: VariableKey,
+        signal: SignalKey,
+        src: VariableKey,
+        offset: Offset,
+        bounds: SignalBounds,
+    ) -> Self {
+        match region {
+            None => Self::Drive(dst, signal, src, offset, bounds),
+            Some(region) => Self::ScheduleDrive(dst, signal, src, offset, bounds, region),
         }
     }
 }
@@ -2578,6 +2668,7 @@ pub struct Process {
     pub origin: TokenRange,
 }
 
+#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignalSlice {
     width: VectorSize,
@@ -2591,6 +2682,11 @@ impl fmt::Debug for SignalSlice {
 }
 
 impl SignalSlice {
+    /// The offset of the width, a `u32`.
+    pub const WIDTH_OFFSET: usize = std::mem::offset_of!(Self, width);
+    /// The offset of the lsb, a `u32` that holds `lsb + 1` (see [`NonMaxU32`]).
+    pub const LSB_OFFSET: usize = std::mem::offset_of!(Self, lsb);
+
     pub fn new(msb: u32, lsb: u32) -> Option<Self> {
         let lsb = NonMaxU32::new(lsb)?;
         let width = VectorSize::new(msb.checked_sub(lsb.get())?.checked_add(1)?)?;

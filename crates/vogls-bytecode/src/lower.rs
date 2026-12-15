@@ -2053,6 +2053,171 @@ fn lower_instruction(
 
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T2);
         }
+        I::ScheduleDrive(_dst, signal, src, offset, bounds, region) => {
+            // Temporary Register Allocation:
+            // T0:    RS   (ADDR / VAL / SPC)
+            // T1:    RS   (VAL)
+            // T2:    ROFF (VAL / SPC), then the condition to skip the write
+            // T3:    ROFF (VAL)
+            // T4:    RLB  (VAL / SPC), then the condition to skip the write
+            // T5:    RLB  (VAL)
+            //
+            // The dummy `dst` is never read, so it is not written.
+
+            let src_size = gl.vars.size(*src);
+            let signal_size = gl.signals[*signal].size;
+            let rt_signal = io_signals[signal];
+            let rs = to_reg(
+                bce,
+                *src,
+                &gl.vars,
+                assignment[src],
+                stack_offsets,
+                T0,
+                false,
+            );
+
+            let offset = match offset {
+                Offset::Constant(offset) => {
+                    match SixBitSize::from_vector_size(src_size) {
+                        Some(size) => {
+                            bce.region_write(src.mode(), rs, size, *region, rt_signal, *offset)
+                        }
+                        None => bce.region_write_heap(
+                            src.mode(),
+                            rs,
+                            rs,
+                            rs,
+                            super::RegionWriteHeapKind::Constant,
+                            *region,
+                            rt_signal,
+                            src_size,
+                            [*offset, 0],
+                        ),
+                    }
+                    return;
+                }
+                Offset::Variable(offset) => *offset,
+            };
+
+            // Constant bounds are clipped to the signal here. Bounds outside of the signal never
+            // write anything.
+            let const_bounds = match bounds {
+                SignalBounds::Constant(bounds) => {
+                    if bounds.lsb() >= signal_size.get() {
+                        return;
+                    }
+                    Some((bounds.lsb(), bounds.msb().min(signal_size.get() - 1)))
+                }
+                SignalBounds::Variable { .. } => None,
+            };
+
+            // An `x` or `z` in the offset or the bounds offset writes nothing.
+            let mut skip_cond: Option<Reg> = None;
+            let mut roff = to_reg(
+                bce,
+                offset,
+                &gl.vars,
+                assignment[&offset],
+                stack_offsets,
+                T2,
+                false,
+            );
+            if offset.mode().is_four_value() {
+                let offset_size = SixBitSize::from_vector_size(gl.vars.size(offset)).unwrap();
+                let (roffspc, roffval) = roff.to_spc_and_val();
+                bce.contains_special(T2, roffspc, offset_size);
+                skip_cond = Some(T2);
+                roff = roffval;
+            }
+            let mut rlb = T4;
+            if let SignalBounds::Variable {
+                offset: bounds_offset,
+                ..
+            } = bounds
+            {
+                rlb = to_reg(
+                    bce,
+                    *bounds_offset,
+                    &gl.vars,
+                    assignment[bounds_offset],
+                    stack_offsets,
+                    T4,
+                    false,
+                );
+                if bounds_offset.mode().is_four_value() {
+                    let size = SixBitSize::from_vector_size(gl.vars.size(*bounds_offset)).unwrap();
+                    let (rlbspc, rlbval) = rlb.to_spc_and_val();
+                    bce.contains_special(T4, rlbspc, size);
+                    if let Some(rcond) = skip_cond {
+                        bce.or(T4, T4, rcond);
+                    }
+                    skip_cond = Some(T4);
+                    rlb = rlbval;
+                }
+            }
+            let branch = skip_cond.map(|rcond| {
+                let at = bce.data.len();
+                bce.panic();
+                (rcond, at)
+            });
+
+            match (SixBitSize::from_vector_size(src_size), bounds, const_bounds) {
+                (Some(size), _, Some((lower, upper))) => bce.region_write_rel(
+                    src.mode(),
+                    rs,
+                    roff,
+                    size,
+                    *region,
+                    rt_signal,
+                    lower,
+                    upper,
+                ),
+                (Some(size), SignalBounds::Variable { bit_length, .. }, None) => bce
+                    .region_write_rel_varbounds(
+                        src.mode(),
+                        rs,
+                        roff,
+                        rlb,
+                        size,
+                        *region,
+                        rt_signal,
+                        *bit_length,
+                        signal_size,
+                    ),
+                (None, _, Some((lower, upper))) => bce.region_write_heap(
+                    src.mode(),
+                    rs,
+                    roff,
+                    rlb,
+                    super::RegionWriteHeapKind::Relative,
+                    *region,
+                    rt_signal,
+                    src_size,
+                    [lower, upper],
+                ),
+                (None, SignalBounds::Variable { bit_length, .. }, None) => bce.region_write_heap(
+                    src.mode(),
+                    rs,
+                    roff,
+                    rlb,
+                    super::RegionWriteHeapKind::RelativeVarBounds,
+                    *region,
+                    rt_signal,
+                    src_size,
+                    [bit_length.get(), signal_size.get()],
+                ),
+                (_, SignalBounds::Constant(_), None) => unreachable!(),
+            }
+
+            if let Some((rcond, at)) = branch {
+                bce.data[at] = BranchTrue {
+                    rcond,
+                    imm: SignedImmediate::new((bce.data.len() - at) as i64 - 1).unwrap(),
+                }
+                .encode();
+            }
+        }
         I::LastUpdateTime(dst, signal) => {
             // Temporary Register Allocation:
             // T0:    RD  (ADDR / VAL / SPC)

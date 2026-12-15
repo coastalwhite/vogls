@@ -156,6 +156,9 @@ fn evaluate_impl(
                 variables.insert(*dst, update_mask);
                 signals.insert(*dst_signal, new_value);
             }
+            I::ScheduleDrive(..) => {
+                unimplemented!("scheduled drives cannot be evaluated outside of a simulation")
+            }
             I::BlockArg(dst, index) => {
                 _ = variables.insert(*dst, block_args[*index as usize].clone());
             }

@@ -46,10 +46,11 @@ impl<T> FfiVec<T> {
     }
 
     pub const fn from_vec(mut vec: Vec<T>) -> Self {
+        /// At least doubles the capacity..
         extern "C" fn grow<T>(mut slf: NonNull<FfiVec<T>>) {
             let slf = unsafe { slf.as_mut() };
             let mut v = unsafe { Vec::from_raw_parts(slf.ptr, slf.length, slf.capacity) };
-            v.reserve(slf.capacity.max(1));
+            v.reserve(2 * slf.capacity.max(1) - slf.length);
             slf.ptr = v.as_mut_ptr();
             slf.length = v.len();
             slf.capacity = v.capacity();

@@ -616,9 +616,13 @@ impl ContextFormat for Instruction {
                 f.write_str(", ")?;
                 offset.ctx_fmt(f, ctx)?;
             }
-            Self::Drive(dst, sig, var, Offset::Constant(offset), _) => {
+            Self::Drive(dst, sig, var, Offset::Constant(offset), _)
+            | Self::ScheduleDrive(dst, sig, var, Offset::Constant(offset), _, _) => {
                 dst.ctx_fmt(f, ctx)?;
                 f.write_str(" = drv")?;
+                if let Self::ScheduleDrive(.., region) = self {
+                    write!(f, ".{}", region.name())?;
+                }
                 f.write_str(" ")?;
                 ctx.gl.signals[*sig].ctx_fmt(f, ctx)?;
                 f.write_str(", ")?;
@@ -628,9 +632,13 @@ impl ContextFormat for Instruction {
                     offset.fmt(f)?;
                 }
             }
-            Self::Drive(dst, sig, var, Offset::Variable(offset), bounds) => {
+            Self::Drive(dst, sig, var, Offset::Variable(offset), bounds)
+            | Self::ScheduleDrive(dst, sig, var, Offset::Variable(offset), bounds, _) => {
                 dst.ctx_fmt(f, ctx)?;
                 f.write_str(" = drv")?;
+                if let Self::ScheduleDrive(.., region) = self {
+                    write!(f, ".{}", region.name())?;
+                }
                 fmt_signal_bounds(f, ctx, *sig, *bounds)?;
                 f.write_str(" ")?;
                 ctx.gl.signals[*sig].ctx_fmt(f, ctx)?;

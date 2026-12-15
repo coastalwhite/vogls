@@ -13,6 +13,7 @@ use crate::commit::{WriteTx, commit};
 use crate::poke::PokeCondition;
 use crate::schedule::Schedule;
 use crate::state::State;
+use crate::transactions::Transactions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Site {
@@ -121,6 +122,39 @@ impl WatchLayout {
     #[inline(always)]
     pub fn entries(&self) -> &[u64] {
         &self.entries
+    }
+
+    /// Commits the writes scheduled into the region at `index` of the `schedule`, in the order
+    /// they were scheduled, and clears them.
+    #[expect(clippy::too_many_arguments)]
+    pub fn commit_region_writes<E: Copy>(
+        &self,
+        index: usize,
+        heap: &mut [u64],
+        listeners: &mut Listeners<'_, E>,
+        schedule: &mut Schedule<E>,
+        last_active_time: &mut [u64],
+        time: u64,
+        txs: &mut Transactions,
+    ) {
+        // Taken out of the schedule while the writes wake events into it, and put back to keep
+        // its capacity.
+        let mut writes = std::mem::take(&mut schedule.regions[index].writes);
+        writes.drain(|signal, write, spill| {
+            commit(
+                self,
+                signal,
+                write,
+                spill,
+                heap,
+                listeners,
+                schedule,
+                last_active_time,
+                time,
+                txs,
+            );
+        });
+        schedule.regions[index].writes = writes;
     }
 
     /// Completes the layout with the target of every watch, by watch index.

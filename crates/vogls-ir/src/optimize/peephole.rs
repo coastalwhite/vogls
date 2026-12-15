@@ -135,7 +135,7 @@ pub fn peephole(
                             *bounds,
                         ),
                     ),
-                    I::Drive(..) => continue,
+                    I::Drive(..) | I::ScheduleDrive(..) => continue,
                     I::BlockArg(..) => continue,
                 };
                 let expr_key = exprs.insert((dst, csexpr));
@@ -626,6 +626,7 @@ fn peephole_instruction(
         I::LastUpdateTime(..) => {}
         I::Probe(..) => {}
         I::Drive(..) => {}
+        I::ScheduleDrive(..) => {}
         I::BlockArg(..) => {}
     }
 
