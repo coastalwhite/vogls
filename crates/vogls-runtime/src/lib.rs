@@ -5,6 +5,7 @@ use vogls_ir::time::TimeFormat;
 use vogls_utils::{TableKey, new_table_key};
 use vogls_world::WorldError;
 
+pub mod commit;
 pub mod plugins;
 pub mod plusargs;
 pub mod poke;
