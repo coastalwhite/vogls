@@ -6,20 +6,112 @@ use vogls_ir::LogicMode;
 use vogls_ir::SignalKey;
 use vogls_ir::VectorSize;
 use vogls_ir::watchers::{ProcessStart, WatchMap};
+use vogls_ir::{SignalFlags, SignalSlice};
 use vogls_utils::VgHashMap;
 
 use crate::RtSignalKey;
 use crate::commit::{WriteTx, commit};
-use crate::poke::PokeCondition;
+use crate::poke::{PokeCondition, PokeEdge};
 use crate::schedule::Schedule;
 use crate::state::State;
 use crate::transactions::Transactions;
 
+/// A runtime signal as a commit sees it: where it lives on the heap, how to find its watchers,
+/// and what else an update of it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Site {
-    pub offset: u64,
-    pub mode: LogicMode,
-    pub bit_length: VectorSize,
+    /// The bit offset on the heap.
+    pub(crate) offset: u64,
+    pub(crate) flags: SiteFlags,
+    pub(crate) bit_length: VectorSize,
+    /// The watchers, encoded as the [`WatcherShape`] in the `flags` says.
+    pub(crate) watchers: u64,
+    /// The last update time index, if the `flags` have [`SiteFlags::LAST_UPDATE`].
+    pub(crate) lupdt_index: u64,
+}
+
+/// How a [`Site`] encodes its watchers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatcherShape {
+    /// No watchers.
+    None = 0,
+    /// A single watcher of any change of the whole signal, with its watch index as the watchers.
+    Single = 1,
+    /// The entries `start..start + len`: `start` in the low 48 bits and `len` in the high 16.
+    Range = 2,
+    /// The entries `offsets[s]..offsets[s + 1]`, with the index `s` as the watchers.
+    Offsets = 3,
+}
+
+/// The flags of a [`Site`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct SiteFlags(u32);
+
+impl SiteFlags {
+    /// The signal is four-valued.
+    pub const FOUR_VALUE: u32 = 1 << 0;
+    /// The bits of the [`WatcherShape`].
+    pub const SHAPE_SHIFT: u32 = 1;
+    pub const SHAPE_MASK: u32 = 0b11 << Self::SHAPE_SHIFT;
+    /// An update sets the last update time.
+    pub const LAST_UPDATE: u32 = 1 << 3;
+    /// An update is sent to the plugins as a transaction.
+    pub const TRANSACTION: u32 = 1 << 4;
+    /// Every watcher watches any change of the whole signal, so any update wakes all of them.
+    pub const ALL_FULL_WATCH: u32 = 1 << 5;
+
+    #[inline(always)]
+    pub fn contains(self, flag: u32) -> bool {
+        self.0 & flag == flag
+    }
+
+    #[inline(always)]
+    pub fn shape(self) -> WatcherShape {
+        match (self.0 & Self::SHAPE_MASK) >> Self::SHAPE_SHIFT {
+            0 => WatcherShape::None,
+            1 => WatcherShape::Single,
+            2 => WatcherShape::Range,
+            _ => WatcherShape::Offsets,
+        }
+    }
+}
+
+impl Site {
+    #[inline(always)]
+    pub fn mode(self) -> LogicMode {
+        if self.flags.contains(SiteFlags::FOUR_VALUE) {
+            LogicMode::FourValue
+        } else {
+            LogicMode::TwoValue
+        }
+    }
+
+    /// Encodes the `entries` of the signal at `index` of `offsets`, which start at `start`.
+    fn encode_watchers(
+        index: usize,
+        start: u64,
+        entries: &[u64],
+        conditions: &[PokeCondition],
+        bit_length: VectorSize,
+    ) -> (WatcherShape, u64) {
+        match (entries, conditions) {
+            ([], []) => (WatcherShape::None, 0),
+            (&[watch], &[condition])
+                if condition.edge == PokeEdge::Any
+                    && condition.slice == SignalSlice::with_end(bit_length) =>
+            {
+                (WatcherShape::Single, watch)
+            }
+            _ => {
+                if start < 1 << 48 && entries.len() < 1 << 16 {
+                    (WatcherShape::Range, start | (entries.len() as u64) << 48)
+                } else {
+                    (WatcherShape::Offsets, index as u64)
+                }
+            }
+        }
+    }
 }
 
 /// The watches of every runtime signal.
@@ -31,9 +123,7 @@ pub struct WatchLayout {
     pub(crate) entries: Box<[u64]>,
     /// The condition of each entry.
     pub(crate) conditions: Box<[PokeCondition]>,
-    /// The last update time index of each runtime signal, if it has one.
-    pub(crate) lupdt_indexes: Box<[Option<u64>]>,
-    /// The heap location of each runtime signal.
+    /// Each runtime signal as a commit sees it.
     pub(crate) sites: Box<[Site]>,
     num_watches: u64,
 }
@@ -46,6 +136,7 @@ impl WatchLayout {
         signal_to_heap: &[HeapRef],
         signal_mode: &[LogicMode],
         lupdt_indexes: &VgHashMap<RtSignalKey, u64>,
+        has_plugins: bool,
     ) -> (Self, Listening) {
         assert_eq!(signal_to_heap.len(), signal_mode.len());
         let num_signals = signal_to_heap.len();
@@ -69,20 +160,53 @@ impl WatchLayout {
         }
         debug_assert_eq!(entries.len(), num_entries);
 
-        let mut signal_lupdt_indexes = vec![None; num_signals];
-        for (rt_signal, index) in lupdt_indexes {
-            signal_lupdt_indexes[rt_signal.as_usize()] = Some(*index);
-        }
-
-        let sites = signal_to_heap
+        let mut sites: Box<[Site]> = signal_to_heap
             .iter()
             .zip(signal_mode)
-            .map(|(heap_ref, &mode)| Site {
-                offset: heap_ref.offset.bit_offset as u64,
-                mode,
-                bit_length: heap_ref.size,
+            .enumerate()
+            .map(|(index, (heap_ref, &mode))| {
+                let range = offsets[index] as usize..offsets[index + 1] as usize;
+                let signal_conditions = &conditions[range.clone()];
+                let (shape, watchers) = Site::encode_watchers(
+                    index,
+                    offsets[index],
+                    &entries[range],
+                    signal_conditions,
+                    heap_ref.size,
+                );
+                let mut flags = (shape as u32) << SiteFlags::SHAPE_SHIFT;
+                if mode.is_four_value() {
+                    flags |= SiteFlags::FOUR_VALUE;
+                }
+                let whole = SignalSlice::with_end(heap_ref.size);
+                if signal_conditions
+                    .iter()
+                    .all(|condition| condition.edge == PokeEdge::Any && condition.slice == whole)
+                {
+                    flags |= SiteFlags::ALL_FULL_WATCH;
+                }
+                Site {
+                    offset: heap_ref.offset.bit_offset as u64,
+                    flags: SiteFlags(flags),
+                    bit_length: heap_ref.size,
+                    watchers,
+                    lupdt_index: 0,
+                }
             })
             .collect();
+        for (rt_signal, &index) in lupdt_indexes {
+            let site = &mut sites[rt_signal.as_usize()];
+            site.flags.0 |= SiteFlags::LAST_UPDATE;
+            site.lupdt_index = index;
+        }
+        // Plugins only see the updates of signals that are probed externally.
+        if has_plugins {
+            for (signal, rt_signal) in rt_signal_map {
+                if gl.signals[*signal].flags.contains(SignalFlags::EXT_PROBE) {
+                    sites[rt_signal.as_usize()].flags.0 |= SiteFlags::TRANSACTION;
+                }
+            }
+        }
 
         let num_watches = watch_map.num_watches();
         let mut listening = vec![0u64; num_watches.div_ceil(64)];
@@ -96,7 +220,6 @@ impl WatchLayout {
             offsets: offsets.into(),
             entries: entries.into(),
             conditions: conditions.into(),
-            lupdt_indexes: signal_lupdt_indexes.into(),
             sites,
             num_watches: num_watches as u64,
         };
@@ -116,6 +239,25 @@ impl WatchLayout {
     pub fn signal_range(&self, signal: RtSignalKey) -> Range<usize> {
         let signal = signal.as_usize();
         self.offsets[signal] as usize..self.offsets[signal + 1] as usize
+    }
+
+    /// The watchers of the signal at `site`, decoded from its [`WatcherShape`].
+    #[inline(always)]
+    pub(crate) fn watchers_slice(&self, site: Site) -> Option<(&[u64], &[PokeCondition])> {
+        let range = match site.flags.shape() {
+            WatcherShape::None => return Some((&[], &[])),
+            WatcherShape::Single => return None,
+            WatcherShape::Range => {
+                let start = (site.watchers & ((1 << 48) - 1)) as usize;
+                let len = (site.watchers >> 48) as usize;
+                start..start + len
+            }
+            WatcherShape::Offsets => {
+                let index = site.watchers as usize;
+                self.offsets[index] as usize..self.offsets[index + 1] as usize
+            }
+        };
+        Some((&self.entries[range.clone()], &self.conditions[range]))
     }
 
     /// The watch index of every entry.

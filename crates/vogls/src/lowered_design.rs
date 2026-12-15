@@ -195,6 +195,7 @@ impl LoweredDesign {
             &signal_to_heap,
             &signal_mode,
             &lupdt_indexes,
+            options.has_plugins,
         );
         let mut watch_targets =
             vec![InstructionPtr(u64::MAX); watch_layout.num_watches() as usize].into_boxed_slice();

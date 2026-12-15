@@ -2072,6 +2072,7 @@ pub fn compile<'a>(
         c.info.signal_to_heap,
         c.info.signal_mode,
         c.info.lupdt_indexes,
+        c.num_plugins > 0,
     );
     // @NOTE: The watch map covers every block in the slot map, and some belong to no process.
     let watch_targets = (0..c.watch_map.num_watches())

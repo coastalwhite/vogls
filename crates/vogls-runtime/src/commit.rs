@@ -9,7 +9,8 @@ use crate::RtSignalKey;
 use crate::poke::{PokeCondition, PokeEdge};
 use crate::schedule::Schedule;
 use crate::transactions::Transactions;
-use crate::watch::{Listeners, Site, WatchLayout};
+use crate::watch::WatcherShape;
+use crate::watch::{Listeners, Site, SiteFlags, WatchLayout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteTx {
@@ -84,42 +85,78 @@ pub fn commit<E: Copy>(
     time: u64,
     txs: &mut Transactions,
 ) {
-    let range = layout.signal_range(signal);
     let site = layout.sites[signal.as_usize()];
-    let entries = &layout.entries[range.clone()];
-    let conditions = &layout.conditions[range];
-    let is_update = match site.mode {
+    let is_update = match site.mode() {
         LogicMode::TwoValue if write.slice.width() == SCALAR_VSIZE => {
-            tv_commit_1(site, write, heap, entries, conditions, listeners, schedule)
+            tv_commit_1(layout, site, write, heap, listeners, schedule)
         }
-        LogicMode::TwoValue if write.slice.width() > VSIZE_64 => tv_commit_spill(
-            site, write, spill, heap, entries, conditions, listeners, schedule,
-        ),
-        LogicMode::TwoValue => {
-            tv_commit_word(site, write, heap, entries, conditions, listeners, schedule)
+        LogicMode::TwoValue if write.slice.width() > VSIZE_64 => {
+            tv_commit_spill(layout, site, write, spill, heap, listeners, schedule)
         }
-        LogicMode::FourValue if write.slice.width() > VSIZE_64 => fv_commit_spill(
-            site, write, spill, heap, entries, conditions, listeners, schedule,
-        ),
-        LogicMode::FourValue => fv_commit_word(
-            site, write, spill, heap, entries, conditions, listeners, schedule,
-        ),
+        LogicMode::TwoValue => tv_commit_word(layout, site, write, heap, listeners, schedule),
+        LogicMode::FourValue if write.slice.width() > VSIZE_64 => {
+            fv_commit_spill(layout, site, write, spill, heap, listeners, schedule)
+        }
+        LogicMode::FourValue => {
+            fv_commit_word(layout, site, write, spill, heap, listeners, schedule)
+        }
     };
     if !is_update {
         return;
     }
-    if let Some(index) = layout.lupdt_indexes[signal.as_usize()] {
-        last_active_time[index as usize] = time;
+    if site.flags.contains(SiteFlags::LAST_UPDATE) {
+        last_active_time[site.lupdt_index as usize] = time;
     }
-    txs.push(signal);
+    if site.flags.contains(SiteFlags::TRANSACTION) {
+        txs.push(signal);
+    }
+}
+
+/// Wakes the watchers of the signal at `site` whose condition the update meets, after the update
+/// has changed at least one bit of the signal. `is_condition_met` is asked once for each distinct
+/// condition that is not a change of the whole signal.
+#[inline(always)]
+fn wake_watchers<E: Copy>(
+    layout: &WatchLayout,
+    site: Site,
+    listeners: &mut Listeners<'_, E>,
+    schedule: &mut Schedule<E>,
+    mut is_condition_met: impl FnMut(&PokeCondition) -> bool,
+) {
+    if site.flags.shape() == WatcherShape::None {
+        return;
+    }
+
+    let Some((entries, conditions)) = layout.watchers_slice(site) else {
+        listeners.wake(site.watchers, schedule);
+        return;
+    };
+
+    if site.flags.contains(SiteFlags::ALL_FULL_WATCH) {
+        for &watch in entries {
+            listeners.wake(watch, schedule);
+        }
+        return;
+    }
+
+    // The conditions are sorted, so equal conditions are adjacent: each is checked once.
+    let mut start = 0;
+    for group in conditions.chunk_by(|a, b| a == b) {
+        let watches = &entries[start..start + group.len()];
+        start += group.len();
+        if is_condition_met(&group[0]) {
+            for &watch in watches {
+                listeners.wake(watch, schedule);
+            }
+        }
+    }
 }
 
 pub fn tv_commit_1<E: Copy>(
+    layout: &WatchLayout,
     site: Site,
     write: WriteTx,
     heap: &mut [u64],
-    entries: &[u64],
-    conditions: &[PokeCondition],
     listeners: &mut Listeners<'_, E>,
     schedule: &mut Schedule<E>,
 ) -> bool {
@@ -132,19 +169,14 @@ pub fn tv_commit_1<E: Copy>(
         return false;
     }
 
-    for (&watch, condition) in entries.iter().zip(conditions) {
+    wake_watchers(layout, site, listeners, schedule, |condition| {
         if !condition.slice.contains(write.slice.lsb()) {
-            continue;
+            return false;
         }
 
-        let mut is_condition_met = condition.edge == PokeEdge::Any;
-        is_condition_met |=
-            ((before != 0) & (write.data == 0)) ^ (condition.edge == PokeEdge::Posedge);
-
-        if is_condition_met {
-            listeners.wake(watch, schedule);
-        }
-    }
+        let is_any = condition.edge == PokeEdge::Any;
+        is_any | (((before != 0) & (write.data == 0)) ^ (condition.edge == PokeEdge::Posedge))
+    });
 
     heap[woff as usize] = (heap[woff as usize] & !(1 << boff)) | ((write.data & 1) << boff);
 
@@ -152,11 +184,10 @@ pub fn tv_commit_1<E: Copy>(
 }
 
 pub fn tv_commit_word<E: Copy>(
+    layout: &WatchLayout,
     site: Site,
     write: WriteTx,
     heap: &mut [u64],
-    entries: &[u64],
-    conditions: &[PokeCondition],
     listeners: &mut Listeners<'_, E>,
     schedule: &mut Schedule<E>,
 ) -> bool {
@@ -166,10 +197,10 @@ pub fn tv_commit_word<E: Copy>(
         return false;
     }
 
-    for (&watch, condition) in entries.iter().zip(conditions) {
-        let is_condition_met = if condition.edge == PokeEdge::Any {
+    wake_watchers(layout, site, listeners, schedule, |condition| {
+        if condition.edge == PokeEdge::Any {
             let Some(overlapping) = write.slice.overlapping_slice(condition.slice) else {
-                continue;
+                return false;
             };
 
             let mask = mask_size_1to64(overlapping.width().get());
@@ -179,7 +210,7 @@ pub fn tv_commit_word<E: Copy>(
             prev != next
         } else {
             if !write.slice.contains(condition.slice.lsb()) {
-                continue;
+                return false;
             }
 
             let shamt = condition.slice.lsb() - write.slice.lsb();
@@ -189,26 +220,20 @@ pub fn tv_commit_word<E: Copy>(
             let next = next & 1 != 0;
             let is_negedge = matches!(condition.edge, PokeEdge::Negedge);
             (!prev ^ is_negedge) & (next ^ is_negedge)
-        };
-
-        if is_condition_met {
-            listeners.wake(watch, schedule);
         }
-    }
+    });
 
     store_heap_u64(heap, offset, write.slice.width(), write.data);
 
     true
 }
 
-#[expect(clippy::too_many_arguments)]
 pub fn tv_commit_spill<E: Copy>(
+    layout: &WatchLayout,
     site: Site,
     write: WriteTx,
     spill: &[u64],
     heap: &mut [u64],
-    entries: &[u64],
-    conditions: &[PokeCondition],
     listeners: &mut Listeners<'_, E>,
     schedule: &mut Schedule<E>,
 ) -> bool {
@@ -229,8 +254,12 @@ pub fn tv_commit_spill<E: Copy>(
         return false;
     }
 
-    for (&watch, condition) in entries.iter().zip(conditions) {
-        let is_condition_met = match condition.edge {
+    wake_watchers(
+        layout,
+        site,
+        listeners,
+        schedule,
+        |condition| match condition.edge {
             PokeEdge::Any => {
                 write
                     .slice
@@ -247,7 +276,7 @@ pub fn tv_commit_spill<E: Copy>(
             }
             PokeEdge::Posedge | PokeEdge::Negedge => {
                 if !write.slice.contains(condition.slice.lsb()) {
-                    continue;
+                    return false;
                 }
 
                 let prev = site_words[(condition.slice.lsb() / 64) as usize]
@@ -259,12 +288,8 @@ pub fn tv_commit_spill<E: Copy>(
                 let is_negedge = matches!(condition.edge, PokeEdge::Negedge);
                 (!prev ^ is_negedge) & (next ^ is_negedge)
             }
-        };
-
-        if is_condition_met {
-            listeners.wake(watch, schedule);
-        }
-    }
+        },
+    );
 
     let offset = site.offset + write.slice.lsb() as u64;
     store_heap_words(heap, offset, wrt_words, write.slice.width());
@@ -272,14 +297,12 @@ pub fn tv_commit_spill<E: Copy>(
     true
 }
 
-#[expect(clippy::too_many_arguments)]
 pub fn fv_commit_word<E: Copy>(
+    layout: &WatchLayout,
     site: Site,
     write: WriteTx,
     spill: &[u64],
     heap: &mut [u64],
-    entries: &[u64],
-    conditions: &[PokeCondition],
     listeners: &mut Listeners<'_, E>,
     schedule: &mut Schedule<E>,
 ) -> bool {
@@ -302,10 +325,10 @@ pub fn fv_commit_word<E: Copy>(
         return false;
     }
 
-    for (&watch, condition) in entries.iter().zip(conditions) {
-        let is_condition_met = if condition.edge == PokeEdge::Any {
+    wake_watchers(layout, site, listeners, schedule, |condition| {
+        if condition.edge == PokeEdge::Any {
             let Some(overlapping) = write.slice.overlapping_slice(condition.slice) else {
-                continue;
+                return false;
             };
 
             let mask = mask_size_1to64(overlapping.width().get());
@@ -317,7 +340,7 @@ pub fn fv_commit_word<E: Copy>(
             (spc_prev != spc_next) | (val_prev != val_next)
         } else {
             if !write.slice.contains(condition.slice.lsb()) {
-                continue;
+                return false;
             }
 
             let shamt = condition.slice.lsb() - write.slice.lsb();
@@ -330,12 +353,8 @@ pub fn fv_commit_word<E: Copy>(
             } else {
                 fv_negedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
             }
-        };
-
-        if is_condition_met {
-            listeners.wake(watch, schedule);
         }
-    }
+    });
 
     store_heap_u64(heap, spc_offset, write.slice.width(), spc_after);
     store_heap_u64(heap, val_offset, write.slice.width(), val_after);
@@ -343,14 +362,12 @@ pub fn fv_commit_word<E: Copy>(
     true
 }
 
-#[expect(clippy::too_many_arguments)]
 pub fn fv_commit_spill<E: Copy>(
+    layout: &WatchLayout,
     site: Site,
     write: WriteTx,
     spill: &[u64],
     heap: &mut [u64],
-    entries: &[u64],
-    conditions: &[PokeCondition],
     listeners: &mut Listeners<'_, E>,
     schedule: &mut Schedule<E>,
 ) -> bool {
@@ -371,8 +388,8 @@ pub fn fv_commit_spill<E: Copy>(
         return false;
     }
 
-    for (&watch, condition) in entries.iter().zip(conditions) {
-        let is_condition_met = match condition.edge {
+    wake_watchers(layout, site, listeners, schedule, |condition| {
+        match condition.edge {
             PokeEdge::Any => {
                 write
                     .slice
@@ -389,7 +406,7 @@ pub fn fv_commit_spill<E: Copy>(
             }
             PokeEdge::Posedge | PokeEdge::Negedge => {
                 if !write.slice.contains(condition.slice.lsb()) {
-                    continue;
+                    return false;
                 }
 
                 // Both are the spc plane followed by the val plane, as for `is_fv_update`.
@@ -407,12 +424,8 @@ pub fn fv_commit_spill<E: Copy>(
                     fv_negedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
                 }
             }
-        };
-
-        if is_condition_met {
-            listeners.wake(watch, schedule);
         }
-    }
+    });
 
     let spc_offset = site.offset + write.slice.lsb() as u64;
     let val_offset = HeapAlignment::spc_offset_to_val_offset(site.bit_length, spc_offset);
