@@ -7204,8 +7204,10 @@ fn clif_concat(
             continue;
         }
 
-        // Boundary word: the partial low[ws] under the bottom of high[0].
+        // Boundary word: the partial low[ws] under the bottom of high[0]. The bits of low[ws]
+        // above `bs` are not part of the value, and nothing guarantees that they are zero.
         let low_top = b.ins().load(I64, mem(), low, (ws * 8) as i32);
+        let low_top = b.ins().band_imm_u(low_top, ((1u64 << bs) - 1) as i64);
         let high0 = b.ins().load(I64, mem(), high, 0);
         let high0 = b.ins().ishl_imm_u(high0, i64::from(bs));
         let w = b.ins().bor(low_top, high0);
