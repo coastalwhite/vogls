@@ -11,6 +11,7 @@ pub mod plusargs;
 pub mod poke;
 pub mod random;
 pub mod readmem;
+pub mod region_writes;
 pub mod schedule;
 pub mod state;
 pub mod transactions;
@@ -72,6 +73,11 @@ impl RtSignalKey {
 
     pub fn as_u64(self) -> u64 {
         self.get()
+    }
+
+    /// The representation in memory, for code that writes the key directly.
+    pub fn to_bits(self) -> u64 {
+        self.0.to_bits()
     }
 }
 

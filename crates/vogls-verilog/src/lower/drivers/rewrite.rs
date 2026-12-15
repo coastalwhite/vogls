@@ -124,22 +124,32 @@ pub(super) fn apply_fuse_maps(
                         continue;
                     }
                 }
-                I::Drive(dst, signal, src, Offset::Constant(offset), _) => {
+                I::Drive(dst, signal, src, Offset::Constant(offset), _)
+                | I::ScheduleDrive(dst, signal, src, Offset::Constant(offset), _, _) => {
                     if let Some((to, slice)) = drive_map(signal) {
                         let offset = Offset::Constant(offset + slice.lsb());
                         let bounds = SignalBounds::whole(gl.signals[*to].size);
-                        builder.push_raw_instruction(I::Drive(*dst, *to, *src, offset, bounds));
+                        builder.push_raw_instruction(I::drive_in(
+                            i.scheduled_region(),
+                            *dst,
+                            *to,
+                            *src,
+                            offset,
+                            bounds,
+                        ));
                         continue;
                     }
                 }
-                I::Drive(dst, signal, src, Offset::Variable(partial), bounds) => {
+                I::Drive(dst, signal, src, Offset::Variable(partial), bounds)
+                | I::ScheduleDrive(dst, signal, src, Offset::Variable(partial), bounds, _) => {
                     if let Some((to, slice)) = drive_map(signal) {
                         // @NOTE: A wrapping 32-bit add, which is exact for the drive for the
                         // same reason as for the variable-offset `Probe` above.
                         let offset =
                             builder.plus_constant(gl, *partial, Bits::new_u32(slice.lsb()));
                         let bounds = fused_bounds(&mut builder, gl, *bounds, *slice);
-                        builder.push_raw_instruction(I::Drive(
+                        builder.push_raw_instruction(I::drive_in(
+                            i.scheduled_region(),
                             *dst,
                             *to,
                             *src,

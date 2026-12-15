@@ -9,10 +9,10 @@ use crate::dyn_format_string::{DynFormatArgument, DynFormatString};
 use crate::token_range::TokenRange;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
-    Instruction, IntrinsicOp, LogicMode, Offset, ProcessKey, ProcessKind, ResizeOp, SCALAR_VSIZE,
-    SelectImmArm, SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalFlags, SignalKey,
-    SignalSlice, TIME_VSIZE, TemporalRegionKey, Time, UnaryOp, VariableKey, WatchCondition,
-    WatchEdge,
+    Instruction, IntrinsicOp, LogicMode, Offset, ProcessKey, ProcessKind, Region, ResizeOp,
+    SCALAR_VSIZE, SelectImmArm, SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalFlags,
+    SignalKey, SignalSlice, TIME_VSIZE, TemporalRegionKey, Time, UnaryOp, VariableKey,
+    WatchCondition, WatchEdge,
 };
 
 #[derive(Debug)]
@@ -514,6 +514,7 @@ fn parse_process<'a>(
                         num_unresolved_vars -= 1;
                     }
                 }
+                I::ScheduleDrive(..) => unreachable!(),
                 I::BlockArg(..) => unreachable!(),
             }
         }
@@ -923,7 +924,17 @@ fn parse_instr<'a>(
                 SignalBounds::Constant(SignalSlice::with_end(VectorSize::MAX)),
             )
         }
-        "drv" => {
+        "drv" | "drv.inactive" | "drv.nba" => {
+            let region = iname
+                .strip_prefix("drv.")
+                .map(|r| Region::from_name(r).unwrap());
+            if region.is_some() {
+                symbols.var_sizes.insert(
+                    dst.identifier(),
+                    VarSize::Resolved(LogicMode::TwoValue, SCALAR_VSIZE),
+                );
+            }
+
             c.trim_cursor();
             let signal = parse_signal(c, symbols)?;
 
@@ -944,7 +955,8 @@ fn parse_instr<'a>(
             } else {
                 Offset::Constant(0)
             };
-            Instruction::Drive(
+            Instruction::drive_in(
+                region,
                 dst,
                 signal,
                 src,

@@ -1,12 +1,17 @@
+use std::mem::offset_of;
+
 use vogls_utils::{FfiBoxSlice, FfiRing, FfiVec};
+
+use crate::region_writes::RegionWriteTable;
 
 /// The event schedule shared by the bytecode and CLIF backends.
 ///
 /// This is a stratisfied event queue with several regions for the current timestep. The next event
 /// is always taken from the `active` queue. If it is empty, the following steps are taken to refill
 /// it:
-/// 1. If there is a non-empty region in `regions, all the events in the first non-empty region are
-///    moved into the `active` queue.
+/// 1. If there is a non-empty region in `regions` (it has events or writes), all the events in the
+///    first non-empty region are moved into the `active` queue, and then the writes of the region
+///    are applied (see [`Schedule::advance`]).
 /// 2. If the `future` is non-empty, all the events with the `time` equal to `next_time` are moved
 ///    into the `active` queue.
 /// 3. Otherwise, there are no new events.
@@ -45,10 +50,45 @@ use vogls_utils::{FfiBoxSlice, FfiRing, FfiVec};
 pub struct Schedule<E: Copy> {
     /// Currently active queue in FIFO order.
     pub active: FfiRing<E>,
-    pub regions: FfiBoxSlice<FfiVec<E>>,
+    /// The regions after the active region, in order: the region `i + 1` is at index `i`.
+    pub regions: FfiBoxSlice<RegionEvents<E>>,
     pub future: FfiVec<Timed<E>>,
     /// The minimum time in `future`. `u64::MAX` if `future` is empty.
     pub next_time: u64,
+}
+
+/// The events and the writes scheduled into a region.
+#[repr(C)]
+pub struct RegionEvents<E> {
+    pub events: FfiVec<E>,
+    pub writes: RegionWriteTable,
+}
+
+impl<E> RegionEvents<E> {
+    pub const EVENTS_OFFSET: usize = offset_of!(Self, events);
+    pub const WRITES_OFFSET: usize = offset_of!(Self, writes);
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.writes.is_empty()
+    }
+}
+
+impl<E: Clone> Clone for RegionEvents<E> {
+    fn clone(&self) -> Self {
+        Self {
+            events: self.events.clone(),
+            writes: self.writes.clone(),
+        }
+    }
+}
+
+impl<E> Default for RegionEvents<E> {
+    fn default() -> Self {
+        Self {
+            events: FfiVec::new(),
+            writes: RegionWriteTable::default(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -60,7 +100,8 @@ pub struct Timed<E> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Advance {
-    /// The active region was filled from the next non-empty region. The time is unchanged.
+    /// The active region was filled from the next non-empty regions, and their writes were
+    /// applied. The time is unchanged.
     Region,
     /// The active region was filled with the future events at the given time, which becomes the
     /// new current time.
@@ -94,7 +135,7 @@ impl<E: Copy> Schedule<E> {
         Self {
             // See the capacity invariant in the module documentation.
             active: FfiRing::with_capacity(Self::active_capacity(num_processes)),
-            regions: (0..num_regions).map(|_| FfiVec::new()).collect(),
+            regions: (0..num_regions).map(|_| RegionEvents::default()).collect(),
             future: FfiVec::default(),
             next_time: u64::MAX,
         }
@@ -127,19 +168,36 @@ impl<E: Copy> Schedule<E> {
     }
 
     /// Refill the empty active region from the schedule.
-    pub fn advance(&mut self, time: u64, max_time: u64, on_timestep: impl FnOnce()) -> Advance {
+    ///
+    /// When a region is entered, `on_region` is called with the index of the region after its
+    /// events were moved into the active region. It has to apply the writes in the
+    /// `writes` of the region at that index, which may wake more events. A region whose writes wake
+    /// nothing leaves the active region empty, so the next region is entered, until there is an
+    /// event or no region is left. When the time advances, `on_timestep` is called first. Both
+    /// are given `ctx`, which is what they share.
+    ///
+    /// The active region is only empty afterwards when there is no event left to run.
+    pub fn advance<C>(
+        &mut self,
+        ctx: &mut C,
+        time: u64,
+        max_time: u64,
+        mut on_region: impl FnMut(&mut C, &mut Self, usize),
+        on_timestep: impl FnOnce(&mut C),
+    ) -> Advance {
         debug_assert!(self.active.is_empty());
 
-        for region in self.regions.iter_mut() {
-            if !region.is_empty() {
-                let events = region.as_slice();
-                self.active.replace_with_slice(events);
-                region.clear();
+        while let Some(index) = self.regions.iter().position(|region| !region.is_empty()) {
+            let events = &mut self.regions[index].events;
+            self.active.replace_with_slice(events.as_slice());
+            events.clear();
+            on_region(ctx, self, index);
+            if !self.active.is_empty() {
                 return Advance::Region;
             }
         }
 
-        on_timestep();
+        on_timestep(ctx);
 
         // Stop if there are no more events.
         if self.future.is_empty() {

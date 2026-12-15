@@ -25,7 +25,7 @@ use vogls_utils::{FfiVec, VgHashMap};
 use crate::lower::drive::{load_bit, load_fv_bit, load_var_bit};
 use crate::lower::{
     F64, I64, Params, WIDE_HEAP_THRESHOLD_WORDS, WideLoc, cast, dyn_slice_read, fv_load, mask_of,
-    maskv, maskvsbs, mem, nwords, var_words,
+    maskv, maskv_dyn, maskvsbs, mem, nwords, var_words,
 };
 use crate::runtime::{ClifReadMem, ColdContextT, EventT, FnTable, Schedule, layout};
 
@@ -4070,6 +4070,191 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
 
                         b.switch_to_block(done_bb);
                     }
+                    Instruction::ScheduleDrive(dst, signal, src, offset, bounds, region) => {
+                        use LogicMode as M;
+
+                        // The dummy result.
+                        let zero = b.ins().iconst(I64, 0);
+                        b.def_var(vmap[dst], zero);
+
+                        let src_size = gl.vars.size(*src);
+                        let signal_size = gl.signals[*signal].size;
+                        let (_, rt, _) = info.heap_ref(*signal);
+                        let region_index = *region as usize - 1;
+                        let done = b.create_block();
+
+                        // The written bits `lsb..lsb + width` of the signal, which are the bits
+                        // `rel..rel + width` of the source.
+                        let (lsb, width, rel) = match offset {
+                            Offset::Constant(offset) => (
+                                b.ins().iconst(I64, i64::from(*offset)),
+                                b.ins().iconst(I64, i64::from(src_size.get())),
+                                b.ins().iconst(I64, 0),
+                            ),
+                            Offset::Variable(offset_key) => {
+                                // The offset is a signed 32-bit integer, so the write may start
+                                // before the signal.
+                                let offset = get(b, *offset_key);
+                                let offset = sext_offset(b, offset);
+                                let elem = match bounds {
+                                    SignalBounds::Constant(_) => None,
+                                    SignalBounds::Variable {
+                                        offset: elem_offset,
+                                        ..
+                                    } => {
+                                        let elem = get(b, *elem_offset);
+                                        let known = if elem_offset.mode().is_four_value() {
+                                            let es = spc_get(b, *elem_offset);
+                                            let mask = mask_of(gl.vars.size(*elem_offset).get());
+                                            Some(b.ins().icmp_imm_u(IntCC::Equal, es, mask))
+                                        } else {
+                                            None
+                                        };
+                                        Some((elem, known))
+                                    }
+                                };
+                                let (lower, end) =
+                                    match clif_slice_bounds(b, *bounds, signal_size, elem) {
+                                        Some(bounds) => bounds,
+                                        None => (
+                                            b.ins().iconst(I64, 0),
+                                            b.ins().iconst(I64, signal_size.get() as i64),
+                                        ),
+                                    };
+                                let drive_end = b.ins().iadd_imm_s(offset, src_size.get() as i64);
+                                let lo = b.ins().smax(offset, lower);
+                                let hi = b.ins().smin(drive_end, end);
+                                let empty = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, lo, hi);
+                                let skip = if offset_key.mode().is_four_value() {
+                                    let os = spc_get(b, *offset_key);
+                                    let mask = mask_of(gl.vars.size(*offset_key).get());
+                                    let special = b.ins().icmp_imm_u(IntCC::NotEqual, os, mask);
+                                    b.ins().bor(empty, special)
+                                } else {
+                                    empty
+                                };
+                                let write = b.create_block();
+                                b.ins().brif(skip, done, &[], write, &[]);
+                                b.switch_to_block(write);
+
+                                let width = b.ins().isub(hi, lo);
+                                let rel = b.ins().isub(lo, offset);
+                                (lo, width, rel)
+                            }
+                        };
+
+                        // Inline data, see `RegionWrite::data`, holds no bits above the width:
+                        // the commit compares and detects edges on whole words. A constant offset
+                        // writes the whole source, a variable one a clipped part of it.
+                        let mask_to_width = |b: &mut FunctionBuilder, v| match offset {
+                            Offset::Constant(_) => match SixBitSize::from_vector_size(src_size) {
+                                Some(size) => maskvsbs(b, v, size),
+                                None => unreachable!("a constant offset writes all of a wide source"),
+                            },
+                            Offset::Variable(_) => maskv_dyn(b, v, width),
+                        };
+
+                        match (src.mode(), SixBitSize::from_vector_size(src_size)) {
+                            (M::TwoValue, Some(_)) => {
+                                let value = get(b, *src);
+                                let data = b.ins().ushr(value, rel);
+                                let data = mask_to_width(b, data);
+                                self.compiler.emit_region_write_push(
+                                    b,
+                                    params.schedule,
+                                    region_index,
+                                    data,
+                                    rt,
+                                    lsb,
+                                    width,
+                                );
+                            }
+                            (M::FourValue, Some(_)) if src_size.get() <= 32 => {
+                                let spc = spc_get(b, *src);
+                                let spc = b.ins().ushr(spc, rel);
+                                let spc = mask_to_width(b, spc);
+                                let val = get(b, *src);
+                                let val = b.ins().ushr(val, rel);
+                                let val = mask_to_width(b, val);
+                                let val = b.ins().ishl_imm_u(val, 32);
+                                let data = b.ins().bor(spc, val);
+                                self.compiler.emit_region_write_push(
+                                    b,
+                                    params.schedule,
+                                    region_index,
+                                    data,
+                                    rt,
+                                    lsb,
+                                    width,
+                                );
+                            }
+                            _ => {
+                                // The source is in words: two-valued data wider than a register,
+                                // or four-valued data wider than the inline 32 bits. A variable
+                                // offset can clip it down to inline data.
+                                let is_fv = src.mode().is_four_value();
+                                let src_nwords = nwords(src_size.get());
+                                let src_ptr = self
+                                    .compiler
+                                    .value_words_ptr(b, *src, vmap, spc_map, wide_map, cldctx);
+                                let inline_limit = if is_fv { 32 } else { 64 };
+
+                                let inline_bb = b.create_block();
+                                let spill_bb = b.create_block();
+                                let push_bb = b.create_block();
+                                let data = b.append_block_param(push_bb, I64);
+                                let fits = b.ins().icmp_imm_u(
+                                    IntCC::UnsignedLessThanOrEqual,
+                                    width,
+                                    inline_limit,
+                                );
+                                b.ins().brif(fits, inline_bb, &[], spill_bb, &[]);
+
+                                // Only a clipped write, of a dynamic width, fits inline.
+                                b.switch_to_block(inline_bb);
+                                let word = super::emit_load_bits(b, src_ptr, src_nwords, rel);
+                                let word = maskv_dyn(b, word, width);
+                                let inline = if is_fv {
+                                    let val_ptr =
+                                        b.ins().iadd_imm_u(src_ptr, i64::from(src_nwords * 8));
+                                    let val = super::emit_load_bits(b, val_ptr, src_nwords, rel);
+                                    let val = maskv_dyn(b, val, width);
+                                    let spc = word;
+                                    let val = b.ins().ishl_imm_u(val, 32);
+                                    b.ins().bor(spc, val)
+                                } else {
+                                    word
+                                };
+                                b.ins().jump(push_bb, &[inline.into()]);
+
+                                b.switch_to_block(spill_bb);
+                                let index = self.compiler.emit_region_write_spill(
+                                    b,
+                                    params.schedule,
+                                    region_index,
+                                    src_ptr,
+                                    src_nwords,
+                                    if is_fv { 2 } else { 1 },
+                                    rel,
+                                    width,
+                                );
+                                b.ins().jump(push_bb, &[index.into()]);
+
+                                b.switch_to_block(push_bb);
+                                self.compiler.emit_region_write_push(
+                                    b,
+                                    params.schedule,
+                                    region_index,
+                                    data,
+                                    rt,
+                                    lsb,
+                                    width,
+                                );
+                            }
+                        }
+                        b.ins().jump(done, &[]);
+                        b.switch_to_block(done);
+                    }
                     Instruction::Drive(dst, signal, src, Offset::Constant(offset), _) => {
                         let src_size = gl.vars.size(*src);
                         let signal_size = gl.signals[*signal].size;
@@ -5404,10 +5589,12 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                             params.schedule,
                             offset_of!(Schedule, regions) as i32,
                         );
-                        // region_vec = &schedule->regions[region - 1]
+                        // region_vec = &schedule->regions[region - 1].events
                         let region_vec = b.ins().iadd_imm_u(
                             regions_base,
-                            ((*region as usize - 1) * size_of::<FfiVec<EventT>>()) as i64,
+                            ((*region as usize - 1) * layout::REGION_EVENTS_SIZE
+                                + vogls_runtime::schedule::RegionEvents::<EventT>::EVENTS_OFFSET)
+                                as i64,
                         );
 
                         // Attempt to push into the target region, if there is not enough capacity

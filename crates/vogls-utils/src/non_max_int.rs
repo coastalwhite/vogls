@@ -36,6 +36,12 @@ macro_rules! impl_non_max_int {
             pub const fn get(self) -> $ty {
                 self.0.get().wrapping_sub(1)
             }
+
+            /// The representation in memory, `self.get() + 1`, for code that writes it directly.
+            #[inline(always)]
+            pub const fn to_bits(self) -> $ty {
+                self.0.get()
+            }
         }
 
         impl Default for $name {

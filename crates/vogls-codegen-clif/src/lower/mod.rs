@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, Block, InstBuilder, MemFlagsData, Signature, StackSlot, StackSlotData, StackSlotKind,
-    Type, UserFuncName, Value, types,
+    AbiParam, Block, FuncRef, InstBuilder, MemFlagsData, Signature, StackSlot, StackSlotData,
+    StackSlotKind, Type, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_codegen::settings::{self, Configurable};
@@ -325,6 +325,9 @@ struct Compiler<'a> {
     // Making this a tailcall-able function ensures that no stackframe is required in the hotpath.
     wait_region_grow: Option<FuncId>,
     wait_time_grow: Option<FuncId>,
+    /// A `preserve_all` function that grows the `txs` of a region write table, so the hot path of
+    /// a scheduled drive needs neither a call nor any saved registers.
+    region_write_grow: Option<FuncId>,
 
     /// The IR's watch map, shared with the bytecode backend: it numbers every watch and groups
     /// them by signal, so neither backend invents its own idea of what a watch covers.
@@ -395,6 +398,7 @@ impl<'a> Compiler<'a> {
             tr_funcs: VgHashMap::default(),
             wait_region_grow: None,
             wait_time_grow: None,
+            region_write_grow: None,
             watch_map,
             num_plugins,
             dyn_fmt_strs: Vec::new(),
@@ -470,6 +474,183 @@ impl<'a> Compiler<'a> {
         let nl = b.ins().iadd(len, one);
         b.ins()
             .store(mem(), nl, vec, FfiVec::<EventT>::LEN_OFFSET as i32);
+    }
+
+    /// The `preserve_all` function that grows an [`FfiVec`] of a region write table.
+    fn region_write_grow_ref(&mut self, b: &mut FunctionBuilder) -> FuncRef {
+        let grow = match self.region_write_grow {
+            Some(id) => id,
+            None => {
+                let mut sig = Signature::new(CallConv::PreserveAll);
+                sig.params.push(AbiParam::new(self.ptr));
+                let id = self.declare("grow_region_writes", &sig);
+                self.region_write_grow = Some(id);
+                id
+            }
+        };
+        self.module.declare_func_in_func(grow, b.func)
+    }
+
+    /// Copy the `width` bits from bit `rel` of each of the `planes` planes at `src` (of
+    /// `src_nwords` words each) to the end of the `spill` of the region write table at
+    /// `region_index`, as [`RegionWrite::data`] expects spilled data. Returns the index of the
+    /// first copied word.
+    ///
+    /// [`RegionWrite::data`]: vogls_runtime::region_writes::RegionWrite::data
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn emit_region_write_spill(
+        &mut self,
+        b: &mut FunctionBuilder,
+        schedule: Value,
+        region_index: usize,
+        src: Value,
+        src_nwords: u32,
+        planes: u32,
+        rel: Value,
+        width: Value,
+    ) -> Value {
+        use vogls_runtime::region_writes::RegionWriteTable;
+        use vogls_runtime::schedule::RegionEvents;
+
+        // spill = &schedule->regions[region_index].writes.spill
+        let regions_base = b
+            .ins()
+            .load(self.ptr, mem(), schedule, layout::SCHED_REGIONS as i32);
+        let spill = b.ins().iadd_imm_u(
+            regions_base,
+            (region_index * layout::REGION_EVENTS_SIZE
+                + RegionEvents::<EventT>::WRITES_OFFSET
+                + RegionWriteTable::SPILL_OFFSET) as i64,
+        );
+
+        // Words per plane, and in total.
+        let nwords = b.ins().iadd_imm_u(width, 63);
+        let nwords = b.ins().ushr_imm_u(nwords, 6);
+        let total = b.ins().imul_imm_u(nwords, i64::from(planes));
+
+        // Grow until the words fit. Growing at least doubles the capacity.
+        let check_bb = b.create_block();
+        let grow_bb = b.create_block();
+        let copy_bb = b.create_block();
+        b.set_cold_block(grow_bb);
+        b.ins().jump(check_bb, &[]);
+
+        b.switch_to_block(check_bb);
+        let len = b
+            .ins()
+            .load(I64, mem(), spill, FfiVec::<u64>::LEN_OFFSET as i32);
+        let cap = b
+            .ins()
+            .load(I64, mem(), spill, FfiVec::<u64>::CAP_OFFSET as i32);
+        let end = b.ins().iadd(len, total);
+        let full = b.ins().icmp(IntCC::UnsignedGreaterThan, end, cap);
+        b.ins().brif(full, grow_bb, &[], copy_bb, &[]);
+
+        b.switch_to_block(grow_bb);
+        let grow_ref = self.region_write_grow_ref(b);
+        b.ins().call(grow_ref, &[spill]);
+        b.ins().jump(check_bb, &[]);
+
+        b.switch_to_block(copy_bb);
+        let words = b
+            .ins()
+            .load(self.ptr, mem(), spill, FfiVec::<u64>::PTR_OFFSET as i32);
+        let base = b.ins().ishl_imm_u(len, 3);
+        let dst = b.ins().iadd(words, base);
+        for plane in 0..planes {
+            let plane_src = b.ins().iadd_imm_u(src, i64::from(plane * src_nwords * 8));
+            let plane_dst = if plane == 0 {
+                dst
+            } else {
+                let off = b.ins().ishl_imm_u(nwords, 3);
+                b.ins().iadd(dst, off)
+            };
+            emit_copy_bits(b, plane_dst, plane_src, src_nwords, rel, nwords);
+        }
+        b.ins()
+            .store(mem(), end, spill, FfiVec::<u64>::LEN_OFFSET as i32);
+        len
+    }
+
+    /// Append a [`RegionWrite`] to the region write table at `region_index` of the schedule.
+    ///
+    /// With spare capacity, this is all inline. A full table calls the `preserve_all` grow
+    /// function in a cold block, which keeps the hot path free of a call and of saved registers.
+    ///
+    /// [`RegionWrite`]: vogls_runtime::region_writes::RegionWrite
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn emit_region_write_push(
+        &mut self,
+        b: &mut FunctionBuilder,
+        schedule: Value,
+        region_index: usize,
+        data: Value,
+        signal: RtSignalKey,
+        lsb: Value,
+        width: Value,
+    ) {
+        use vogls_ir::SignalSlice;
+        use vogls_runtime::region_writes::{RegionWrite, RegionWriteTable};
+        use vogls_runtime::schedule::RegionEvents;
+
+        // txs = &schedule->regions[region_index].writes.txs
+        let regions_base = b
+            .ins()
+            .load(self.ptr, mem(), schedule, layout::SCHED_REGIONS as i32);
+        let txs = b.ins().iadd_imm_u(
+            regions_base,
+            (region_index * layout::REGION_EVENTS_SIZE
+                + RegionEvents::<EventT>::WRITES_OFFSET
+                + RegionWriteTable::TXS_OFFSET) as i64,
+        );
+
+        let len = b
+            .ins()
+            .load(I64, mem(), txs, FfiVec::<RegionWrite>::LEN_OFFSET as i32);
+        let cap = b
+            .ins()
+            .load(I64, mem(), txs, FfiVec::<RegionWrite>::CAP_OFFSET as i32);
+        let grow_bb = b.create_block();
+        let push_bb = b.create_block();
+        b.set_cold_block(grow_bb);
+        let full = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, len, cap);
+        b.ins().brif(full, grow_bb, &[], push_bb, &[]);
+
+        b.switch_to_block(grow_bb);
+        let grow_ref = self.region_write_grow_ref(b);
+        b.ins().call(grow_ref, &[txs]);
+        b.ins().jump(push_bb, &[]);
+
+        b.switch_to_block(push_bb);
+        // Growing keeps the length.
+        let data_ptr = b.ins().load(
+            self.ptr,
+            mem(),
+            txs,
+            FfiVec::<RegionWrite>::PTR_OFFSET as i32,
+        );
+        let off = b.ins().imul_imm_u(len, layout::REGION_WRITE_SIZE as i64);
+        let elem = b.ins().iadd(data_ptr, off);
+        b.ins()
+            .store(mem(), data, elem, RegionWrite::DATA_OFFSET as i32);
+        let signal = b.ins().iconst(I64, signal.to_bits() as i64);
+        b.ins()
+            .store(mem(), signal, elem, RegionWrite::SIGNAL_OFFSET as i32);
+        // The lsb of a `SignalSlice` is a `NonMaxU32`, which holds `lsb + 1`.
+        let lsb = b.ins().ireduce(types::I32, lsb);
+        let lsb = b.ins().iadd_imm_u(lsb, 1);
+        let slice_lsb = RegionWrite::SLICE_OFFSET + SignalSlice::LSB_OFFSET;
+        b.ins().store(mem(), lsb, elem, slice_lsb as i32);
+        let width = b.ins().ireduce(types::I32, width);
+        let slice_width = RegionWrite::SLICE_OFFSET + SignalSlice::WIDTH_OFFSET;
+        b.ins().store(mem(), width, elem, slice_width as i32);
+        let new_len = b.ins().iadd_imm_u(len, 1);
+        b.ins().store(
+            mem(),
+            new_len,
+            txs,
+            FfiVec::<RegionWrite>::LEN_OFFSET as i32,
+        );
     }
 
     /// Schedule `event` at `time` on the future queue, then continue to the
@@ -1536,6 +1717,14 @@ fn maskvsbs(b: &mut FunctionBuilder, v: Value, size: SixBitSize) -> Value {
         b.ins().band_imm_u(v, size.mask(u64::MAX) as i64)
     }
 }
+/// [`maskvsbs`] for a `size` of 1 to 64 that is only known at runtime.
+fn maskv_dyn(b: &mut FunctionBuilder, v: Value, size: Value) -> Value {
+    let c64 = b.ins().iconst(I64, 64);
+    let shift = b.ins().isub(c64, size);
+    let ones = b.ins().iconst(I64, -1);
+    let mask = b.ins().ushr(ones, shift);
+    b.ins().band(v, mask)
+}
 
 fn ioff(b: &mut FunctionBuilder, _ptr: Type, base: Value, off: usize) -> Value {
     if off == 0 {
@@ -1742,7 +1931,7 @@ pub fn compile<'a>(
             b.switch_to_block(entry);
             let params = Params::from_block_params(&mut b, entry);
 
-            // region_vec = &schedule->regions[pending_region - 1]
+            // region_vec = &schedule->regions[pending_region - 1].events
             let region = b
                 .ins()
                 .load(I64, mem(), params.cldctx, layout::CTX_PENDING_REGION as i32);
@@ -1750,8 +1939,12 @@ pub fn compile<'a>(
                 b.ins()
                     .load(c.ptr, mem(), params.schedule, layout::SCHED_REGIONS as i32);
             let idx = b.ins().iadd_imm_s(region, -1);
-            let off = b.ins().imul_imm_u(idx, size_of::<FfiVec<EventT>>() as i64);
-            let region_vec = b.ins().iadd(regions_base, off);
+            let off = b.ins().imul_imm_u(idx, layout::REGION_EVENTS_SIZE as i64);
+            let region = b.ins().iadd(regions_base, off);
+            let region_vec = b.ins().iadd_imm_u(
+                region,
+                vogls_runtime::schedule::RegionEvents::<EventT>::EVENTS_OFFSET as i64,
+            );
 
             // (*region_vec->grow)(region_vec)
             let grow_fn = b.ins().load(
@@ -1783,6 +1976,38 @@ pub fn compile<'a>(
                 ctx.func.display()
             )
             .unwrap();
+        }
+        c.module.define_function(func_id, &mut ctx).unwrap();
+        c.module.clear_context(&mut ctx);
+    }
+    if let Some(func_id) = c.region_write_grow {
+        use vogls_runtime::region_writes::RegionWrite;
+
+        let grow_sig = c.sigs.grow.clone();
+        let mut ctx = c.module.make_context();
+        ctx.func.signature = Signature::new(CallConv::PreserveAll);
+        ctx.func.signature.params.push(AbiParam::new(c.ptr));
+        ctx.func.name = UserFuncName::user(0, func_id.as_u32());
+        {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let vec = b.block_params(entry)[0];
+
+            // (*vec->grow)(vec)
+            let grow_fn =
+                b.ins()
+                    .load(c.ptr, mem(), vec, FfiVec::<RegionWrite>::GROW_OFFSET as i32);
+            let gr = b.import_signature(grow_sig);
+            b.ins().call_indirect(gr, grow_fn, &[vec]);
+            b.ins().return_(&[]);
+            b.seal_all_blocks();
+            b.finalize(c.fe);
+        }
+        if let Some(writer) = c.emit_clif.as_mut() {
+            let mut writer = writer.lock().unwrap();
+            writeln!(writer, "=== grow_region_writes ===\n{}", ctx.func.display()).unwrap();
         }
         c.module.define_function(func_id, &mut ctx).unwrap();
         c.module.clear_context(&mut ctx);
@@ -1865,4 +2090,65 @@ pub fn compile<'a>(
         time_fmts: c.time_fmts,
         standing_procs: c.standing_procs,
     })
+}
+
+/// Read the 64 bits from the dynamic bit offset `bit` of the `nwords` words at `src`.
+///
+/// Bits past the last word are undefined, so the caller masks or ignores them.
+pub(super) fn emit_load_bits(
+    b: &mut FunctionBuilder,
+    src: Value,
+    nwords: u32,
+    bit: Value,
+) -> Value {
+    let word = b.ins().ushr_imm_u(bit, 6);
+    let shift = b.ins().band_imm_u(bit, 63);
+    let next = b.ins().iadd_imm_u(word, 1);
+    let last = b.ins().iconst(I64, i64::from(nwords - 1));
+    let next = b.ins().umin(next, last);
+
+    let lo_addr = b.ins().ishl_imm_u(word, 3);
+    let lo_addr = b.ins().iadd(src, lo_addr);
+    let lo = b.ins().load(I64, mem(), lo_addr, 0);
+    let hi_addr = b.ins().ishl_imm_u(next, 3);
+    let hi_addr = b.ins().iadd(src, hi_addr);
+    let hi = b.ins().load(I64, mem(), hi_addr, 0);
+
+    // `hi << (64 - shift)`, split in two so that a zero shift gives zero instead of `hi`.
+    let lo = b.ins().ushr(lo, shift);
+    let hi = b.ins().ishl_imm_u(hi, 1);
+    let inv = b.ins().bxor_imm_u(shift, 63);
+    let hi = b.ins().ishl(hi, inv);
+    b.ins().bor(lo, hi)
+}
+
+/// Copy the `nwords` words that start at the dynamic bit offset `rel` of the `src_nwords` words at
+/// `src` to the words at `dst`.
+fn emit_copy_bits(
+    b: &mut FunctionBuilder,
+    dst: Value,
+    src: Value,
+    src_nwords: u32,
+    rel: Value,
+    nwords: Value,
+) {
+    // nwords >= 1, so this is a `do { ... } while ()` loop.
+    let loop_bb = b.create_block();
+    let post_bb = b.create_block();
+    let i = b.append_block_param(loop_bb, I64);
+    let zero = b.ins().iconst(I64, 0);
+    b.ins().jump(loop_bb, &[zero.into()]);
+
+    b.switch_to_block(loop_bb);
+    let off = b.ins().ishl_imm_u(i, 6);
+    let bit = b.ins().iadd(rel, off);
+    let word = emit_load_bits(b, src, src_nwords, bit);
+    let dst_off = b.ins().ishl_imm_u(i, 3);
+    let dst_addr = b.ins().iadd(dst, dst_off);
+    b.ins().store(mem(), word, dst_addr, 0);
+    let next = b.ins().iadd_imm_u(i, 1);
+    let more = b.ins().icmp(IntCC::UnsignedLessThan, next, nwords);
+    b.ins().brif(more, loop_bb, &[next.into()], post_bb, &[]);
+
+    b.switch_to_block(post_bb);
 }

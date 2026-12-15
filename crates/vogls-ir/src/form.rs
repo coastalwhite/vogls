@@ -430,6 +430,19 @@ fn check_instruction(
             FailReason::assert_size(VSIZE_32, gl.vars.size(*offset))?;
             FailReason::assert_size(gl.vars.size(*dst), gl.vars.size(*src))?;
         }
+        I::ScheduleDrive(dst, signal, src, offset, _, region) => {
+            assert!(
+                region.accepts_scheduled_drives(),
+                "drive scheduled into {region:?}"
+            );
+            FailReason::assert_mode(gl.signals[*signal].mode, src.mode())?;
+            FailReason::assert_mode(LogicMode::TwoValue, dst.mode())?;
+            FailReason::assert_size(SCALAR_VSIZE, gl.vars.size(*dst))?;
+            if let Offset::Variable(offset) = offset {
+                // A signed 32-bit offset.
+                FailReason::assert_size(VSIZE_32, gl.vars.size(*offset))?;
+            }
+        }
         I::BlockArg(..) => {}
     }
 

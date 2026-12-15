@@ -21,6 +21,7 @@ mod poke;
 pub mod profile;
 mod real;
 mod reg;
+mod region_write;
 mod rtype_binary;
 mod rtype_unary;
 mod set;
@@ -53,6 +54,7 @@ pub use load::*;
 pub use load_imm::*;
 pub use poke::*;
 pub use real::*;
+pub use region_write::*;
 pub use rtype_binary::*;
 pub use rtype_unary::*;
 pub use set::*;
@@ -512,6 +514,13 @@ opcodes![
     SetLastUpdateTime,
     PushTransaction,
     PushTransactionSlot,
+    RegionWriteTv,
+    RegionWriteFv,
+    RegionWriteTvRelative,
+    RegionWriteFvRelative,
+    RegionWriteTvRelativeVarBounds,
+    RegionWriteFvRelativeVarBounds,
+    RegionWriteHeap,
     Stats,
 ];
 
@@ -601,6 +610,51 @@ impl<const NBITS: usize> InlineAddrOffset<NBITS> {
 impl<const NBITS: usize> fmt::Display for InlineAddrOffset<NBITS> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// An unsigned immediate of `NBITS` bits that is encoded in the instruction when it fits.
+///
+/// The all-ones value marks an immediate that does not fit, which is then stored in an additional
+/// slot instead.
+#[derive(Clone, Copy)]
+pub struct UnsignedImmediate<const NBITS: usize>(u32);
+
+impl<const NBITS: usize> UnsignedImmediate<NBITS> {
+    const OUT_OF_LINE: u32 = 1u32.unbounded_shl(NBITS as u32).wrapping_sub(1);
+
+    pub fn new(value: u32) -> Self {
+        const { assert!(NBITS >= 1 && NBITS < 32) };
+        Self(value.min(Self::OUT_OF_LINE))
+    }
+
+    #[inline(always)]
+    pub fn new_masked(v: u32) -> Self {
+        Self(v & Self::OUT_OF_LINE)
+    }
+
+    pub fn encode(self) -> u32 {
+        self.0
+    }
+
+    #[inline(always)]
+    pub fn is_inline(self) -> bool {
+        self.0 != Self::OUT_OF_LINE
+    }
+
+    #[inline(always)]
+    pub fn get(self, slot: Bytecode) -> u32 {
+        if self.is_inline() { self.0 } else { slot.0 }
+    }
+}
+
+impl<const NBITS: usize> fmt::Display for UnsignedImmediate<NBITS> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_inline() {
+            fmt::Display::fmt(&self.0, f)
+        } else {
+            f.write_str("[slot]")
+        }
     }
 }
 
@@ -1055,7 +1109,12 @@ impl Design {
                 cldctx.stats.events += 1;
                 Some(entry)
             }
-            None => schedule_advance(&mut state.schedule, &mut state.runtime, &mut cldctx),
+            None => schedule_advance(
+                &mut state.schedule,
+                &mut state.runtime,
+                &mut listeners,
+                &mut cldctx,
+            ),
         };
         let Some(entry) = entry else {
             return cldctx.error.map_or(Ok(()), Err);
@@ -1147,7 +1206,12 @@ impl Design {
                     cldctx.stats.events += 1;
                     Some(entry)
                 }
-                None => schedule_advance(&mut state.schedule, &mut state.runtime, &mut cldctx),
+                None => schedule_advance(
+                    &mut state.schedule,
+                    &mut state.runtime,
+                    &mut state.listeners,
+                    &mut cldctx,
+                ),
             };
             let Some(entry) = entry else {
                 return cldctx.error.map_or(Ok(()), Err);
@@ -1306,20 +1370,34 @@ pub fn decode_bytecode_u64(slots: &[Bytecode]) -> u64 {
 fn schedule_advance(
     schedule: &mut Schedule,
     state: &mut RuntimeState,
+    listeners: &mut BytecodeListeners,
     cldctx: &mut ColdContext<'_>,
 ) -> Option<InstructionPtr> {
-    let max_time = cldctx.max_time;
-    let plugins = &mut *cldctx.plugins;
-    let txs = &mut *cldctx.txs;
-    let txs_out = &mut cldctx.txs_out;
-    let advance = schedule.advance(state.time, max_time, || {
-        if !plugins.is_empty() {
-            let txs_slice = txs.drain(txs_out);
-            for plugin in plugins.iter_mut() {
-                plugin.timestep(state, txs_slice);
+    let (time, max_time) = (state.time, cldctx.max_time);
+    let advance = schedule.advance(
+        &mut (&mut *state, &mut *listeners, &mut *cldctx),
+        time,
+        max_time,
+        |(state, listeners, cldctx), schedule, index| {
+            cldctx.watchers.layout().commit_region_writes(
+                index,
+                &mut state.heap.0,
+                listeners,
+                schedule,
+                &mut state.last_active_time,
+                state.time,
+                cldctx.txs,
+            );
+        },
+        |(state, _, cldctx)| {
+            if !cldctx.plugins.is_empty() {
+                let txs_slice = cldctx.txs.drain(&mut cldctx.txs_out);
+                for plugin in cldctx.plugins.iter_mut() {
+                    plugin.timestep(state, txs_slice);
+                }
             }
-        }
-    });
+        },
+    );
 
     match advance {
         Advance::Region => {}

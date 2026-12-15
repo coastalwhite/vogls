@@ -790,9 +790,18 @@ fn constant_propagate_instruction(
             }
             not_constant!(dst);
         }
-        I::Drive(_, _, _, Offset::Constant(_), _) => PropagateResult { replace: false },
-        I::Drive(dst, signal, src, Offset::Variable(offset), bounds) => {
+        I::Drive(_, _, _, Offset::Constant(_), _)
+        | I::ScheduleDrive(_, _, _, Offset::Constant(_), _, _) => {
+            PropagateResult { replace: false }
+        }
+        I::Drive(dst, signal, src, Offset::Variable(offset), bounds)
+        | I::ScheduleDrive(dst, signal, src, Offset::Variable(offset), bounds, _) => {
             let (dst, signal, src, bounds) = (*dst, *signal, *src, *bounds);
+            let region = match i {
+                I::ScheduleDrive(.., region) => Some(*region),
+                _ => None,
+            };
+            let dst_size = vars.size(dst);
 
             if let SignalBounds::Variable {
                 offset: bounds_offset,
@@ -805,11 +814,12 @@ fn constant_propagate_instruction(
                     .and_then(|lsb| SignalSlice::from_width(lsb, bit_length))
                     .filter(|bounds| bounds.overlaps(SignalSlice::with_end(signals[signal].size)))
                 else {
-                    additional.push(I::Constant(dst, Bits::new_zeroed(vars.size(dst))));
+                    additional.push(I::Constant(dst, Bits::new_zeroed(dst_size)));
                     return PropagateResult { replace: true };
                 };
 
-                additional.push(I::Drive(
+                additional.push(I::drive_in(
+                    region,
                     dst,
                     signal,
                     src,
@@ -839,13 +849,14 @@ fn constant_propagate_instruction(
 
                         let Some((written, _)) = written else {
                             // The write is entirely out-of-bounds, so nothing is driven.
-                            additional.push(I::Constant(dst, Bits::new_zeroed(src_size)));
+                            additional.push(I::Constant(dst, Bits::new_zeroed(dst_size)));
                             return PropagateResult { replace: true };
                         };
 
                         if written.width() == src_size {
                             // Entire drive is in-bounds.
-                            additional.push(I::Drive(
+                            additional.push(I::drive_in(
+                                region,
                                 dst,
                                 signal,
                                 src,
