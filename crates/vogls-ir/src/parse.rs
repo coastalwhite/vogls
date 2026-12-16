@@ -506,7 +506,7 @@ fn parse_process<'a>(
                 },
                 I::LastUpdateTime(..) => unreachable!(),
                 I::Probe(..) => unreachable!(),
-                I::Drive(_, _, src, _, _) => {
+                I::Drive(_, _, src, _, _) | I::ScheduleDrive(_, _, src, ..) => {
                     if let VarSize::Resolved(_, src_size) = symbols.var_sizes[&src.identifier()] {
                         symbols
                             .var_sizes
@@ -514,7 +514,6 @@ fn parse_process<'a>(
                         num_unresolved_vars -= 1;
                     }
                 }
-                I::ScheduleDrive(..) => unreachable!(),
                 I::BlockArg(..) => unreachable!(),
             }
         }
@@ -928,13 +927,6 @@ fn parse_instr<'a>(
             let region = iname
                 .strip_prefix("drv.")
                 .map(|r| Region::from_name(r).unwrap());
-            if region.is_some() {
-                symbols.var_sizes.insert(
-                    dst.identifier(),
-                    VarSize::Resolved(LogicMode::TwoValue, SCALAR_VSIZE),
-                );
-            }
-
             c.trim_cursor();
             let signal = parse_signal(c, symbols)?;
 

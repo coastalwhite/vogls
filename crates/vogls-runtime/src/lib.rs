@@ -13,6 +13,7 @@ pub mod random;
 pub mod readmem;
 pub mod region_writes;
 pub mod schedule;
+pub mod schedule_flags;
 pub mod state;
 pub mod transactions;
 pub mod watch;

@@ -10,6 +10,7 @@ use vogls_ir::{
     SignalSlice, UnaryOp, VSIZE_64, VariableKey, VariableMap, WatchEdge,
 };
 use vogls_runtime::RtSignalKey;
+use vogls_runtime::schedule_flags::ScheduleFlags;
 use vogls_runtime::watch::WatchLayout;
 use vogls_utils::{VgHashMap, VgHashSet};
 
@@ -2053,171 +2054,6 @@ fn lower_instruction(
 
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T2);
         }
-        I::ScheduleDrive(_dst, signal, src, offset, bounds, region) => {
-            // Temporary Register Allocation:
-            // T0:    RS   (ADDR / VAL / SPC)
-            // T1:    RS   (VAL)
-            // T2:    ROFF (VAL / SPC), then the condition to skip the write
-            // T3:    ROFF (VAL)
-            // T4:    RLB  (VAL / SPC), then the condition to skip the write
-            // T5:    RLB  (VAL)
-            //
-            // The dummy `dst` is never read, so it is not written.
-
-            let src_size = gl.vars.size(*src);
-            let signal_size = gl.signals[*signal].size;
-            let rt_signal = io_signals[signal];
-            let rs = to_reg(
-                bce,
-                *src,
-                &gl.vars,
-                assignment[src],
-                stack_offsets,
-                T0,
-                false,
-            );
-
-            let offset = match offset {
-                Offset::Constant(offset) => {
-                    match SixBitSize::from_vector_size(src_size) {
-                        Some(size) => {
-                            bce.region_write(src.mode(), rs, size, *region, rt_signal, *offset)
-                        }
-                        None => bce.region_write_heap(
-                            src.mode(),
-                            rs,
-                            rs,
-                            rs,
-                            super::RegionWriteHeapKind::Constant,
-                            *region,
-                            rt_signal,
-                            src_size,
-                            [*offset, 0],
-                        ),
-                    }
-                    return;
-                }
-                Offset::Variable(offset) => *offset,
-            };
-
-            // Constant bounds are clipped to the signal here. Bounds outside of the signal never
-            // write anything.
-            let const_bounds = match bounds {
-                SignalBounds::Constant(bounds) => {
-                    if bounds.lsb() >= signal_size.get() {
-                        return;
-                    }
-                    Some((bounds.lsb(), bounds.msb().min(signal_size.get() - 1)))
-                }
-                SignalBounds::Variable { .. } => None,
-            };
-
-            // An `x` or `z` in the offset or the bounds offset writes nothing.
-            let mut skip_cond: Option<Reg> = None;
-            let mut roff = to_reg(
-                bce,
-                offset,
-                &gl.vars,
-                assignment[&offset],
-                stack_offsets,
-                T2,
-                false,
-            );
-            if offset.mode().is_four_value() {
-                let offset_size = SixBitSize::from_vector_size(gl.vars.size(offset)).unwrap();
-                let (roffspc, roffval) = roff.to_spc_and_val();
-                bce.contains_special(T2, roffspc, offset_size);
-                skip_cond = Some(T2);
-                roff = roffval;
-            }
-            let mut rlb = T4;
-            if let SignalBounds::Variable {
-                offset: bounds_offset,
-                ..
-            } = bounds
-            {
-                rlb = to_reg(
-                    bce,
-                    *bounds_offset,
-                    &gl.vars,
-                    assignment[bounds_offset],
-                    stack_offsets,
-                    T4,
-                    false,
-                );
-                if bounds_offset.mode().is_four_value() {
-                    let size = SixBitSize::from_vector_size(gl.vars.size(*bounds_offset)).unwrap();
-                    let (rlbspc, rlbval) = rlb.to_spc_and_val();
-                    bce.contains_special(T4, rlbspc, size);
-                    if let Some(rcond) = skip_cond {
-                        bce.or(T4, T4, rcond);
-                    }
-                    skip_cond = Some(T4);
-                    rlb = rlbval;
-                }
-            }
-            let branch = skip_cond.map(|rcond| {
-                let at = bce.data.len();
-                bce.panic();
-                (rcond, at)
-            });
-
-            match (SixBitSize::from_vector_size(src_size), bounds, const_bounds) {
-                (Some(size), _, Some((lower, upper))) => bce.region_write_rel(
-                    src.mode(),
-                    rs,
-                    roff,
-                    size,
-                    *region,
-                    rt_signal,
-                    lower,
-                    upper,
-                ),
-                (Some(size), SignalBounds::Variable { bit_length, .. }, None) => bce
-                    .region_write_rel_varbounds(
-                        src.mode(),
-                        rs,
-                        roff,
-                        rlb,
-                        size,
-                        *region,
-                        rt_signal,
-                        *bit_length,
-                        signal_size,
-                    ),
-                (None, _, Some((lower, upper))) => bce.region_write_heap(
-                    src.mode(),
-                    rs,
-                    roff,
-                    rlb,
-                    super::RegionWriteHeapKind::Relative,
-                    *region,
-                    rt_signal,
-                    src_size,
-                    [lower, upper],
-                ),
-                (None, SignalBounds::Variable { bit_length, .. }, None) => bce.region_write_heap(
-                    src.mode(),
-                    rs,
-                    roff,
-                    rlb,
-                    super::RegionWriteHeapKind::RelativeVarBounds,
-                    *region,
-                    rt_signal,
-                    src_size,
-                    [bit_length.get(), signal_size.get()],
-                ),
-                (_, SignalBounds::Constant(_), None) => unreachable!(),
-            }
-
-            if let Some((rcond, at)) = branch {
-                bce.data[at] = BranchTrue {
-                    rcond,
-                    imm: SignedImmediate::new((bce.data.len() - at) as i64 - 1).unwrap(),
-                }
-                .encode();
-            }
-        }
         I::LastUpdateTime(dst, signal) => {
             // Temporary Register Allocation:
             // T0:    RD  (ADDR / VAL / SPC)
@@ -2512,7 +2348,15 @@ fn lower_instruction(
 
             store_back(bce, &gl.vars, stack_offsets, *dst, dslot, rd, T3);
         }
-        I::Drive(dst, signal, src, Offset::Constant(partial), _) => {
+        I::Drive(dst, signal, src, Offset::Constant(partial), _)
+        | I::ScheduleDrive(dst, signal, src, Offset::Constant(partial), _, _) => {
+            // A scheduled drive drives the shadow of the signal for its region instead, which
+            // nothing watches, and then schedules a write of the bits it has changed there.
+            let scheduled = instr.scheduled_region().map(|region| {
+                let rt_signal = io_signals[signal];
+                (region, rt_signal, watch_layout.schedule_flags(rt_signal))
+            });
+
             // Temporary Register Allocation:
             // T0:    RS       (ADDR / VAL / SPC)
             // T1:    RS       (VAL)
@@ -2545,9 +2389,10 @@ fn lower_instruction(
             let signal_size = gl.signals[*signal].size;
             let src_size = gl.vars.size(*src);
 
-            let signal_addr = signal_address(*signal, signals, io_signals);
+            let signal_addr = drive_address(gl, *signal, signals, io_signals, scheduled);
+            let watchers = watch_map.map().get(signal).filter(|_| scheduled.is_none());
 
-            if let Some(watcher_range) = watch_map.map().get(signal) {
+            if let Some(watcher_range) = watchers {
                 let watchers = watch_map.watchers();
                 let mut range_offset = 0;
                 for slice in vogls_utils::IterSliceContinguous::new(
@@ -2732,8 +2577,11 @@ fn lower_instruction(
             }
 
             let rt_signal = io_signals[signal];
-            let lupdt_index = lupdt_indexes.get(&rt_signal).copied();
-            let plugin_rt_index = (options.has_plugins
+            // Only the commit of a scheduled write updates the signal.
+            let is_update = scheduled.is_none();
+            let lupdt_index = lupdt_indexes.get(&rt_signal).copied().filter(|_| is_update);
+            let plugin_rt_index = (is_update
+                && options.has_plugins
                 && gl.signals[*signal].flags.contains(SignalFlags::EXT_PROBE))
             .then_some(rt_signal);
             let drive_slice = SignalSlice::from_width(*partial, src_size).unwrap();
@@ -2754,7 +2602,7 @@ fn lower_instruction(
             if let Some(rt_signal) = plugin_rt_index {
                 bce.push_transaction(mask_any, rt_signal);
             }
-            if let Some(watcher_range) = watch_map.map().get(signal) {
+            if let Some(watcher_range) = watchers {
                 let watchers = watch_map.watchers();
                 let mut range_offset = 0;
                 for slice in vogls_utils::IterSliceContinguous::new(
@@ -2796,8 +2644,25 @@ fn lower_instruction(
                     }
                 }
             }
+
+            if let Some((region, rt_signal, flags)) = scheduled {
+                let rcond = scheduled_write_condition(bce, flags, mask_any, SCRATCH2);
+                if flags.whole() {
+                    bce.region_tx(rcond, region, rt_signal);
+                } else {
+                    bce.region_tx_partial(rcond, region, rt_signal, *partial, src_size);
+                }
+            }
         }
-        I::Drive(dst, signal, src, Offset::Variable(partial), bounds) => {
+        I::Drive(dst, signal, src, Offset::Variable(partial), bounds)
+        | I::ScheduleDrive(dst, signal, src, Offset::Variable(partial), bounds, _) => {
+            // A scheduled drive drives the shadow of the signal for its region instead, which
+            // nothing watches, and then schedules a write of the bits it has changed there.
+            let scheduled = instr.scheduled_region().map(|region| {
+                let rt_signal = io_signals[signal];
+                (region, rt_signal, watch_layout.schedule_flags(rt_signal))
+            });
+
             // Temporary Register Allocation:
             // T0:    RS       (ADDR / VAL / SPC)
             // T1:    RS       (VAL)
@@ -2818,8 +2683,8 @@ fn lower_instruction(
             let signal_size = gl.signals[*signal].size;
             let src_size = gl.vars.size(*src);
 
-            let signal_addr = signal_address(*signal, signals, io_signals);
-            let watchers = watch_map.map().get(signal);
+            let signal_addr = drive_address(gl, *signal, signals, io_signals, scheduled);
+            let watchers = watch_map.map().get(signal).filter(|_| scheduled.is_none());
 
             let base_addr = signal_addr;
             let base_size = signal_size;
@@ -2917,12 +2782,13 @@ fn lower_instruction(
             // The `rd` may clobber the `rpartial`, but we still need the `rpartial` if we have
             // watchers. The wake checks also use `T2` as scratch, which is the backup register
             // of `rpartial`. `T3` is free here: `rbounds_offset` has been consumed above.
-            if watchers.is_some() && (rd == rpartial || rpartial == T2) {
+            let schedules_slice = scheduled.is_some_and(|(_, _, flags)| !flags.whole());
+            if (watchers.is_some() || schedules_slice) && (rd == rpartial || rpartial == T2) {
                 bce.copy(T3, rpartial);
                 rpartial = T3;
             }
 
-            if let Some(watcher_range) = watch_map.map().get(signal) {
+            if let Some(watcher_range) = watchers {
                 let watchers = watch_map.watchers();
                 let mut range_offset = 0;
                 for slice in vogls_utils::IterSliceContinguous::new(
@@ -3093,8 +2959,11 @@ fn lower_instruction(
             }
 
             let rt_signal = io_signals[signal];
-            let lupdt_index = lupdt_indexes.get(&rt_signal).copied();
-            let plugin_rt_index = (options.has_plugins
+            // Only the commit of a scheduled write updates the signal.
+            let is_update = scheduled.is_none();
+            let lupdt_index = lupdt_indexes.get(&rt_signal).copied().filter(|_| is_update);
+            let plugin_rt_index = (is_update
+                && options.has_plugins
                 && gl.signals[*signal].flags.contains(SignalFlags::EXT_PROBE))
             .then_some(rt_signal);
 
@@ -3154,6 +3023,35 @@ fn lower_instruction(
                             bce.wake(SCRATCH2, 0, SixBitSize::N64, start, end);
                         }
                     }
+                }
+            }
+
+            if let Some((region, rt_signal, flags)) = scheduled {
+                let rcond = scheduled_write_condition(bce, flags, mask_any, SCRATCH2);
+                // Constant bounds are clipped to the signal here. Bounds outside of the signal
+                // never write anything.
+                match bounds {
+                    // The whole signal is written as soon as any of its bits changed.
+                    _ if flags.whole() => bce.region_tx(rcond, region, rt_signal),
+                    SignalBounds::Constant(bounds) if bounds.lsb() >= signal_size.get() => {}
+                    SignalBounds::Constant(bounds) => bce.region_tx_var(
+                        rcond,
+                        rpartial,
+                        region,
+                        rt_signal,
+                        src_size,
+                        bounds.lsb()..=bounds.msb().min(signal_size.get() - 1),
+                    ),
+                    SignalBounds::Variable { bit_length, .. } => bce.region_tx_var_bounds(
+                        rcond,
+                        rpartial,
+                        LOWER_BOUND_SCRATCH,
+                        region,
+                        rt_signal,
+                        src_size,
+                        *bit_length,
+                        signal_size,
+                    ),
                 }
             }
 
@@ -3648,7 +3546,38 @@ fn convert_intrinsic(
     }
 }
 
-/// Load the lower bound `offset` into `rd`.
+fn drive_address(
+    gl: &GlobalContext,
+    signal: SignalKey,
+    signals: &[HeapRef],
+    io_signals: &VgHashMap<SignalKey, RtSignalKey>,
+    scheduled: Option<(vogls_ir::Region, RtSignalKey, ScheduleFlags)>,
+) -> u64 {
+    let address = signal_address(signal, signals, io_signals);
+    match scheduled {
+        None => address,
+        Some((region, _, flags)) => {
+            let signal = &gl.signals[signal];
+            let index = flags.shadow_index(region);
+            HeapBuilder::shadow_offset(signal.mode, signal.size, address, index)
+        }
+    }
+}
+
+fn scheduled_write_condition(
+    bce: &mut BytecodeEncoder,
+    flags: ScheduleFlags,
+    mask_any: Reg,
+    scratch: Reg,
+) -> Reg {
+    if flags.mirrors() {
+        mask_any
+    } else {
+        bce.load_u64(scratch, 1);
+        scratch
+    }
+}
+
 fn load_lower_bound(bce: &mut BytecodeEncoder, rd: Reg, offset: Reg) {
     if rd != offset {
         bce.copy(rd, offset);

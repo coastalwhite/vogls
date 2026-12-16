@@ -1,0 +1,30 @@
+// vogls: verify-stdout
+signal[tv] s: 8
+signal[tv] wide: 100
+
+proc other {
+*TR0:
+    %a = tv.const 8'h11
+    %_1 = drv.inactive $s, %a
+    %b = tv.const 8'h22
+    %_2 = drv.nba $s, %b
+    %c = tv.const 100'h3_0000_0000_0000_0000_0000_0033
+    %_3 = drv.inactive $wide, %c
+    %d = tv.const 100'h4_0000_0000_0000_0000_0000_0044
+    %_4 = drv.nba $wide, %d
+    halt
+}
+
+proc other {
+*TR0:
+    %v = prb $s
+    %_5 = vogls.display "s = {}\n", %v
+    watch [$s], <TR0>
+}
+
+proc other {
+*TR0:
+    %v = prb $wide
+    %_6 = vogls.display "wide = {}\n", %v
+    watch [$wide], <TR0>
+}

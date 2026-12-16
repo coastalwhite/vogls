@@ -2,7 +2,7 @@ use std::mem::offset_of;
 
 use vogls_utils::{FfiBoxSlice, FfiRing, FfiVec};
 
-use crate::region_writes::RegionWriteTable;
+use crate::region_writes::RegionWrite;
 
 /// The event schedule shared by the bytecode and CLIF backends.
 ///
@@ -61,7 +61,8 @@ pub struct Schedule<E: Copy> {
 #[repr(C)]
 pub struct RegionEvents<E> {
     pub events: FfiVec<E>,
-    pub writes: RegionWriteTable,
+    /// The writes scheduled into the region, in the order they were scheduled.
+    pub writes: FfiVec<RegionWrite>,
 }
 
 impl<E> RegionEvents<E> {
@@ -86,7 +87,7 @@ impl<E> Default for RegionEvents<E> {
     fn default() -> Self {
         Self {
             events: FfiVec::new(),
-            writes: RegionWriteTable::default(),
+            writes: FfiVec::new(),
         }
     }
 }

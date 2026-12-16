@@ -7,6 +7,8 @@ use vogls_bits::load::load_partial_u64;
 use vogls_bits::store::store_partial_u64;
 use vogls_ir::{Bits, INTEGER_VSIZE, LogicMode, SCALAR_VSIZE, TIME_VSIZE, VectorSize};
 
+use crate::HeapAlignment;
+
 #[derive(Default)]
 pub struct HeapBuilder {
     top: usize,
@@ -26,20 +28,33 @@ impl HeapBuilder {
         }
     }
 
+    #[inline(always)]
+    pub fn shadow_offset(mode: LogicMode, size: VectorSize, offset: u64, index: u32) -> u64 {
+        let physical_bits = HeapAlignment::num_phys_bits(size, mode);
+        offset + (u64::from(index) + 1) * u64::from(physical_bits.get())
+    }
+
+    pub fn claim_with_shadows(
+        &mut self,
+        mode: LogicMode,
+        size: VectorSize,
+        num_shadows: u32,
+    ) -> HeapRef {
+        let signal = self.claim(mode, size);
+        for index in 0..num_shadows {
+            let shadow = self.claim(mode, size);
+            assert_eq!(
+                shadow.offset.bit_offset as u64,
+                Self::shadow_offset(mode, size, signal.offset.bit_offset as u64, index),
+            );
+        }
+        signal
+    }
+
     pub fn claim(&mut self, mode: LogicMode, size: VectorSize) -> HeapRef {
-        let (bit_alignment, bit_size) = match mode {
-            LogicMode::TwoValue => {
-                let nbits = size.get() as usize;
-                let alignment = nbits.min(64).next_power_of_two();
-                (alignment, nbits.next_multiple_of(alignment))
-            }
-            LogicMode::FourValue if size.get() <= 16 => {
-                let nbits = 2 * size.get() as usize;
-                let alignment = nbits.next_power_of_two();
-                (alignment, nbits.next_multiple_of(alignment))
-            }
-            LogicMode::FourValue => (64, 2 * (size.get() as usize).next_multiple_of(64)),
-        };
+        let alignment = HeapAlignment::new(size, mode);
+        let bit_alignment = 1usize << (alignment as u32);
+        let bit_size = HeapAlignment::num_phys_bits(size, mode).get() as usize;
 
         self.padding += self.top.next_multiple_of(bit_alignment) - self.top;
         self.top = self.top.next_multiple_of(bit_alignment);

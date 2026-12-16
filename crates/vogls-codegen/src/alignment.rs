@@ -55,6 +55,27 @@ impl HeapAlignment {
     }
 
     #[inline(always)]
+    pub fn num_phys_bits(bit_length: VectorSize, mode: LogicMode) -> VectorSize {
+        debug_assert!(mode.is_two_value() || bit_length.get().checked_mul(2).is_some());
+        let plane = Self::num_plane_bits(bit_length).get();
+        let bits = match mode {
+            LogicMode::TwoValue => plane,
+            LogicMode::FourValue => plane * 2,
+        };
+        debug_assert!(Self::new(bit_length, mode).is_aligned(u64::from(bits)));
+        VectorSize::new(bits).unwrap()
+    }
+
+    #[inline(always)]
+    pub fn num_plane_bits(bit_length: VectorSize) -> VectorSize {
+        let bits = bit_length.get();
+        // mask = min(bits, 64).next_power_of_two() - 1
+        // (bits - 1).min(63) is in 0..=63, so its leading zeros are in 26..=32.
+        let mask = 63u32 >> ((bits - 1).min(63).leading_zeros() - 26);
+        VectorSize::new((bits + mask) & !mask).unwrap()
+    }
+
+    #[inline(always)]
     pub fn spc_offset_to_val_offset(size: VectorSize, spc_offset: u64) -> u64 {
         if size.get() > 32 {
             spc_offset + (size.get() as u64).next_multiple_of(64)
