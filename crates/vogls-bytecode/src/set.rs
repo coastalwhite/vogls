@@ -1626,8 +1626,17 @@ fn set_heap_wide<const FOUR_VALUE: bool>(
     cldctx: &mut ColdContext,
 ) {
     let src_num_words = size.get().div_ceil(64) as usize;
-    let base_num_words = base_size.get().div_ceil(64) as usize;
     let num_planes = if FOUR_VALUE { 2 } else { 1 };
+
+    // A signal of at most a word does not start at a word, so the planes are addressed from the
+    // word that `base` lies in.
+    let base_bit = base % 64;
+    let base_num_bits = if FOUR_VALUE {
+        HeapAlignment::spc_offset_to_val_offset(base_spread, base_bit) + u64::from(base_size.get())
+    } else {
+        base_bit + u64::from(base_size.get())
+    };
+    let base_num_words = base_num_bits.div_ceil(64) as usize;
 
     let (clip_start, clip_end) = (*clip.start(), *clip.end());
     debug_assert!(clip_start <= clip_end);
@@ -1648,26 +1657,27 @@ fn set_heap_wide<const FOUR_VALUE: bool>(
 
     let dst = state.heap.get_mut_u64_slice(
         HeapOffset {
-            bit_offset: base as usize,
+            bit_offset: (base - base_bit) as usize,
         },
-        base_num_words * num_planes,
+        base_num_words,
     );
 
     let set_planes = |update_mask: &mut [u64], dst: &mut [u64], src: &[u64], offset: u64, size| {
         let src_num_words = src.len() / num_planes;
+        let offset = base_bit + offset;
+        let clip_start = base_bit + u64::from(clip_start);
         set_with_mask(
             update_mask,
             dst,
             &src[..src_num_words],
             offset,
             size,
-            u64::from(clip_start),
+            clip_start,
             clip_size,
         );
         if FOUR_VALUE {
             let val_offset = HeapAlignment::spc_offset_to_val_offset(base_spread, offset);
-            let val_clip_start =
-                HeapAlignment::spc_offset_to_val_offset(base_spread, u64::from(clip_start));
+            let val_clip_start = HeapAlignment::spc_offset_to_val_offset(base_spread, clip_start);
             set_with_mask(
                 update_mask,
                 dst,
