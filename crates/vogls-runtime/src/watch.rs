@@ -10,9 +10,10 @@ use vogls_ir::{SignalFlags, SignalSlice};
 use vogls_utils::VgHashMap;
 
 use crate::RtSignalKey;
-use crate::commit::{WriteTx, commit};
+use crate::commit::{WriteTx, commit, commit_scheduled};
 use crate::poke::{PokeCondition, PokeEdge};
 use crate::schedule::Schedule;
+use crate::schedule_flags::ScheduleFlags;
 use crate::state::State;
 use crate::transactions::Transactions;
 
@@ -60,6 +61,8 @@ impl SiteFlags {
     pub const TRANSACTION: u32 = 1 << 4;
     /// Every watcher watches any change of the whole signal, so any update wakes all of them.
     pub const ALL_FULL_WATCH: u32 = 1 << 5;
+    /// Writes to the signal are scheduled into more than one region.
+    pub const SHADOW_PER_REGION: u32 = 1 << 6;
 
     #[inline(always)]
     pub fn contains(self, flag: u32) -> bool {
@@ -125,6 +128,8 @@ pub struct WatchLayout {
     pub(crate) conditions: Box<[PokeCondition]>,
     /// Each runtime signal as a commit sees it.
     pub(crate) sites: Box<[Site]>,
+    /// How the writes scheduled to each runtime signal are handled.
+    pub(crate) schedule_flags: Box<[ScheduleFlags]>,
     num_watches: u64,
 }
 
@@ -136,6 +141,7 @@ impl WatchLayout {
         signal_to_heap: &[HeapRef],
         signal_mode: &[LogicMode],
         lupdt_indexes: &VgHashMap<RtSignalKey, u64>,
+        schedule_flags: Vec<ScheduleFlags>,
         has_plugins: bool,
     ) -> (Self, Listening) {
         assert_eq!(signal_to_heap.len(), signal_mode.len());
@@ -199,6 +205,12 @@ impl WatchLayout {
             site.flags.0 |= SiteFlags::LAST_UPDATE;
             site.lupdt_index = index;
         }
+        assert_eq!(schedule_flags.len(), num_signals);
+        for (site, flags) in sites.iter_mut().zip(&schedule_flags) {
+            if flags.num_shadows() > 1 {
+                site.flags.0 |= SiteFlags::SHADOW_PER_REGION;
+            }
+        }
         // Plugins only see the updates of signals that are probed externally.
         if has_plugins {
             for (signal, rt_signal) in rt_signal_map {
@@ -217,6 +229,7 @@ impl WatchLayout {
         }
 
         let layout = Self {
+            schedule_flags: schedule_flags.into(),
             offsets: offsets.into(),
             entries: entries.into(),
             conditions: conditions.into(),
@@ -266,6 +279,12 @@ impl WatchLayout {
         &self.entries
     }
 
+    /// How the writes scheduled to `signal` are handled.
+    #[inline(always)]
+    pub fn schedule_flags(&self, signal: RtSignalKey) -> ScheduleFlags {
+        self.schedule_flags[signal.as_usize()]
+    }
+
     /// Commits the writes scheduled into the region at `index` of the `schedule`, in the order
     /// they were scheduled, and clears them.
     #[expect(clippy::too_many_arguments)]
@@ -282,12 +301,11 @@ impl WatchLayout {
         // Taken out of the schedule while the writes wake events into it, and put back to keep
         // its capacity.
         let mut writes = std::mem::take(&mut schedule.regions[index].writes);
-        writes.drain(|signal, write, spill| {
-            commit(
+        for &write in writes.as_slice() {
+            commit_scheduled(
                 self,
-                signal,
+                index,
                 write,
-                spill,
                 heap,
                 listeners,
                 schedule,
@@ -295,7 +313,8 @@ impl WatchLayout {
                 time,
                 txs,
             );
-        });
+        }
+        writes.clear();
         schedule.regions[index].writes = writes;
     }
 

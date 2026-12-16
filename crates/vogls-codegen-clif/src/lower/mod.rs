@@ -106,6 +106,8 @@ pub struct SignalInfo<'a> {
     pub signal_mode: &'a [LogicMode],
     /// `last_active_time` slot per signal that has a `LastUpdateTime` reader.
     pub lupdt_indexes: &'a VgHashMap<RtSignalKey, u64>,
+    /// How the writes scheduled to each signal are handled, indexed by `RtSignalKey::as_usize`.
+    pub schedule_flags: &'a [vogls_runtime::schedule_flags::ScheduleFlags],
 }
 
 impl SignalInfo<'_> {
@@ -328,6 +330,7 @@ struct Compiler<'a> {
     /// A `preserve_all` function that grows the `txs` of a region write table, so the hot path of
     /// a scheduled drive needs neither a call nor any saved registers.
     region_write_grow: Option<FuncId>,
+    watch_layout: WatchLayout,
 
     /// The IR's watch map, shared with the bytecode backend: it numbers every watch and groups
     /// them by signal, so neither backend invents its own idea of what a watch covers.
@@ -358,6 +361,7 @@ impl<'a> Compiler<'a> {
     fn new(
         num_plugins: usize,
         watch_map: WatchMap,
+        watch_layout: WatchLayout,
         gl: &'a GlobalContext,
         info: SignalInfo<'a>,
         heap_builder: &'a mut HeapBuilder,
@@ -399,6 +403,7 @@ impl<'a> Compiler<'a> {
             wait_region_grow: None,
             wait_time_grow: None,
             region_write_grow: None,
+            watch_layout,
             watch_map,
             num_plugins,
             dyn_fmt_strs: Vec::new(),
@@ -491,117 +496,42 @@ impl<'a> Compiler<'a> {
         self.module.declare_func_in_func(grow, b.func)
     }
 
-    /// Copy the `width` bits from bit `rel` of each of the `planes` planes at `src` (of
-    /// `src_nwords` words each) to the end of the `spill` of the region write table at
-    /// `region_index`, as [`RegionWrite::data`] expects spilled data. Returns the index of the
-    /// first copied word.
-    ///
-    /// [`RegionWrite::data`]: vogls_runtime::region_writes::RegionWrite::data
-    #[expect(clippy::too_many_arguments)]
-    pub(super) fn emit_region_write_spill(
-        &mut self,
-        b: &mut FunctionBuilder,
-        schedule: Value,
-        region_index: usize,
-        src: Value,
-        src_nwords: u32,
-        planes: u32,
-        rel: Value,
-        width: Value,
-    ) -> Value {
-        use vogls_runtime::region_writes::RegionWriteTable;
-        use vogls_runtime::schedule::RegionEvents;
-
-        // spill = &schedule->regions[region_index].writes.spill
-        let regions_base = b
-            .ins()
-            .load(self.ptr, mem(), schedule, layout::SCHED_REGIONS as i32);
-        let spill = b.ins().iadd_imm_u(
-            regions_base,
-            (region_index * layout::REGION_EVENTS_SIZE
-                + RegionEvents::<EventT>::WRITES_OFFSET
-                + RegionWriteTable::SPILL_OFFSET) as i64,
-        );
-
-        // Words per plane, and in total.
-        let nwords = b.ins().iadd_imm_u(width, 63);
-        let nwords = b.ins().ushr_imm_u(nwords, 6);
-        let total = b.ins().imul_imm_u(nwords, i64::from(planes));
-
-        // Grow until the words fit. Growing at least doubles the capacity.
-        let check_bb = b.create_block();
-        let grow_bb = b.create_block();
-        let copy_bb = b.create_block();
-        b.set_cold_block(grow_bb);
-        b.ins().jump(check_bb, &[]);
-
-        b.switch_to_block(check_bb);
-        let len = b
-            .ins()
-            .load(I64, mem(), spill, FfiVec::<u64>::LEN_OFFSET as i32);
-        let cap = b
-            .ins()
-            .load(I64, mem(), spill, FfiVec::<u64>::CAP_OFFSET as i32);
-        let end = b.ins().iadd(len, total);
-        let full = b.ins().icmp(IntCC::UnsignedGreaterThan, end, cap);
-        b.ins().brif(full, grow_bb, &[], copy_bb, &[]);
-
-        b.switch_to_block(grow_bb);
-        let grow_ref = self.region_write_grow_ref(b);
-        b.ins().call(grow_ref, &[spill]);
-        b.ins().jump(check_bb, &[]);
-
-        b.switch_to_block(copy_bb);
-        let words = b
-            .ins()
-            .load(self.ptr, mem(), spill, FfiVec::<u64>::PTR_OFFSET as i32);
-        let base = b.ins().ishl_imm_u(len, 3);
-        let dst = b.ins().iadd(words, base);
-        for plane in 0..planes {
-            let plane_src = b.ins().iadd_imm_u(src, i64::from(plane * src_nwords * 8));
-            let plane_dst = if plane == 0 {
-                dst
-            } else {
-                let off = b.ins().ishl_imm_u(nwords, 3);
-                b.ins().iadd(dst, off)
-            };
-            emit_copy_bits(b, plane_dst, plane_src, src_nwords, rel, nwords);
-        }
-        b.ins()
-            .store(mem(), end, spill, FfiVec::<u64>::LEN_OFFSET as i32);
-        len
-    }
-
     /// Append a [`RegionWrite`] to the region write table at `region_index` of the schedule.
     ///
     /// With spare capacity, this is all inline. A full table calls the `preserve_all` grow
     /// function in a cold block, which keeps the hot path free of a call and of saved registers.
     ///
+    /// With a `condition`, the write is only appended if the condition is not zero.
+    ///
     /// [`RegionWrite`]: vogls_runtime::region_writes::RegionWrite
-    #[expect(clippy::too_many_arguments)]
     pub(super) fn emit_region_write_push(
         &mut self,
         b: &mut FunctionBuilder,
         schedule: Value,
         region_index: usize,
-        data: Value,
         signal: RtSignalKey,
-        lsb: Value,
-        width: Value,
+        slice: Option<(Value, Value)>,
+        condition: Option<Value>,
     ) {
-        use vogls_ir::SignalSlice;
-        use vogls_runtime::region_writes::{RegionWrite, RegionWriteTable};
+        use vogls_runtime::region_writes::RegionWrite;
         use vogls_runtime::schedule::RegionEvents;
 
-        // txs = &schedule->regions[region_index].writes.txs
+        let done_bb = condition.map(|condition| {
+            let write_bb = b.create_block();
+            let done_bb = b.create_block();
+            b.ins().brif(condition, write_bb, &[], done_bb, &[]);
+            b.switch_to_block(write_bb);
+            done_bb
+        });
+
+        // txs = &schedule->regions[region_index].writes
         let regions_base = b
             .ins()
             .load(self.ptr, mem(), schedule, layout::SCHED_REGIONS as i32);
         let txs = b.ins().iadd_imm_u(
             regions_base,
-            (region_index * layout::REGION_EVENTS_SIZE
-                + RegionEvents::<EventT>::WRITES_OFFSET
-                + RegionWriteTable::TXS_OFFSET) as i64,
+            (region_index * layout::REGION_EVENTS_SIZE + RegionEvents::<EventT>::WRITES_OFFSET)
+                as i64,
         );
 
         let len = b
@@ -631,19 +561,24 @@ impl<'a> Compiler<'a> {
         );
         let off = b.ins().imul_imm_u(len, layout::REGION_WRITE_SIZE as i64);
         let elem = b.ins().iadd(data_ptr, off);
-        b.ins()
-            .store(mem(), data, elem, RegionWrite::DATA_OFFSET as i32);
         let signal = b.ins().iconst(I64, signal.to_bits() as i64);
         b.ins()
             .store(mem(), signal, elem, RegionWrite::SIGNAL_OFFSET as i32);
-        // The lsb of a `SignalSlice` is a `NonMaxU32`, which holds `lsb + 1`.
-        let lsb = b.ins().ireduce(types::I32, lsb);
-        let lsb = b.ins().iadd_imm_u(lsb, 1);
-        let slice_lsb = RegionWrite::SLICE_OFFSET + SignalSlice::LSB_OFFSET;
-        b.ins().store(mem(), lsb, elem, slice_lsb as i32);
-        let width = b.ins().ireduce(types::I32, width);
-        let slice_width = RegionWrite::SLICE_OFFSET + SignalSlice::WIDTH_OFFSET;
-        b.ins().store(mem(), width, elem, slice_width as i32);
+        // A zero width is a write of the whole signal.
+        let (lsb, width) = match slice {
+            Some((lsb, width)) => (
+                b.ins().ireduce(types::I32, lsb),
+                b.ins().ireduce(types::I32, width),
+            ),
+            None => {
+                let zero = b.ins().iconst(types::I32, 0);
+                (zero, zero)
+            }
+        };
+        b.ins()
+            .store(mem(), lsb, elem, RegionWrite::LSB_OFFSET as i32);
+        b.ins()
+            .store(mem(), width, elem, RegionWrite::WIDTH_OFFSET as i32);
         let new_len = b.ins().iadd_imm_u(len, 1);
         b.ins().store(
             mem(),
@@ -651,6 +586,11 @@ impl<'a> Compiler<'a> {
             txs,
             FfiVec::<RegionWrite>::LEN_OFFSET as i32,
         );
+
+        if let Some(done_bb) = done_bb {
+            b.ins().jump(done_bb, &[]);
+            b.switch_to_block(done_bb);
+        }
     }
 
     /// Schedule `event` at `time` on the future queue, then continue to the
@@ -1717,15 +1657,6 @@ fn maskvsbs(b: &mut FunctionBuilder, v: Value, size: SixBitSize) -> Value {
         b.ins().band_imm_u(v, size.mask(u64::MAX) as i64)
     }
 }
-/// [`maskvsbs`] for a `size` of 1 to 64 that is only known at runtime.
-fn maskv_dyn(b: &mut FunctionBuilder, v: Value, size: Value) -> Value {
-    let c64 = b.ins().iconst(I64, 64);
-    let shift = b.ins().isub(c64, size);
-    let ones = b.ins().iconst(I64, -1);
-    let mask = b.ins().ushr(ones, shift);
-    b.ins().band(v, mask)
-}
-
 fn ioff(b: &mut FunctionBuilder, _ptr: Type, base: Value, off: usize) -> Value {
     if off == 0 {
         base
@@ -1862,9 +1793,21 @@ pub fn compile<'a>(
     emit_clif: Option<Arc<Mutex<dyn io::Write + Send + Sync>>>,
     emit_disassembly: Option<Arc<Mutex<dyn io::Write + Send + Sync>>>,
 ) -> Result<Compiled, String> {
+    let watch_map = WatchMap::new(&gl.bbs);
+    let (watch_layout, listening) = WatchLayout::new(
+        gl,
+        &watch_map,
+        info.rt_signal_map,
+        info.signal_to_heap,
+        info.signal_mode,
+        info.lupdt_indexes,
+        info.schedule_flags.to_vec(),
+        num_plugins > 0,
+    );
     let mut c = Compiler::new(
         num_plugins,
-        WatchMap::new(&gl.bbs),
+        watch_map,
+        watch_layout,
         gl,
         info,
         heap_builder,
@@ -2065,15 +2008,6 @@ pub fn compile<'a>(
     }
     c.module.finalize_definitions().unwrap();
 
-    let (watch_layout, listening) = WatchLayout::new(
-        gl,
-        &c.watch_map,
-        c.info.rt_signal_map,
-        c.info.signal_to_heap,
-        c.info.signal_mode,
-        c.info.lupdt_indexes,
-        c.num_plugins > 0,
-    );
     // @NOTE: The watch map covers every block in the slot map, and some belong to no process.
     let watch_targets = (0..c.watch_map.num_watches())
         .map(|index| c.tr_funcs.get(&c.watch_map.watch_target(index)).copied())
@@ -2083,7 +2017,7 @@ pub fn compile<'a>(
         module: c.module,
         entry: c.entry,
         procs,
-        watch_layout,
+        watch_layout: c.watch_layout,
         listening,
         watch_targets,
         dyn_fmt_strs: c.dyn_fmt_strs,
@@ -2091,65 +2025,4 @@ pub fn compile<'a>(
         time_fmts: c.time_fmts,
         standing_procs: c.standing_procs,
     })
-}
-
-/// Read the 64 bits from the dynamic bit offset `bit` of the `nwords` words at `src`.
-///
-/// Bits past the last word are undefined, so the caller masks or ignores them.
-pub(super) fn emit_load_bits(
-    b: &mut FunctionBuilder,
-    src: Value,
-    nwords: u32,
-    bit: Value,
-) -> Value {
-    let word = b.ins().ushr_imm_u(bit, 6);
-    let shift = b.ins().band_imm_u(bit, 63);
-    let next = b.ins().iadd_imm_u(word, 1);
-    let last = b.ins().iconst(I64, i64::from(nwords - 1));
-    let next = b.ins().umin(next, last);
-
-    let lo_addr = b.ins().ishl_imm_u(word, 3);
-    let lo_addr = b.ins().iadd(src, lo_addr);
-    let lo = b.ins().load(I64, mem(), lo_addr, 0);
-    let hi_addr = b.ins().ishl_imm_u(next, 3);
-    let hi_addr = b.ins().iadd(src, hi_addr);
-    let hi = b.ins().load(I64, mem(), hi_addr, 0);
-
-    // `hi << (64 - shift)`, split in two so that a zero shift gives zero instead of `hi`.
-    let lo = b.ins().ushr(lo, shift);
-    let hi = b.ins().ishl_imm_u(hi, 1);
-    let inv = b.ins().bxor_imm_u(shift, 63);
-    let hi = b.ins().ishl(hi, inv);
-    b.ins().bor(lo, hi)
-}
-
-/// Copy the `nwords` words that start at the dynamic bit offset `rel` of the `src_nwords` words at
-/// `src` to the words at `dst`.
-fn emit_copy_bits(
-    b: &mut FunctionBuilder,
-    dst: Value,
-    src: Value,
-    src_nwords: u32,
-    rel: Value,
-    nwords: Value,
-) {
-    // nwords >= 1, so this is a `do { ... } while ()` loop.
-    let loop_bb = b.create_block();
-    let post_bb = b.create_block();
-    let i = b.append_block_param(loop_bb, I64);
-    let zero = b.ins().iconst(I64, 0);
-    b.ins().jump(loop_bb, &[zero.into()]);
-
-    b.switch_to_block(loop_bb);
-    let off = b.ins().ishl_imm_u(i, 6);
-    let bit = b.ins().iadd(rel, off);
-    let word = emit_load_bits(b, src, src_nwords, bit);
-    let dst_off = b.ins().ishl_imm_u(i, 3);
-    let dst_addr = b.ins().iadd(dst, dst_off);
-    b.ins().store(mem(), word, dst_addr, 0);
-    let next = b.ins().iadd_imm_u(i, 1);
-    let more = b.ins().icmp(IntCC::UnsignedLessThan, next, nwords);
-    b.ins().brif(more, loop_bb, &[next.into()], post_bb, &[]);
-
-    b.switch_to_block(post_bb);
 }

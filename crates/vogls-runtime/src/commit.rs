@@ -2,11 +2,12 @@ use vogls_bits::BitsDataRef;
 use vogls_bits::SixBitSize;
 use vogls_bits::edge::{fv_negedge_u64, fv_posedge_u64};
 use vogls_bits::util::mask_size_1to64;
-use vogls_codegen::HeapAlignment;
+use vogls_codegen::{HeapAlignment, HeapBuilder};
 use vogls_ir::{Bits, LogicMode, SCALAR_VSIZE, SignalSlice, VSIZE_64, VectorSize};
 
 use crate::RtSignalKey;
 use crate::poke::{PokeCondition, PokeEdge};
+use crate::region_writes::RegionWrite;
 use crate::schedule::Schedule;
 use crate::transactions::Transactions;
 use crate::watch::WatcherShape;
@@ -101,14 +102,361 @@ pub fn commit<E: Copy>(
             fv_commit_word(layout, site, write, spill, heap, listeners, schedule)
         }
     };
-    if !is_update {
-        return;
+    if is_update {
+        note_update(site, signal, last_active_time, time, txs);
     }
+}
+
+/// Does what an update of the signal at `site` does besides waking its watchers.
+#[inline(always)]
+fn note_update(
+    site: Site,
+    signal: RtSignalKey,
+    last_active_time: &mut [u64],
+    time: u64,
+    txs: &mut Transactions,
+) {
     if site.flags.contains(SiteFlags::LAST_UPDATE) {
         last_active_time[site.lupdt_index as usize] = time;
     }
     if site.flags.contains(SiteFlags::TRANSACTION) {
         txs.push(signal);
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+#[inline(always)]
+pub fn commit_scheduled<E: Copy>(
+    layout: &WatchLayout,
+    region_index: usize,
+    write: RegionWrite,
+    heap: &mut [u64],
+    listeners: &mut Listeners<'_, E>,
+    schedule: &mut Schedule<E>,
+    last_active_time: &mut [u64],
+    time: u64,
+    txs: &mut Transactions,
+) {
+    let site = layout.sites[write.signal.as_usize()];
+    if write.width == 0
+        && let Some(is_update) = commit_scheduled_whole(layout, site, heap, listeners, schedule)
+    {
+        if is_update {
+            note_update(site, write.signal, last_active_time, time, txs);
+        }
+        return;
+    }
+
+    let slice = write.slice(site.bit_length);
+    let width = slice.width();
+    let mut shadow_index = 0;
+    if site.flags.contains(SiteFlags::SHADOW_PER_REGION) {
+        shadow_index = layout
+            .schedule_flags(write.signal)
+            .shadow_index_of_schedule_region(region_index);
+    }
+    let distance = HeapBuilder::shadow_offset(site.mode(), site.bit_length, 0, shadow_index);
+    let offset = site.offset + slice.lsb() as u64;
+
+    let is_update = match site.mode() {
+        LogicMode::TwoValue if width <= VSIZE_64 => {
+            let before = load_heap_u64(heap, offset, width);
+            let after = load_heap_u64(heap, offset + distance, width);
+            let is_update = before != after;
+            if is_update {
+                wake_watchers(layout, site, listeners, schedule, |condition| {
+                    tv_word_meets(condition, slice, before, after)
+                });
+                store_heap_u64(heap, offset, width, after);
+            }
+            is_update
+        }
+        LogicMode::FourValue if width <= VSIZE_64 => {
+            let val_offset = HeapAlignment::spc_offset_to_val_offset(site.bit_length, offset);
+            let before = (
+                load_heap_u64(heap, offset, width),
+                load_heap_u64(heap, val_offset, width),
+            );
+            let after = (
+                load_heap_u64(heap, offset + distance, width),
+                load_heap_u64(heap, val_offset + distance, width),
+            );
+            let is_update = before != after;
+            if is_update {
+                wake_watchers(layout, site, listeners, schedule, |condition| {
+                    fv_word_meets(condition, slice, before, after)
+                });
+                store_heap_u64(heap, offset, width, after.0);
+                store_heap_u64(heap, val_offset, width, after.1);
+            }
+            is_update
+        }
+        // A write of more than a word is to a signal of whole words, and so is its shadow.
+        mode => {
+            debug_assert!(site.offset.is_multiple_of(64) && distance.is_multiple_of(64));
+            let is_fv = mode == LogicMode::FourValue;
+            let woff = (site.offset / 64) as usize;
+            let plane_nwords = site.bit_length.get().div_ceil(64) as usize;
+            let nwords = plane_nwords * if is_fv { 2 } else { 1 };
+            // The other shadows may lie in between.
+            let (signal_words, shadows) = heap[woff..].split_at_mut(nwords);
+            let shadow_words = &shadows[(distance / 64) as usize - nwords..][..nwords];
+
+            let lsb = slice.lsb() as u64;
+            let is_update = if is_fv {
+                is_fv_update(signal_words, lsb, shadow_words, lsb, width)
+            } else {
+                is_tv_update(signal_words, lsb, shadow_words, lsb, width)
+            };
+            if is_update {
+                wake_watchers(layout, site, listeners, schedule, |condition| {
+                    if is_fv {
+                        fv_words_meets(condition, slice, signal_words, shadow_words, 0)
+                    } else {
+                        tv_words_meets(condition, slice, signal_words, shadow_words, 0)
+                    }
+                });
+                for plane in 0..nwords / plane_nwords {
+                    let words = plane * plane_nwords..(plane + 1) * plane_nwords;
+                    copy_bits(
+                        &mut signal_words[words.clone()],
+                        &shadow_words[words],
+                        lsb,
+                        width,
+                    );
+                }
+            }
+            is_update
+        }
+    };
+    if is_update {
+        note_update(site, write.signal, last_active_time, time, txs);
+    }
+}
+
+#[inline(always)]
+fn unpack_fv_word(word: u64, size: SixBitSize) -> (u64, u64) {
+    assert!(size <= SixBitSize::N32);
+    let mask = size.mask(u64::MAX);
+    let spc = mask & word;
+    let val = mask & (word >> (size as u32));
+    (spc, val)
+}
+
+#[inline(always)]
+fn commit_scheduled_whole<E: Copy>(
+    layout: &WatchLayout,
+    site: Site,
+    heap: &mut [u64],
+    listeners: &mut Listeners<'_, E>,
+    schedule: &mut Schedule<E>,
+) -> Option<bool> {
+    let mode = site.mode();
+    let num_phys_bits = HeapAlignment::num_phys_bits(site.bit_length, mode);
+    let num_phys_bits = SixBitSize::from_vector_size(num_phys_bits)?;
+    let num_plane_bits = SixBitSize::from_vector_size(site.bit_length).unwrap();
+
+    let mask = num_phys_bits.mask(u64::MAX);
+    let woff = (site.offset / 64) as usize;
+    let boff = site.offset % 64;
+
+    // @NOTE: This relies on a bit of machinery in the signal layout generator where signals get
+    // overaligned by a factor 2 when they only have a single heap shadow item.
+    let fst_word = heap[woff];
+    let (before, after) = if num_phys_bits <= SixBitSize::N32 {
+        debug_assert!(boff + 2 * (num_phys_bits as u64) <= 64);
+        unpack_fv_word(fst_word >> boff, num_phys_bits)
+    } else {
+        debug_assert_eq!(boff, 0);
+        let snd_word = heap[woff + 1];
+        (fst_word & mask, snd_word & mask)
+    };
+    if before == after {
+        return Some(false);
+    }
+
+    let slice = SignalSlice::with_end(site.bit_length);
+    wake_watchers(layout, site, listeners, schedule, |condition| {
+        if mode.is_four_value() {
+            fv_word_meets(
+                condition,
+                slice,
+                unpack_fv_word(before, num_plane_bits),
+                unpack_fv_word(after, num_plane_bits),
+            )
+        } else {
+            tv_word_meets(condition, slice, before, after)
+        }
+    });
+
+    // @NOTE: before ^ (before ^ after) == after
+    heap[woff] ^= (before ^ after) << boff;
+    Some(true)
+}
+
+/// Copies the `bit_length` bits from the bit `offset` of `src` to the same bits of `dst`.
+fn copy_bits(dst: &mut [u64], src: &[u64], offset: u64, bit_length: VectorSize) {
+    let nfullwords = (bit_length.get() / 64) as u64;
+    for w in 0..nfullwords {
+        let offset = offset + 64 * w;
+        let word = load_heap_u64(src, offset, VSIZE_64);
+        store_heap_u64(dst, offset, VSIZE_64, word);
+    }
+    if let Some(last_word) = SixBitSize::last_word_size(bit_length) {
+        let offset = offset + 64 * nfullwords;
+        let size = last_word.to_vector_size();
+        let word = load_heap_u64(src, offset, size);
+        store_heap_u64(dst, offset, size, word);
+    }
+}
+
+/// Whether the update of the bits `slice` of a two-valued signal from `before` to `after` meets
+/// the `condition`.
+#[inline(always)]
+fn tv_word_meets(condition: &PokeCondition, slice: SignalSlice, before: u64, after: u64) -> bool {
+    if condition.edge == PokeEdge::Any {
+        let Some(overlapping) = slice.overlapping_slice(condition.slice) else {
+            return false;
+        };
+
+        let mask = mask_size_1to64(overlapping.width().get());
+        let shamt = overlapping.lsb() - slice.lsb();
+        let prev = mask & (before >> shamt);
+        let next = mask & (after >> shamt);
+        prev != next
+    } else {
+        if !slice.contains(condition.slice.lsb()) {
+            return false;
+        }
+
+        let shamt = condition.slice.lsb() - slice.lsb();
+        let prev = before >> shamt;
+        let next = after >> shamt;
+        let prev = prev & 1 != 0;
+        let next = next & 1 != 0;
+        let is_negedge = matches!(condition.edge, PokeEdge::Negedge);
+        (!prev ^ is_negedge) & (next ^ is_negedge)
+    }
+}
+
+/// Whether the update of the bits `slice` of a four-valued signal from `before` to `after`, each
+/// the spc and the val plane, meets the `condition`.
+#[inline(always)]
+fn fv_word_meets(
+    condition: &PokeCondition,
+    slice: SignalSlice,
+    (spc_before, val_before): (u64, u64),
+    (spc_after, val_after): (u64, u64),
+) -> bool {
+    if condition.edge == PokeEdge::Any {
+        let Some(overlapping) = slice.overlapping_slice(condition.slice) else {
+            return false;
+        };
+
+        let mask = mask_size_1to64(overlapping.width().get());
+        let shamt = overlapping.lsb() - slice.lsb();
+        let spc_prev = mask & (spc_before >> shamt);
+        let val_prev = mask & (val_before >> shamt);
+        let spc_next = mask & (spc_after >> shamt);
+        let val_next = mask & (val_after >> shamt);
+        (spc_prev != spc_next) | (val_prev != val_next)
+    } else {
+        if !slice.contains(condition.slice.lsb()) {
+            return false;
+        }
+
+        let shamt = condition.slice.lsb() - slice.lsb();
+        let spc_prev = 1 & (spc_before >> shamt);
+        let val_prev = 1 & (val_before >> shamt);
+        let spc_next = 1 & (spc_after >> shamt);
+        let val_next = 1 & (val_after >> shamt);
+        if condition.edge == PokeEdge::Posedge {
+            fv_posedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
+        } else {
+            fv_negedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
+        }
+    }
+}
+
+/// Whether the update of the bits `slice` of a two-valued signal meets the `condition`. The
+/// `signal` words hold the signal before the update, and the `src` words hold the written bits
+/// with the bit `src_lsb` of the signal as their first bit.
+fn tv_words_meets(
+    condition: &PokeCondition,
+    slice: SignalSlice,
+    signal: &[u64],
+    src: &[u64],
+    src_lsb: u32,
+) -> bool {
+    match condition.edge {
+        PokeEdge::Any => slice
+            .overlapping_slice(condition.slice)
+            .is_some_and(|overlapping| {
+                is_tv_update(
+                    signal,
+                    overlapping.lsb() as u64,
+                    src,
+                    (overlapping.lsb() - src_lsb) as u64,
+                    overlapping.width(),
+                )
+            }),
+        PokeEdge::Posedge | PokeEdge::Negedge => {
+            if !slice.contains(condition.slice.lsb()) {
+                return false;
+            }
+
+            let lsb = condition.slice.lsb();
+            let prev = signal[(lsb / 64) as usize] >> (lsb % 64);
+            let off = lsb - src_lsb;
+            let next = src[(off / 64) as usize] >> (off % 64);
+            let prev = prev & 1 != 0;
+            let next = next & 1 != 0;
+            let is_negedge = matches!(condition.edge, PokeEdge::Negedge);
+            (!prev ^ is_negedge) & (next ^ is_negedge)
+        }
+    }
+}
+
+/// [`tv_words_meets`] for a four-valued signal: `signal` and `src` are each the spc plane
+/// followed by the val plane, as for [`is_fv_update`].
+fn fv_words_meets(
+    condition: &PokeCondition,
+    slice: SignalSlice,
+    signal: &[u64],
+    src: &[u64],
+    src_lsb: u32,
+) -> bool {
+    match condition.edge {
+        PokeEdge::Any => slice
+            .overlapping_slice(condition.slice)
+            .is_some_and(|overlapping| {
+                is_fv_update(
+                    signal,
+                    overlapping.lsb() as u64,
+                    src,
+                    (overlapping.lsb() - src_lsb) as u64,
+                    overlapping.width(),
+                )
+            }),
+        PokeEdge::Posedge | PokeEdge::Negedge => {
+            if !slice.contains(condition.slice.lsb()) {
+                return false;
+            }
+
+            let (signal_spc, signal_val) = signal.split_at(signal.len() / 2);
+            let (src_spc, src_val) = src.split_at(src.len() / 2);
+            let bit = |words: &[u64], i: u32| (words[(i / 64) as usize] >> (i % 64)) & 1;
+
+            let lsb = condition.slice.lsb();
+            let off = lsb - src_lsb;
+            let (spc_prev, val_prev) = (bit(signal_spc, lsb), bit(signal_val, lsb));
+            let (spc_next, val_next) = (bit(src_spc, off), bit(src_val, off));
+            if condition.edge == PokeEdge::Posedge {
+                fv_posedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
+            } else {
+                fv_negedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
+            }
+        }
     }
 }
 
@@ -198,29 +546,7 @@ pub fn tv_commit_word<E: Copy>(
     }
 
     wake_watchers(layout, site, listeners, schedule, |condition| {
-        if condition.edge == PokeEdge::Any {
-            let Some(overlapping) = write.slice.overlapping_slice(condition.slice) else {
-                return false;
-            };
-
-            let mask = mask_size_1to64(overlapping.width().get());
-            let shamt = overlapping.lsb() - write.slice.lsb();
-            let prev = mask & (before >> shamt);
-            let next = mask & (write.data >> shamt);
-            prev != next
-        } else {
-            if !write.slice.contains(condition.slice.lsb()) {
-                return false;
-            }
-
-            let shamt = condition.slice.lsb() - write.slice.lsb();
-            let prev = before >> shamt;
-            let next = write.data >> shamt;
-            let prev = prev & 1 != 0;
-            let next = next & 1 != 0;
-            let is_negedge = matches!(condition.edge, PokeEdge::Negedge);
-            (!prev ^ is_negedge) & (next ^ is_negedge)
-        }
+        tv_word_meets(condition, write.slice, before, write.data)
     });
 
     store_heap_u64(heap, offset, write.slice.width(), write.data);
@@ -254,42 +580,15 @@ pub fn tv_commit_spill<E: Copy>(
         return false;
     }
 
-    wake_watchers(
-        layout,
-        site,
-        listeners,
-        schedule,
-        |condition| match condition.edge {
-            PokeEdge::Any => {
-                write
-                    .slice
-                    .overlapping_slice(condition.slice)
-                    .is_some_and(|overlapping| {
-                        is_tv_update(
-                            site_words,
-                            overlapping.lsb() as u64,
-                            wrt_words,
-                            (overlapping.lsb() - write.slice.lsb()) as u64,
-                            overlapping.width(),
-                        )
-                    })
-            }
-            PokeEdge::Posedge | PokeEdge::Negedge => {
-                if !write.slice.contains(condition.slice.lsb()) {
-                    return false;
-                }
-
-                let prev = site_words[(condition.slice.lsb() / 64) as usize]
-                    >> (condition.slice.lsb() % 64);
-                let off = condition.slice.lsb() - write.slice.lsb();
-                let next = wrt_words[(off / 64) as usize] >> (off % 64);
-                let prev = prev & 1 != 0;
-                let next = next & 1 != 0;
-                let is_negedge = matches!(condition.edge, PokeEdge::Negedge);
-                (!prev ^ is_negedge) & (next ^ is_negedge)
-            }
-        },
-    );
+    wake_watchers(layout, site, listeners, schedule, |condition| {
+        tv_words_meets(
+            condition,
+            write.slice,
+            site_words,
+            wrt_words,
+            write.slice.lsb(),
+        )
+    });
 
     let offset = site.offset + write.slice.lsb() as u64;
     store_heap_words(heap, offset, wrt_words, write.slice.width());
@@ -326,34 +625,8 @@ pub fn fv_commit_word<E: Copy>(
     }
 
     wake_watchers(layout, site, listeners, schedule, |condition| {
-        if condition.edge == PokeEdge::Any {
-            let Some(overlapping) = write.slice.overlapping_slice(condition.slice) else {
-                return false;
-            };
-
-            let mask = mask_size_1to64(overlapping.width().get());
-            let shamt = overlapping.lsb() - write.slice.lsb();
-            let spc_prev = mask & (spc_before >> shamt);
-            let val_prev = mask & (val_before >> shamt);
-            let spc_next = mask & (spc_after >> shamt);
-            let val_next = mask & (val_after >> shamt);
-            (spc_prev != spc_next) | (val_prev != val_next)
-        } else {
-            if !write.slice.contains(condition.slice.lsb()) {
-                return false;
-            }
-
-            let shamt = condition.slice.lsb() - write.slice.lsb();
-            let spc_prev = 1 & (spc_before >> shamt);
-            let val_prev = 1 & (val_before >> shamt);
-            let spc_next = 1 & (spc_after >> shamt);
-            let val_next = 1 & (val_after >> shamt);
-            if condition.edge == PokeEdge::Posedge {
-                fv_posedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
-            } else {
-                fv_negedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
-            }
-        }
+        let (before, after) = ((spc_before, val_before), (spc_after, val_after));
+        fv_word_meets(condition, write.slice, before, after)
     });
 
     store_heap_u64(heap, spc_offset, write.slice.width(), spc_after);
@@ -389,42 +662,13 @@ pub fn fv_commit_spill<E: Copy>(
     }
 
     wake_watchers(layout, site, listeners, schedule, |condition| {
-        match condition.edge {
-            PokeEdge::Any => {
-                write
-                    .slice
-                    .overlapping_slice(condition.slice)
-                    .is_some_and(|overlapping| {
-                        is_fv_update(
-                            site_words,
-                            overlapping.lsb() as u64,
-                            wrt_words,
-                            (overlapping.lsb() - write.slice.lsb()) as u64,
-                            overlapping.width(),
-                        )
-                    })
-            }
-            PokeEdge::Posedge | PokeEdge::Negedge => {
-                if !write.slice.contains(condition.slice.lsb()) {
-                    return false;
-                }
-
-                // Both are the spc plane followed by the val plane, as for `is_fv_update`.
-                let (site_spc, site_val) = site_words.split_at(site_words.len() / 2);
-                let (wrt_spc, wrt_val) = wrt_words.split_at(wrt_words.len() / 2);
-                let bit = |words: &[u64], i: u32| (words[(i / 64) as usize] >> (i % 64)) & 1;
-
-                let lsb = condition.slice.lsb();
-                let off = lsb - write.slice.lsb();
-                let (spc_prev, val_prev) = (bit(site_spc, lsb), bit(site_val, lsb));
-                let (spc_next, val_next) = (bit(wrt_spc, off), bit(wrt_val, off));
-                if condition.edge == PokeEdge::Posedge {
-                    fv_posedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
-                } else {
-                    fv_negedge_u64(spc_prev, val_prev, spc_next, val_next) != 0
-                }
-            }
-        }
+        fv_words_meets(
+            condition,
+            write.slice,
+            site_words,
+            wrt_words,
+            write.slice.lsb(),
+        )
     });
 
     let spc_offset = site.offset + write.slice.lsb() as u64;

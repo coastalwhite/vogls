@@ -932,7 +932,7 @@ impl BasicBlockBuilder {
         region: Region,
     ) {
         assert!(region.accepts_scheduled_drives());
-        let dst = gl.vars.insert(LogicMode::TwoValue, SCALAR_VSIZE);
+        let dst = gl.vars.insert(LogicMode::TwoValue, gl.vars.size(src));
         let src = self.convert_mode(gl, src, gl.signals[signal].mode);
         let (offset, bounds) = match partial {
             None => (

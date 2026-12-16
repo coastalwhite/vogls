@@ -2,11 +2,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::{fmt, io};
 
-use slotmap::SlotMap;
 use vogls_bytecode::lower::{LowerBytecodeOptions, lower_process_to_bytecode};
 use vogls_bytecode::{BytecodeEncoder, InstructionPtr, Schedule};
 use vogls_codegen::lsra::StackTracker;
-use vogls_codegen::{HeapBuilder, HeapOffset, HeapRef};
+use vogls_codegen::{HeapAlignment, HeapBuilder, HeapOffset, HeapRef};
 use vogls_frontend::ident_table::IdentTable;
 use vogls_frontend::symbol_table::FrozenSymbolTable;
 #[cfg(feature = "unstable")]
@@ -15,8 +14,9 @@ use vogls_ir::optimize::Optimizations;
 use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::token_range::TokenRange;
 use vogls_ir::watchers::WatchMap;
-use vogls_ir::{GlobalContext, LogicMode, SCALAR_VSIZE, Signal, SignalFlags, SignalKey};
+use vogls_ir::{GlobalContext, LogicMode, SCALAR_VSIZE, SignalFlags, SignalKey};
 use vogls_runtime::plugins::RuntimePlugin;
+use vogls_runtime::schedule_flags::ScheduleFlags;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::watch::WatchLayout;
 use vogls_runtime::{RtSignalKey, RuntimeState};
@@ -88,6 +88,7 @@ struct CodegenPreparation {
     signal_mode: Arc<[LogicMode]>,
     rt_signal_map: VgHashMap<SignalKey, RtSignalKey>,
     lupdt_indexes: VgHashMap<RtSignalKey, u64>,
+    schedule_flags: Vec<ScheduleFlags>,
     plugins: Vec<Box<dyn RuntimePlugin>>,
 }
 
@@ -114,10 +115,10 @@ impl LoweredDesign {
         let mut rt_signal_map = VgHashMap::default();
         let mut lupdt_indexes = VgHashMap::<RtSignalKey, u64>::default();
 
-        generate_signals_heap(
+        let schedule_flags = generate_signals_heap(
             &mut heap_builder,
             &mut rt_signal_map,
-            &self.gl.signals,
+            &self.gl,
             &mut signal_to_heap,
             &mut signal_mode,
             self.print_vm_map,
@@ -158,6 +159,7 @@ impl LoweredDesign {
             signal_mode,
             rt_signal_map,
             lupdt_indexes,
+            schedule_flags,
             plugins,
         }
     }
@@ -169,6 +171,7 @@ impl LoweredDesign {
             signal_mode,
             rt_signal_map,
             lupdt_indexes,
+            schedule_flags,
             plugins,
         } = self.prepare_codegen();
 
@@ -195,6 +198,7 @@ impl LoweredDesign {
             &signal_to_heap,
             &signal_mode,
             &lupdt_indexes,
+            schedule_flags,
             options.has_plugins,
         );
         let mut watch_targets =
@@ -233,7 +237,9 @@ impl LoweredDesign {
             if let Some(initialize) = &signal.initialize {
                 let rt_key = rt_signal_map[&key];
                 assert_eq!(initialize.size(), signal.size);
-                heap.store_bits(signal_to_heap[rt_key.as_usize()], signal.mode, initialize);
+                let flags = watch_layout.schedule_flags(rt_key);
+                let heap_ref = signal_to_heap[rt_key.as_usize()];
+                store_initial_value(&mut heap, heap_ref, signal.mode, flags, initialize);
             }
 
             if signal.flags.contains(SignalFlags::POKE_T0)
@@ -296,6 +302,7 @@ impl LoweredDesign {
             signal_mode,
             rt_signal_map,
             lupdt_indexes,
+            schedule_flags,
             plugins,
         } = self.prepare_codegen();
 
@@ -305,6 +312,7 @@ impl LoweredDesign {
             rt_signal_map: &rt_signal_map,
             signal_mode: &signal_mode,
             lupdt_indexes: &lupdt_indexes,
+            schedule_flags: &schedule_flags,
         };
 
         let compiled = vogls_codegen_clif::lower::compile(
@@ -336,7 +344,9 @@ impl LoweredDesign {
             if let Some(initialize) = &signal.initialize {
                 let rt_key = rt_signal_map[&key];
                 assert_eq!(initialize.size(), signal.size);
-                heap.store_bits(signal_to_heap[rt_key.as_usize()], signal.mode, initialize);
+                let flags = schedule_flags[rt_key.as_usize()];
+                let heap_ref = signal_to_heap[rt_key.as_usize()];
+                store_initial_value(&mut heap, heap_ref, signal.mode, flags, initialize);
             }
 
             if signal.flags.contains(SignalFlags::POKE_T0)
@@ -396,11 +406,12 @@ impl<'a> fmt::Display for EmitDesignIr<'a> {
 pub fn generate_signals_heap(
     heap_builder: &mut HeapBuilder,
     signal_map: &mut VgHashMap<SignalKey, RtSignalKey>,
-    signals: &SlotMap<SignalKey, Signal>,
+    gl: &GlobalContext,
     heap_refs: &mut Vec<HeapRef>,
     signal_mode: &mut Vec<LogicMode>,
     print_mapping: bool,
-) {
+) -> Vec<ScheduleFlags> {
+    let signals = &gl.signals;
     signal_mode.extend(signals.values().map(|s| s.mode));
     signal_map.extend(signals.keys().enumerate().map(|(i, key)| {
         if print_mapping {
@@ -417,6 +428,14 @@ pub fn generate_signals_heap(
         },
     );
 
+    // The shadows of a signal that writes are scheduled to are claimed with it.
+    let schedule_flags = ScheduleFlags::of_signals(gl, signal_map);
+    let padding = heap_builder.padding();
+
+    // The claims go from the largest alignment to the smallest, which leaves no padding between
+    // items.
+    //
+    // @Performance: we can do this without looping 7 times.
     for (min_bits, max_bits) in [
         // (1, u32::MAX)
         (33, u32::MAX),
@@ -434,10 +453,41 @@ pub fn generate_signals_heap(
                 num_bits *= 2;
             }
 
+            // If a word signal has a shadow heap locations (e.g. it has an NBA), we may allocate it
+            // at double its alignment. This enables more performance comparisons.
+            let num_shadows = schedule_flags[i].num_shadows();
+            let num_phys_bits = HeapAlignment::num_phys_bits(size, signal.mode).get();
+            let is_unit = num_shadows == 1 && num_phys_bits <= 32;
+            if is_unit {
+                num_bits = 2 * num_phys_bits;
+            }
+
             if (min_bits..=max_bits).contains(&num_bits) {
-                heap_refs[i] = heap_builder.claim(signal.mode, size);
+                heap_refs[i] = heap_builder.claim_with_shadows(signal.mode, size, num_shadows);
             }
         }
+    }
+    debug_assert_eq!(heap_builder.padding(), padding);
+    schedule_flags
+}
+
+/// Stores the initial value of a signal on the heap, and in each of its shadows: a shadow starts
+/// out equal to its signal.
+fn store_initial_value(
+    heap: &mut vogls_codegen::Heap,
+    signal: HeapRef,
+    mode: LogicMode,
+    flags: ScheduleFlags,
+    value: &vogls_ir::Bits,
+) {
+    heap.store_bits(signal, mode, value);
+    for index in 0..flags.num_shadows() {
+        let offset = signal.offset.bit_offset as u64;
+        let shadow = HeapBuilder::shadow_offset(mode, signal.size, offset, index);
+        let shadow = HeapOffset {
+            bit_offset: shadow as usize,
+        };
+        heap.store_bits(shadow.to_ref(signal.size), mode, value);
     }
 }
 

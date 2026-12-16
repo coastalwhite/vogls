@@ -132,7 +132,7 @@ pub fn common_subexpr_elim(
                         };
                         continue;
                     }
-                    
+
                     I::ScheduleDrive(..) => continue,
                     I::BlockArg(..) => continue,
                 };

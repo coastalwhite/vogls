@@ -1155,8 +1155,8 @@ pub enum Instruction {
     ///
     /// The `src`, `offset` and `bounds` are evaluated when the instruction executes and follow
     /// the [`Instruction::Drive`] rules: bits outside of the bounds or the signal are not
-    /// written, and an `x` or `z` offset writes nothing. `dst` is a 1-bit two-valued dummy that
-    /// is always zero.
+    /// written, and an `x` or `z` offset writes nothing. `dst` is the mask of the bits of `src`
+    /// that differ from what was last scheduled for the signal, as for [`Instruction::Drive`].
     ///
     /// (dst, signal, src, offset, bounds, region)
     ScheduleDrive(

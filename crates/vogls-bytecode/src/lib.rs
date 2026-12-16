@@ -21,7 +21,7 @@ mod poke;
 pub mod profile;
 mod real;
 mod reg;
-mod region_write;
+mod region_tx;
 mod rtype_binary;
 mod rtype_unary;
 mod set;
@@ -54,7 +54,7 @@ pub use load::*;
 pub use load_imm::*;
 pub use poke::*;
 pub use real::*;
-pub use region_write::*;
+pub use region_tx::*;
 pub use rtype_binary::*;
 pub use rtype_unary::*;
 pub use set::*;
@@ -514,13 +514,10 @@ opcodes![
     SetLastUpdateTime,
     PushTransaction,
     PushTransactionSlot,
-    RegionWriteTv,
-    RegionWriteFv,
-    RegionWriteTvRelative,
-    RegionWriteFvRelative,
-    RegionWriteTvRelativeVarBounds,
-    RegionWriteFvRelativeVarBounds,
-    RegionWriteHeap,
+    RegionTxConst,
+    RegionTxConstPartial,
+    RegionTxVar,
+    RegionTxVarBounds,
     Stats,
 ];
 
