@@ -574,6 +574,7 @@ procSelect.addEventListener("change", onProcSelect);
 
 registerPopover({ trigger: chipMenuBtn, panel: chipMenuPanel });
 registerPopover({ trigger: simStatusBtn, panel: simProgressPanel });
+registerPopover({ trigger: el<HTMLButtonElement>("infoBtn"), panel: el<HTMLDivElement>("infoPanel") });
 
 /* ---------- share menu ---------- */
 
