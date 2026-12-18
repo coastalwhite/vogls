@@ -213,7 +213,7 @@ main #central {
 
 	border-bottom: 1px solid #000;
 }
-#statsbar > .share-menu { justify-self: end; }
+#statsbar > .top-actions { justify-self: end; }
 
 /* Small screens: brand and share on one row, the sim controls centred under
    them. Matches COLUMN_QUERY in src/layout/workspace.ts. */
@@ -228,7 +228,7 @@ main #central {
 		padding: 0.5rem 1rem;
 	}
 	#statsbar > .brand { grid-area: brand; }
-	#statsbar > .share-menu { grid-area: share; }
+	#statsbar > .top-actions { grid-area: share; }
 	#statsbar > #simControls { grid-area: sim; justify-self: center; }
 
 	/* Nothing is pinned: the whole page, top bar included, scrolls as one
@@ -282,12 +282,20 @@ main #central {
 @-webkit-keyframes spin { 100% { -webkit-transform: rotate(360deg); } }
 @keyframes spin { 100% { -webkit-transform: rotate(360deg); transform:rotate(360deg); } }
 
-/* Share menu ------------------------------------------------------------ */
+/* Info and share menus -------------------------------------------------- */
 
-.share-menu {
+.top-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.share-menu,
+.info-menu {
     position: relative;   /* anchor for the popover */
 }
 
+#infoBtn,
 #shareBtn {
     display: flex;
     align-items: center;
@@ -301,8 +309,31 @@ main #central {
     cursor: pointer;
 }
 #shareBtn img { width: 1rem; height: 1rem; }
+#infoBtn:hover,
+#infoBtn[aria-expanded="true"],
 #shareBtn:hover,
 #shareBtn[aria-expanded="true"] { background: var(--accent-bg); }
+
+#infoPanel {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    z-index: 20;
+    width: min(24rem, calc(100vw - 2rem));
+    padding: 0.75rem;
+    font-size: 0.9rem;
+    line-height: 1.4;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    box-shadow: var(--shadow);
+    text-align: justify;
+}
+#infoPanel[hidden] { display: none; }
+#infoPanel p { margin: 0 0 0.5rem; }
+#infoPanel p:last-child { margin-bottom: 0; }
+#infoPanel a { color: var(--accent); }
 
 /* Opens downward: the button lives in the top bar. */
 #sharePanel {
