@@ -9,55 +9,70 @@ use crate::program::ProgramSections;
 
 const BOOT: u32 = 0x0000_0000;
 
-/// The rows the explorer shows. `main_fsm` has 63 states, so they are grouped
-/// by what they do to the instruction.
-const GROUPS: [&str; 7] = ["IF", "ID", "EX", "MD", "MEM", "WB", "SYS"];
+/// The rows the explorer shows, one per state of `main_fsm` or per few
+/// closely related ones. `main_fsm` has 63 states, most of them for traps and
+/// atomics, which share a row each.
+const GROUPS: [&str; 16] = [
+    "IF", "ID", "EXR", "EXI", "LUI", "AUI", "JAL", "JLR", "BR", "MA", "MEM", "MUL", "CSR", "WB",
+    "AMO", "SYS",
+];
 
+/// `FETCH`.
 const IF: u8 = 0;
+/// `DECODE`.
 const ID: u8 = 1;
-/// Computing a result, an address or a branch.
-const EX: u8 = 2;
-/// Waiting on the multiplier or the divider.
-const MD: u8 = 3;
-/// Waiting on a data access.
-const MEM: u8 = 4;
-/// Writing back the result.
-const WB: u8 = 5;
+/// `EXEC_RTYPE`.
+const EXR: u8 = 2;
+/// `EXEC_ITYPE`.
+const EXI: u8 = 3;
+/// `LUI`.
+const LUI: u8 = 4;
+/// `AUIPC`.
+const AUI: u8 = 5;
+/// `JAL`, which `jalr` passes through too.
+const JAL: u8 = 6;
+/// `JALR`.
+const JLR: u8 = 7;
+/// `BRANCH`.
+const BR: u8 = 8;
+/// `MEM_ADDR`: the address of a load or store.
+const MA: u8 = 9;
+/// `MEM_READ` and `MEM_WRITE`.
+const MEM: u8 = 10;
+/// `EXEC_MUL`, for divisions as well.
+const MUL: u8 = 11;
+/// `EXEC_SYSTEM`: a CSR instruction.
+const CSR: u8 = 12;
+/// `ALU_WB`, `MEM_WB`, `MUL_WB` and `SYSTEM_WB`: writing back the result.
+const WB: u8 = 13;
+/// The `AMO_*` states of the A extension.
+const AMO: u8 = 14;
 /// Traps, interrupts, `xRET` and `wfi`.
-const SYS: u8 = 6;
+const SYS: u8 = 15;
 
-/// The group of every state of `main_fsm`, indexed by its encoding.
+/// The row of every state of `main_fsm`, indexed by its encoding.
+#[rustfmt::skip]
 const STATE_GROUP: [u8; 64] = [
     IF,  // 0  FETCH
     ID,  // 1  DECODE
-    EX,  // 2  MEM_ADDR
+    MA,  // 2  MEM_ADDR
     MEM, // 3  MEM_READ
     WB,  // 4  MEM_WB
     MEM, // 5  MEM_WRITE
-    EX,  // 6  EXEC_RTYPE
+    EXR, // 6  EXEC_RTYPE
     WB,  // 7  ALU_WB
-    EX,  // 8  EXEC_ITYPE
-    EX,  // 9  JAL
-    EX,  // 10 BRANCH
-    EX,  // 11 JALR
-    EX,  // 12 LUI
-    EX,  // 13 AUIPC
-    MD,  // 14 EXEC_MUL
+    EXI, // 8  EXEC_ITYPE
+    JAL, // 9  JAL
+    BR,  // 10 BRANCH
+    JLR, // 11 JALR
+    LUI, // 12 LUI
+    AUI, // 13 AUIPC
+    MUL, // 14 EXEC_MUL
     WB,  // 15 MUL_WB
-    EX,  // 16 EXEC_SYSTEM
+    CSR, // 16 EXEC_SYSTEM
     WB,  // 17 SYSTEM_WB
-    EX,  // 18 AMO_ADDR
-    MEM, // 19 AMO_LR_READ
-    WB,  // 20 AMO_LR_WB
-    MEM, // 21 AMO_SC_WRITE
-    WB,  // 22 AMO_SC_SUCCESS
-    WB,  // 23 AMO_SC_FAIL
-    MEM, // 24 AMO_OP_READ
-    WB,  // 25 AMO_OP_WB
-    EX,  // 26 AMO_OP_EXEC
-    EX,  // 27 AMO_OP_ADDR
-    MEM, // 28 AMO_OP_WRITE
-    WB,  // 29 AMO_COMPLETE
+    // 18 AMO_ADDR to 29 AMO_COMPLETE.
+    AMO, AMO, AMO, AMO, AMO, AMO, AMO, AMO, AMO, AMO, AMO, AMO,
     // 30 MRET_0 to 62 EBREAK_1: all the trap and return states.
     SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS,
     SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS, SYS,
