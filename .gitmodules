@@ -19,3 +19,6 @@
 [submodule "submodules/lambdalib"]
 	path = submodules/lambdalib
 	url = https://github.com/siliconcompiler/lambdalib
+[submodule "submodules/kianv"]
+	path = submodules/kianv
+	url = https://github.com/splinedrive/kianv-rv32-linuxcore

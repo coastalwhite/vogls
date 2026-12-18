@@ -10,7 +10,7 @@ use std::ops::ControlFlow;
 
 use pipeline_explorer::{
     Core, DataPage, DataPoints, Hazard3, Hazard3Config, Header, HeaderData, Ibex, IbexConfig,
-    Neorv32, PageData, PicoRV32Config, PicoRv32, RV32IM, TraceError, TraceSink, disassembly,
+    KianV, Neorv32, PageData, PicoRV32Config, PicoRv32, RV32IM, TraceError, TraceSink, disassembly,
     evaluate,
 };
 use serde_json::{Value, json};
@@ -105,7 +105,10 @@ struct ChannelSink<'a>(&'a Channel<Value>);
 /// it cancels the run.
 impl TraceSink for ChannelSink<'_> {
     fn header(&mut self, header: Header) -> ControlFlow<()> {
-        send(self.0, json!({ "kind": "header", "header": header_json(header) }))
+        send(
+            self.0,
+            json!({ "kind": "header", "header": header_json(header) }),
+        )
     }
     fn page(&mut self, page: DataPage) -> ControlFlow<()> {
         send(self.0, json!({ "kind": "page", "page": page_json(page) }))
@@ -163,6 +166,7 @@ async fn trace(
                 "ibex" => run(&Ibex, &ibex_config(&config)?, p.0, p.1, p.2, p.3),
                 "neorv32" => run(&Neorv32, &(), p.0, p.1, p.2, p.3),
                 "hazard3" => run(&Hazard3, &hazard3_config(&config)?, p.0, p.1, p.2, p.3),
+                "kianv" => run(&KianV, &(), p.0, p.1, p.2, p.3),
                 _ => return Err(format!("unknown core '{proc}'")),
             };
             result.map_err(|err| err.to_string())
@@ -183,6 +187,7 @@ fn disassemble(elf: Vec<u8>, proc: String, config: Value) -> Result<String, Stri
         "ibex" => Ibex.description(&ibex_config(&config)?),
         "neorv32" => Neorv32.description(&()),
         "hazard3" => Hazard3.description(&hazard3_config(&config)?),
+        "kianv" => KianV.description(&()),
         _ => return Err(format!("unknown core '{proc}'")),
     };
     disassembly::elf_to_assembly(&elf, RV32IM, &description.memory_map())

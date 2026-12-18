@@ -402,6 +402,8 @@ const procConfigFields: Record<string, ConfigField[]> = {
         { "id": "branch_predictor", "type": "checkbox", "title": "Branch Predictor", "default": false },
         { "id": "fast_branchcmp", "type": "checkbox", "title": "Fast Branch Compare", "default": true },
     ],
+    "kianv": [
+    ],
 };
 
 function selectedProc(): string {

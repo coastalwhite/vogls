@@ -4,6 +4,7 @@ import init, {
     get_js_ibex_trace,
     get_js_neorv32_trace,
     get_js_hazard3_trace,
+    get_js_kianv_trace,
     get_js_trace,
 } from "./pipeline_explorer.js";
 
@@ -21,6 +22,7 @@ const tracers: Record<string, (
     ibex: get_js_ibex_trace,
     neorv32: get_js_neorv32_trace,
     hazard3: get_js_hazard3_trace,
+    kianv: get_js_kianv_trace,
 };
 
 /**

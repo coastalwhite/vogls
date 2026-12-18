@@ -1,0 +1,22 @@
+kianv_rtl := justfile_directory() / "../../../../submodules/kianv"
+
+# The core passes these macros on to its MMU, but only its SoC defines them.
+# 64 is the default of the parameters they set.
+tlb := "-DNUM_ENTRIES_ITLB=64 -DNUM_ENTRIES_DTLB=64"
+
+# Flatten the KianV RTL into a single Verilog-2005 source file.
+#
+# As for Hazard3, the pipeline explorer embeds its sources with `include_str!`
+# and so has no path to resolve `include directives against; iverilog's
+# preprocessor expands them ahead of time. Only the CPU core is taken: the
+# CLINT and PLIC are SoC peripherals the testbench does not use.
+build:
+    ls {{kianv_rtl}}/*.v | grep -v -e '/clint\.v$' -e '/plic\.v$' > file_paths.txt
+    xargs -a file_paths.txt iverilog -E -I{{kianv_rtl}} {{tlb}} -o kianv.v
+    rm file_paths.txt
+    # Two instances pass an empty parameter list, `#()`, which SystemVerilog
+    # allows but Verilog-2005 does not.
+    sed -i 's/ #() / /' kianv.v
+
+clean:
+    rm -f kianv.v file_paths.txt
