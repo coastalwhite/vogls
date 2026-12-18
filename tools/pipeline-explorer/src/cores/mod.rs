@@ -17,11 +17,13 @@ use crate::program::{Memory, MemoryMap, ProgramSections};
 
 pub mod hazard3;
 pub mod ibex;
+pub mod kianv;
 pub mod neorv32;
 pub mod picorv32;
 
 pub use self::hazard3::{Hazard3, Hazard3Config};
 pub use self::ibex::{Ibex, IbexConfig};
+pub use self::kianv::KianV;
 pub use self::neorv32::Neorv32;
 pub use self::picorv32::{PicoRV32Config, PicoRv32};
 

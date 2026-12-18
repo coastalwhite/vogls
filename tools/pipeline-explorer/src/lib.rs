@@ -13,8 +13,8 @@ pub mod disassembly;
 pub mod program;
 
 pub use self::cores::{
-    Core, DataBuilder, DataPoints, Description, Hazard3, Hazard3Config, Ibex, IbexConfig, Neorv32,
-    PicoRV32Config, PicoRv32, PipelineTrace, REGISTER_NAMES,
+    Core, DataBuilder, DataPoints, Description, Hazard3, Hazard3Config, Ibex, IbexConfig, KianV,
+    Neorv32, PicoRV32Config, PicoRv32, PipelineTrace, REGISTER_NAMES,
 };
 use self::program::LoadError;
 
@@ -464,6 +464,7 @@ pub fn elf_to_js_assembly(bytes: &[u8], proc: &str, config: Object) -> Result<St
         "ibex" => Ibex.description(&ibex_config(&config)?),
         "neorv32" => Neorv32.description(&()),
         "hazard3" => Hazard3.description(&hazard3_config(&config)?),
+        "kianv" => KianV.description(&()),
         _ => return Err(JsError::new(&format!("unknown core '{proc}'"))),
     };
     let assembly = disassembly::elf_to_assembly(bytes, RV32IM, &description.memory_map())?;
@@ -586,6 +587,26 @@ pub fn get_js_hazard3_trace(
     js_trace(
         &Hazard3,
         &config,
+        &program,
+        num_cycles,
+        data_points,
+        on_header,
+        on_page,
+    )
+}
+
+#[wasm_bindgen]
+pub fn get_js_kianv_trace(
+    program: String,
+    _config: Object,
+    num_cycles: u32,
+    data_points: u32,
+    on_header: &js_sys::Function,
+    on_page: &js_sys::Function,
+) -> Result<u32, JsValue> {
+    js_trace(
+        &KianV,
+        &(),
         &program,
         num_cycles,
         data_points,
