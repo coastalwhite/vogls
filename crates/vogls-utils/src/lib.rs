@@ -1,6 +1,7 @@
 pub type VgHashSet<K> = hashbrown::HashSet<K, foldhash::fast::RandomState>;
 pub type VgHashMap<K, V> = hashbrown::HashMap<K, V, foldhash::fast::RandomState>;
 
+mod bitflags;
 mod bitset;
 mod ffi;
 mod index_map;

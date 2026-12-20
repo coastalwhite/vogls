@@ -81,7 +81,7 @@ impl BytecodeInstruction for RescheduleWait {
         schedule.push_future(InstructionPtr(next_pc), time);
 
         if let Some(next) = schedule.pop_active() {
-            cldctx.stats.events += 1;
+            state.stats.events += 1;
             *pc = next.0;
             return;
         }
@@ -103,7 +103,7 @@ impl BytecodeInstruction for RescheduleWait {
 
 #[cold]
 fn time_overflow(pc: &mut u64, cldctx: &mut ColdContext) {
-    cldctx.error = Some(RuntimeError::TimeOverflow);
+    cldctx.exit_reason = Err(RuntimeError::TimeOverflow);
     *pc = u64::MAX;
 }
 
@@ -154,7 +154,7 @@ impl BytecodeInstruction for RescheduleRegion {
             .events
             .push(InstructionPtr(next_pc));
         if let Some(next) = schedule.pop_active() {
-            cldctx.stats.events += 1;
+            state.stats.events += 1;
             *pc = next.0;
             return;
         }
@@ -193,7 +193,7 @@ impl BytecodeInstruction for NextEvent {
         cldctx: &mut ColdContext,
     ) {
         if let Some(next) = schedule.pop_active() {
-            cldctx.stats.events += 1;
+            state.stats.events += 1;
             *pc = next.0;
             return;
         }
@@ -236,7 +236,7 @@ impl BytecodeInstruction for RescheduleListen {
     ) {
         listeners.arm(self.index as usize);
         if let Some(next) = schedule.pop_active() {
-            cldctx.stats.events += 1;
+            state.stats.events += 1;
             *pc = next.0;
             return;
         }

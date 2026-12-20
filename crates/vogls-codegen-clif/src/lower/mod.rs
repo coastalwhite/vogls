@@ -44,7 +44,7 @@ use vogls_ir::{
 use vogls_runtime::RtSignalKey;
 use vogls_utils::{FfiVec, VgHashMap};
 
-use crate::runtime::{ClifReadMem, ColdContextT, EventT, Schedule, layout};
+use crate::runtime::{ClifReadMem, ColdContextT, EventT, ReturnValue, Schedule, layout};
 use vogls_runtime::watch::{Listening, WatchLayout};
 
 use self::tr::TrBuilder;
@@ -330,6 +330,7 @@ struct Compiler<'a> {
     /// A `preserve_all` function that grows the `txs` of a region write table, so the hot path of
     /// a scheduled drive needs neither a call nor any saved registers.
     region_write_grow: Option<FuncId>,
+    assert_failed: Option<FuncId>,
     watch_layout: WatchLayout,
 
     /// The IR's watch map, shared with the bytecode backend: it numbers every watch and groups
@@ -403,6 +404,7 @@ impl<'a> Compiler<'a> {
             wait_region_grow: None,
             wait_time_grow: None,
             region_write_grow: None,
+            assert_failed: None,
             watch_layout,
             watch_map,
             num_plugins,
@@ -748,12 +750,7 @@ impl<'a> Compiler<'a> {
         idx
     }
 
-    /// Emit `(cldctx->fn_table.fmt)(cldctx->stdout, fmt_strs + i*sizeof, args)`,
-    /// building a `bits_ref_t[]` on the stack. Two-value args occupy one word;
-    /// four-value args are packed `spc|(val<<size)` for size<=32, or two words
-    /// (spc then val) for size 33..=64 (matching the heap / `fmt` decoding).
-    #[expect(clippy::too_many_arguments)]
-    fn emit_fmt_call(
+    fn emit_fmt_args(
         &mut self,
         b: &mut FunctionBuilder,
         params: &Params,
@@ -761,8 +758,7 @@ impl<'a> Compiler<'a> {
         spc_map: &VgHashMap<VariableKey, Variable>,
         wide_map: &WideMap,
         items: &[VariableKey],
-        fmt_index: usize,
-    ) {
+    ) -> Value {
         let n = items.len().max(1);
         // Per-arg value-slot byte offsets. Wide (>64) args live in their own
         // stack slot (heap layout), so they don't consume a value slot here.
@@ -838,6 +834,16 @@ impl<'a> Compiler<'a> {
                 (i * layout::BITSREF_SIZEOF + layout::BITSREF_PTR_OFF) as i32,
             );
         }
+        b.ins().stack_addr(self.ptr, arr_slot, 0)
+    }
+
+    fn emit_fmt_call(
+        &mut self,
+        b: &mut FunctionBuilder,
+        params: &Params,
+        args_ptr: Value,
+        fmt_index: usize,
+    ) {
         let cldctx = params.cldctx;
         let fmt_ptr = b.ins().load(
             self.ptr,
@@ -846,10 +852,36 @@ impl<'a> Compiler<'a> {
             (layout::CTX_FN_TABLE + layout::FN_FMT) as i32,
         );
         let fmt_index = b.ins().iconst(I64, fmt_index as i64);
-        let args_ptr = b.ins().stack_addr(self.ptr, arr_slot, 0);
         let sig = b.import_signature(self.sigs.fmt.clone());
         b.ins()
             .call_indirect(sig, fmt_ptr, &[cldctx, fmt_index, args_ptr]);
+    }
+
+    fn emit_assert_failed_call(
+        &mut self,
+        b: &mut FunctionBuilder,
+        params: &Params,
+        args_ptr: Value,
+        fmt_index: usize,
+    ) {
+        let thunk = match self.assert_failed {
+            Some(id) => id,
+            None => {
+                let id = self.declare("assert_failed", &self.assert_failed_sig());
+                self.assert_failed = Some(id);
+                id
+            }
+        };
+        let thunk = self.module.declare_func_in_func(thunk, b.func);
+        let fmt_index = b.ins().iconst(I64, fmt_index as i64);
+        b.ins().call(thunk, &[params.cldctx, fmt_index, args_ptr]);
+    }
+
+    /// `fmt`'s signature under the `preserve_all` convention.
+    fn assert_failed_sig(&self) -> Signature {
+        let mut sig = self.sigs.fmt.clone();
+        sig.call_conv = CallConv::PreserveAll;
+        sig
     }
 
     /// Pointer to a value's heap-layout words: the wide stack slot for >64
@@ -1344,8 +1376,10 @@ impl<'a> Compiler<'a> {
 
         // No new active events, return.
         b.switch_to_block(blk_return);
-        let zero = b.ins().iconst(types::I32, 0);
-        b.ins().return_(&[zero]);
+        let rv = b
+            .ins()
+            .iconst(types::I32, i64::from(ReturnValue::CONTINUE.0));
+        b.ins().return_(&[rv]);
     }
 }
 
@@ -1951,6 +1985,38 @@ pub fn compile<'a>(
         if let Some(writer) = c.emit_clif.as_mut() {
             let mut writer = writer.lock().unwrap();
             writeln!(writer, "=== grow_region_writes ===\n{}", ctx.func.display()).unwrap();
+        }
+        c.module.define_function(func_id, &mut ctx).unwrap();
+        c.module.clear_context(&mut ctx);
+    }
+    if let Some(func_id) = c.assert_failed {
+        let fmt_sig = c.sigs.fmt.clone();
+        let mut ctx = c.module.make_context();
+        ctx.func.signature = c.assert_failed_sig();
+        ctx.func.name = UserFuncName::user(0, func_id.as_u32());
+        {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let args = b.block_params(entry).to_vec();
+
+            // (cldctx->fn_table.assert_failed)(cldctx, fmt_index, args)
+            let f = b.ins().load(
+                c.ptr,
+                mem(),
+                args[0],
+                (layout::CTX_FN_TABLE + layout::FN_ASSERT_FAILED) as i32,
+            );
+            let sig = b.import_signature(fmt_sig);
+            b.ins().call_indirect(sig, f, &args);
+            b.ins().return_(&[]);
+            b.seal_all_blocks();
+            b.finalize(c.fe);
+        }
+        if let Some(writer) = c.emit_clif.as_mut() {
+            let mut writer = writer.lock().unwrap();
+            writeln!(writer, "=== assert_failed ===\n{}", ctx.func.display()).unwrap();
         }
         c.module.define_function(func_id, &mut ctx).unwrap();
         c.module.clear_context(&mut ctx);

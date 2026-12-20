@@ -72,10 +72,10 @@ impl BytecodeInstruction for Stats {
         code: &[Bytecode],
         _regs: &mut Regs,
         pc: &mut u64,
-        _state: &mut RuntimeState,
+        state: &mut RuntimeState,
         _schedule: &mut Schedule,
         _listeners: &mut BytecodeListeners,
-        cldctx: &mut ColdContext,
+        _cldctx: &mut ColdContext,
     ) {
         let additional_slots = safe_additional_slots(*pc, code);
         *pc += self.num_additional_slots() as u64;
@@ -83,7 +83,7 @@ impl BytecodeInstruction for Stats {
         let data = self.data.get(&mut 0, &additional_slots[..]);
 
         match self.kind {
-            StatsKind::VirInstructions => cldctx.stats.vir_instructions += data,
+            StatsKind::VirInstructions => state.stats.vir_instructions += data,
         }
     }
 

@@ -15,7 +15,7 @@ use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::token_range::TokenRange;
 use vogls_ir::watchers::WatchMap;
 use vogls_ir::{GlobalContext, LogicMode, SCALAR_VSIZE, SignalFlags, SignalKey};
-use vogls_runtime::plugins::RuntimePlugin;
+use vogls_runtime::plugins::{Plugins, RuntimePlugin};
 use vogls_runtime::schedule_flags::ScheduleFlags;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::watch::WatchLayout;
@@ -252,13 +252,16 @@ impl LoweredDesign {
 
         let time_format = TimeFormat::new(self.time_resolution);
         let runtime = RuntimeState::new(heap, &lupdt_updated, time_format);
+        let txs = Transactions::new(signal_to_heap.len());
+        let plugins = Plugins::new(signal_to_heap.len(), plugins);
         let state = vogls_bytecode::State {
             runtime,
             plugins,
-            txs: Transactions::new(signal_to_heap.len()),
+            txs,
             schedule,
             listening,
         };
+        let watch_table = watch_layout.with_targets(watch_targets);
         let design = vogls_bytecode::Design {
             bytecode: bytecode.data,
             intrinsics: bytecode
@@ -267,7 +270,7 @@ impl LoweredDesign {
                 .into_iter()
                 .map(|v| v.0)
                 .collect(),
-            watchers: watch_layout.with_targets(watch_targets),
+            watchers: watch_table,
             stack_offset,
             itrace: self.itrace,
             opcode_histogram: self.opcode_histogram,
@@ -359,8 +362,8 @@ impl LoweredDesign {
 
         let time_format = vogls_ir::time::TimeFormat::new(self.time_resolution);
         let runtime = vogls_runtime::RuntimeState::new(heap, &lupdt_updated, time_format);
-        let mut state = design.new_state(signal_to_heap.len(), listening, runtime, &self.gl);
-        state.plugins = plugins;
+        let plugins = Plugins::new(signal_to_heap.len(), plugins);
+        let state = design.new_state(signal_to_heap.len(), listening, runtime, &self.gl, plugins);
         let state = DesignState::Cranelift(state);
 
         Ok((

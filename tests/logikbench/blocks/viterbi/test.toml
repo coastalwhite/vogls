@@ -18,5 +18,4 @@ PASS [150 +8err] ndata=150 nerr=8
  errors = 0 (after 6 tests)
  PASSED
 ============================================
-[FINISH]
 """

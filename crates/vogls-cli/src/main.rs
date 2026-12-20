@@ -420,6 +420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         design
             .run(&mut state, &mut world, time)
             .map_err(|_| "simulation failed")?;
+        design.finish(&mut state);
         timers.stop();
 
         if stats && report_json.is_none() {

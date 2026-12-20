@@ -14,6 +14,5 @@ defines    = []
 bench      = true
 output = """
 PASSED (400 orders checked)
-[FINISH]
 """
 skipped = "times out"

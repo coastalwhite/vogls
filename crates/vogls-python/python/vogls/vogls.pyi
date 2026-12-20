@@ -186,6 +186,13 @@ class State:
     def time(self) -> int:
         """The simulation time, in the precision of the design's timescale."""
 
+    @property
+    def finished(self) -> bool:
+        """Whether the simulation has ended, by `$finish`, a runtime error or `Design.finish`.
+
+        A finished state cannot run.
+        """
+
 @final
 class DesignSignals:
     """The signals of a `Design`, see `Design.signals`."""
@@ -215,6 +222,13 @@ class Design:
 
     def run_until(self, state: State, time: int, *, world: World | None = None) -> None:
         """Run `state` until the absolute `time`."""
+
+    def finish(self, state: State) -> None:
+        """End the simulation of `state`.
+
+        Plugins such as VCD output write out the last timestep and close. `state` cannot be run
+        afterwards. Finishing a finished state does nothing.
+        """
 
     def start_trace(self, state: State, trace: HammingDistanceTrace) -> None:
         """Start recording `trace` in `state` from its current time."""

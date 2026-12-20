@@ -24,5 +24,4 @@ PASS [17B ones] crc=025d4abc (17 bytes)
  errors = 0 (after 12 tests)
  PASSED
 ============================================
-[FINISH]
 """
