@@ -5,6 +5,7 @@ use vogls::{
 };
 use vogls_bits::SixBitSize;
 use vogls_codegen::{Heap, HeapAlignment};
+use vogls_runtime::plugins::PluginHooks;
 use vogls_utils::NonMaxU64;
 use vogls_verilog::elaborate::SignalKind;
 
@@ -391,14 +392,21 @@ impl vogls::runtime::plugins::RuntimePlugin for RtHammingDistance {
     fn clone(&self) -> vogls::runtime::plugins::RuntimePluginState {
         Box::new(Clone::clone(self))
     }
+    fn hooks(&self) -> vogls_runtime::plugins::PluginHooks {
+        PluginHooks::END_TIMESTEP
+    }
 
-    fn timestep(&mut self, state: &mut vogls::runtime::RuntimeState, txs: &[RtSignalKey]) {
+    fn begin_timestep(&mut self, _state: &mut vogls_runtime::RuntimeState) {}
+    fn end_delta(&mut self, _state: &mut vogls::runtime::RuntimeState, _txs: &[RtSignalKey]) {}
+
+    fn end_timestep(&mut self, state: &mut vogls::runtime::RuntimeState, txs: &[RtSignalKey]) {
         if !self.running {
             return;
         }
         self.record(state.time, &state.heap, txs);
     }
 
+    fn stop(&mut self, _state: &mut vogls_runtime::RuntimeState) {}
     fn finish(&mut self, state: &mut vogls::runtime::RuntimeState, txs: &[RtSignalKey]) {
         if !self.running || txs.is_empty() {
             return;

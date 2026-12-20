@@ -8,5 +8,4 @@ defines    = []
 bench      = false
 output = """
 PASSED (1056 cycles checked)
-[FINISH]
 """

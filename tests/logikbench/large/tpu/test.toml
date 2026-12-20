@@ -10,5 +10,4 @@ defines    = []
 bench      = true
 output = """
 PASSED
-[FINISH]
 """

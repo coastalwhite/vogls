@@ -2,7 +2,11 @@ use std::mem::offset_of;
 
 use vogls_utils::{FfiBoxSlice, FfiRing, FfiVec};
 
+use crate::plugins::{PluginHooks, Plugins};
 use crate::region_writes::RegionWrite;
+use crate::transactions::Transactions;
+use crate::watch::{Listeners, WatchTable};
+use crate::{RtSignalKey, RuntimeState};
 
 /// The event schedule shared by the bytecode and CLIF backends.
 ///
@@ -47,6 +51,7 @@ use crate::region_writes::RegionWrite;
 /// currently in the future queue. This allows us do a single scan over all the future events to
 /// find the set of next events. During this scan, we can then also find the 2nd minimum timestamp.
 #[repr(C)]
+#[derive(Clone)]
 pub struct Schedule<E: Copy> {
     /// Currently active queue in FIFO order.
     pub active: FfiRing<E>,
@@ -55,6 +60,23 @@ pub struct Schedule<E: Copy> {
     pub future: FfiVec<Timed<E>>,
     /// The minimum time in `future`. `u64::MAX` if `future` is empty.
     pub next_time: u64,
+
+    pub location: ScheduleLocation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleLocation {
+    /// The simulation has not yet started.
+    BeforeStart,
+
+    /// The simulation ended a timestep and has not started a new timestep.
+    BetweenTimestep,
+
+    /// The simulation started a timestep and has not ended that timestep.
+    InTimestep,
+
+    /// The simulation has finished and can no longer run.
+    Finish,
 }
 
 /// The events and the writes scheduled into a region.
@@ -106,7 +128,7 @@ pub enum Advance {
     Region,
     /// The active region was filled with the future events at the given time, which becomes the
     /// new current time.
-    Timestep(u64),
+    Timestep,
     /// There are no more events.
     Done,
     /// The next events are past the maximum time. The current time becomes the maximum time.
@@ -114,15 +136,9 @@ pub enum Advance {
     /// The next events lie before the current time: a delay overflowed.
     TimeOverflow,
 }
-
-impl<E: Copy> Clone for Schedule<E> {
-    fn clone(&self) -> Self {
-        Self {
-            active: self.active.clone(),
-            regions: self.regions.clone(),
-            future: self.future.clone(),
-            next_time: self.next_time,
-        }
+impl Advance {
+    pub fn has_no_new_events(self) -> bool {
+        matches!(self, Self::Done | Self::MaxTime | Self::TimeOverflow)
     }
 }
 
@@ -139,6 +155,7 @@ impl<E: Copy> Schedule<E> {
             regions: (0..num_regions).map(|_| RegionEvents::default()).collect(),
             future: FfiVec::default(),
             next_time: u64::MAX,
+            location: ScheduleLocation::BeforeStart,
         }
     }
 
@@ -169,36 +186,73 @@ impl<E: Copy> Schedule<E> {
     }
 
     /// Refill the empty active region from the schedule.
-    ///
-    /// When a region is entered, `on_region` is called with the index of the region after its
-    /// events were moved into the active region. It has to apply the writes in the
-    /// `writes` of the region at that index, which may wake more events. A region whose writes wake
-    /// nothing leaves the active region empty, so the next region is entered, until there is an
-    /// event or no region is left. When the time advances, `on_timestep` is called first. Both
-    /// are given `ctx`, which is what they share.
-    ///
-    /// The active region is only empty afterwards when there is no event left to run.
-    pub fn advance<C>(
+    pub fn advance(
         &mut self,
-        ctx: &mut C,
-        time: u64,
+        state: &mut RuntimeState,
+        watchers: &WatchTable<E>,
+        listeners: &mut Listeners<E>,
+        plugins: &mut Plugins,
+        txs: &mut Transactions,
+        txs_out: &mut Vec<RtSignalKey>,
         max_time: u64,
-        mut on_region: impl FnMut(&mut C, &mut Self, usize),
-        on_timestep: impl FnOnce(&mut C),
     ) -> Advance {
+        debug_assert_eq!(self.location, ScheduleLocation::InTimestep);
         debug_assert!(self.active.is_empty());
 
-        while let Some(index) = self.regions.iter().position(|region| !region.is_empty()) {
+        // Delta Cycle loop.
+        loop {
+            if plugins.any.contains(PluginHooks::END_DELTA) {
+                if plugins.any.contains(PluginHooks::END_TIMESTEP) {
+                    plugins.end_ts_txs |= txs;
+                }
+
+                txs.drain(txs_out);
+                for &plugin in &plugins.end_delta {
+                    plugins.states[plugin as usize].end_delta(state, txs_out.as_slice());
+                }
+                if !self.active.is_empty() {
+                    return Advance::Region;
+                }
+            }
+
+            let Some(index) = self.regions.iter().position(|region| !region.is_empty()) else {
+                break;
+            };
+
             let events = &mut self.regions[index].events;
             self.active.replace_with_slice(events.as_slice());
             events.clear();
-            on_region(ctx, self, index);
+            watchers.layout().commit_region_writes(
+                index,
+                &mut state.heap.0,
+                listeners,
+                self,
+                &mut state.last_active_time,
+                state.time,
+                txs,
+            );
+
             if !self.active.is_empty() {
                 return Advance::Region;
             }
         }
 
-        on_timestep(ctx);
+        if plugins.any.contains(PluginHooks::END_TIMESTEP) {
+            if plugins.any.contains(PluginHooks::END_DELTA) {
+                // @NOTE: The region writes may have added new transactions. So we muse merge the
+                // two.
+                txs.drain_or(&mut plugins.end_ts_txs);
+            }
+
+            txs.drain(txs_out);
+            for &plugin in &plugins.end_ts {
+                plugins.states[plugin as usize].end_timestep(state, txs_out.as_slice());
+            }
+            if !self.active.is_empty() {
+                return Advance::Region;
+            }
+        }
+        self.location = ScheduleLocation::BetweenTimestep;
 
         // Stop if there are no more events.
         if self.future.is_empty() {
@@ -208,12 +262,13 @@ impl<E: Copy> Schedule<E> {
         // Future events are scheduled at `time + delay` with a wrapping add, so an overflowing
         // delay shows up as an event before the current time. An event at exactly `u64::MAX` is
         // valid.
-        if self.next_time < time {
+        if self.next_time < state.time {
             return Advance::TimeOverflow;
         }
 
         // Stop if we reach the maximum time.
         if self.next_time > max_time {
+            state.time = max_time;
             return Advance::MaxTime;
         }
 
@@ -254,7 +309,15 @@ impl<E: Copy> Schedule<E> {
             self.future.set_len(dst.offset_from(base) as usize);
         }
         self.next_time = next_time;
+        state.time = target;
 
-        Advance::Timestep(target)
+        if plugins.any.contains(PluginHooks::BEGIN_TIMESTEP) {
+            for &plugin in &plugins.begin_ts {
+                plugins.states[plugin as usize].begin_timestep(state);
+            }
+        }
+
+        self.location = ScheduleLocation::InTimestep;
+        Advance::Timestep
     }
 }

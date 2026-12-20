@@ -10,7 +10,8 @@ use vogls_ir::dyn_format_string::DynFormatString;
 use vogls_ir::time::{TimeFormat, TimeResolution};
 use vogls_ir::{Bits, GlobalContext, LogicMode, Mode, ReadMem, VectorSize};
 use vogls_runtime::commit::commit;
-use vogls_runtime::schedule::Advance;
+use vogls_runtime::plugins::Plugins;
+use vogls_runtime::schedule::{Advance, ScheduleLocation};
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::watch::{Listening, WatchTable};
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
@@ -77,6 +78,7 @@ pub mod layout {
         size_of::<vogls_ir::dyn_format_string::DynFormatString>();
 
     pub const FN_FMT: usize = offset_of!(FnTable, fmt);
+    pub const FN_ASSERT_FAILED: usize = offset_of!(FnTable, assert_failed);
     pub const FN_RTL_UNIFORM: usize = offset_of!(FnTable, rtl_dist_uniform);
     pub const FN_RTL_NORMAL: usize = offset_of!(FnTable, rtl_dist_normal);
     pub const FN_RTL_EXPONENTIAL: usize = offset_of!(FnTable, rtl_dist_exponential);
@@ -101,21 +103,19 @@ pub mod layout {
 /// * `0`: keep running (bail out to the driver loop).
 /// * `1..=255`: exit the simulation with code `value - 1`.
 #[repr(transparent)]
-#[derive(Clone, Copy)]
-pub struct ReturnValue(std::ffi::c_int);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReturnValue(pub i32);
 
 impl ReturnValue {
     pub const CONTINUE: Self = Self(0);
     pub const STOP: Self = Self(1);
+    pub const FINISH: Self = Self(2);
+
     /// Exit with an error, which is stored in the cold context.
-    pub const ERROR: Self = Self(2);
+    pub const ERROR: Self = Self(3);
 
     fn should_exit(self) -> bool {
         self.0 > 0
-    }
-
-    fn is_ok(self) -> bool {
-        self.0 <= 1
     }
 }
 
@@ -140,6 +140,7 @@ pub struct BitsRefT {
 #[repr(C)]
 pub struct FnTable {
     fmt: extern "C" fn(NonNull<ColdContextT>, fmt_index: i64, *const BitsRefT),
+    assert_failed: extern "C" fn(NonNull<ColdContextT>, fmt_index: i64, *const BitsRefT),
 
     rtl_dist_uniform:
         extern "C" fn(seed: i32, start: i32, end: i32, world: NonNull<&mut dyn World>) -> u64,
@@ -451,6 +452,7 @@ impl FnTable {
     fn new() -> Self {
         Self {
             fmt,
+            assert_failed,
             rtl_dist_uniform: random_shims::rtl_dist_uniform,
             rtl_dist_normal: random_shims::rtl_dist_normal,
             rtl_dist_exponential: random_shims::rtl_dist_exponential,
@@ -644,6 +646,7 @@ impl ClifDesign {
         listening: Listening,
         runtime: RuntimeState,
         gl: &GlobalContext,
+        plugins: Plugins,
     ) -> ClifDesignState {
         let mut schedule = Schedule::new(gl.processes.len(), self.num_regions as usize);
         schedule.extend_active(
@@ -659,13 +662,15 @@ impl ClifDesign {
             "listening must have one bit per watch",
         );
 
+        let txs = Transactions::new(num_signals);
+
         // Standing processes are not seeded above.
         ClifDesignState {
             schedule,
             listening,
-            txs: Transactions::new(num_signals),
+            txs,
             runtime,
-            plugins: Vec::new(),
+            plugins,
         }
     }
 
@@ -675,6 +680,31 @@ impl ClifDesign {
         world: &mut dyn World,
         max_time: u64,
     ) -> Result<(), RuntimeError> {
+        let mut txs_out = Vec::new();
+        match state.schedule.location {
+            ScheduleLocation::BeforeStart => state.plugins.start(
+                &mut state.runtime,
+                self.watchers(),
+                &mut self.watchers().listeners(state.listening.as_mut_slice()),
+                &mut state.schedule,
+                &mut state.txs,
+                &mut txs_out,
+            ),
+            ScheduleLocation::BetweenTimestep => state.plugins.begin_timestep(
+                &mut state.runtime,
+                self.watchers(),
+                &mut self.watchers().listeners(state.listening.as_mut_slice()),
+                &mut state.schedule,
+                &mut state.txs,
+                &mut txs_out,
+            ),
+            ScheduleLocation::InTimestep => {}
+            ScheduleLocation::Finish => {
+                return Err(RuntimeError::RestartFinished);
+            }
+        }
+        state.schedule.location = ScheduleLocation::InTimestep;
+
         // The generated code bakes the active ring's mask in and never checks for overflow, so
         // the ring must have exactly the capacity it was compiled for. This leads to UB if
         // violated.
@@ -701,7 +731,7 @@ impl ClifDesign {
             txs_words: txs.words_ptr(),
             txs_dirty: txs.dirty_ptr(),
             txs,
-            txs_out: Vec::new(),
+            txs_out,
             time_format: state.runtime.time_format.clone(),
             time_resolution: self.time_resolution,
             heap_len: state.runtime.heap.0.len(),
@@ -719,7 +749,8 @@ impl ClifDesign {
             world: Box::new(world),
             error: None,
         };
-        let return_value = loop {
+
+        let is_finish = loop {
             let return_value = empty_active_event_queue_fn(
                 NonNull::new(state.runtime.heap.0.as_mut_ptr()),
                 NonNull::from(&mut state.schedule),
@@ -729,84 +760,48 @@ impl ClifDesign {
                 NonNull::from(&mut cldctx),
             );
 
-            if return_value.should_exit() {
-                break return_value;
-            }
-            if cldctx.error.is_some() {
-                break ReturnValue::ERROR;
+            if return_value.should_exit() || cldctx.error.is_some() {
+                break return_value != ReturnValue::STOP;
             }
 
-            let time = state.runtime.time;
             let watchers = &self.watchers;
+            let mut listeners = watchers.listeners(state.listening.as_mut_slice());
             let advance = state.schedule.advance(
-                &mut (
-                    &mut state.runtime,
-                    &mut state.plugins,
-                    &mut state.listening,
-                    &mut cldctx,
-                ),
-                time,
+                &mut state.runtime,
+                watchers,
+                &mut listeners,
+                &mut state.plugins,
+                &mut cldctx.txs,
+                &mut cldctx.txs_out,
                 max_time,
-                |(runtime, _, listening, cldctx), schedule, index| {
-                    let mut listeners = watchers.listeners(listening.as_mut_slice());
-                    watchers.layout().commit_region_writes(
-                        index,
-                        &mut runtime.heap.0,
-                        &mut listeners,
-                        schedule,
-                        &mut runtime.last_active_time,
-                        runtime.time,
-                        &mut cldctx.txs,
-                    );
-                },
-                |(runtime, plugins, _, cldctx)| {
-                    if !plugins.is_empty() {
-                        let txs_slice = cldctx.txs.drain(&mut cldctx.txs_out);
-                        for plugin in plugins.iter_mut() {
-                            plugin.timestep(runtime, txs_slice);
-                        }
-                    }
-                },
             );
 
             match advance {
-                Advance::Region => {}
-                Advance::Timestep(time) => {
-                    state.runtime.time = time;
-                    if state.schedule.active.is_empty() {
-                        break ReturnValue::CONTINUE;
-                    }
-                }
-                Advance::Done => break ReturnValue::CONTINUE,
-                Advance::MaxTime => {
-                    state.runtime.time = max_time;
-                    break ReturnValue::CONTINUE;
-                }
+                Advance::Region | Advance::Timestep | Advance::Done | Advance::MaxTime => {}
                 Advance::TimeOverflow => {
                     cldctx.error = Some(RuntimeError::TimeOverflow);
-                    break ReturnValue::ERROR;
+                    break true;
                 }
+            }
+
+            if advance.has_no_new_events() {
+                break false;
             }
         };
 
         state.runtime.time_format = cldctx.time_format;
         state.runtime.stats = cldctx.stats;
         state.txs = cldctx.txs;
-        let error = cldctx.error;
-        let txs = state.txs.drain(&mut cldctx.txs_out);
-        for plugin in state.plugins.iter_mut() {
-            plugin.finish(&mut state.runtime, txs);
+        let watch_table = self.watchers();
+        if is_finish {
+            state.finish(watch_table, &mut cldctx.txs_out);
+        } else {
+            state.stop(watch_table)
         }
-        if return_value.should_exit() {
-            if return_value.is_ok() {
-                writeln!(world.stdout(), "[FINISH]")?;
-                return Ok(());
-            } else {
-                // A failed assertion is the only error that is not stored.
-                return Err(error.unwrap_or(RuntimeError::AssertionFailed));
-            }
+        match cldctx.error {
+            None => Ok(()),
+            Some(err) => Err(err),
         }
-        Ok(())
     }
 }
 
@@ -916,6 +911,20 @@ extern "C" fn fmt(mut cldctx: NonNull<ColdContextT>, fmt_index: i64, bits: *cons
         && cldctx.error.is_none()
     {
         cldctx.error = Some(err.into());
+    }
+}
+
+extern "C" fn assert_failed(
+    mut cldctx: NonNull<ColdContextT>,
+    fmt_index: i64,
+    bits: *const BitsRefT,
+) {
+    fmt(cldctx, fmt_index, bits);
+    let cldctx = unsafe { cldctx.as_mut() };
+
+    // An I/O error from printing the message takes precedence.
+    if cldctx.error.is_none() {
+        cldctx.error = Some(RuntimeError::AssertionFailed);
     }
 }
 

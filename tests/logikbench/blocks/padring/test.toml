@@ -31,5 +31,4 @@ bench      = false
 skip       = "contains inouts"
 output = """
 PASSED
-[FINISH]
 """

@@ -75,6 +75,7 @@ mod vogls {
     use pyo3::exceptions::{PyException, PyIndexError, PyTypeError, PyValueError};
     use pyo3::types::{PyDict, PyList};
     use pyo3::{IntoPyObjectExt, PyAny, PyResult, prelude::*};
+    use vogls::runtime::schedule::ScheduleLocation;
     use vogls::{BitsFormatOptions, HandleOptions, VectorSize};
 
     use super::Wrap;
@@ -531,6 +532,13 @@ mod vogls {
         pub fn time(&self) -> u64 {
             self.inner.runtime().time
         }
+
+        /// Whether the simulation has ended, by `$finish`, a runtime error or
+        /// `Design.finish`. A finished state cannot run.
+        #[getter]
+        pub fn finished(&self) -> bool {
+            self.inner.schedule_location() == ScheduleLocation::Finish
+        }
     }
 
     impl Design {
@@ -541,6 +549,7 @@ mod vogls {
             let plugin = state
                 .inner
                 .plugins_mut()
+                .states
                 .get_mut(trace.plugin)
                 .ok_or_else(|| PyValueError::new_err("the trace is not part of this design"))?;
             (plugin.as_mut() as &mut dyn std::any::Any)
@@ -592,6 +601,14 @@ mod vogls {
                 .checked_add(duration)
                 .ok_or_else(|| PyValueError::new_err("simulation time overflows"))?;
             self.run_until(py, state, time, world)
+        }
+
+        /// End the simulation of `state`: plugins such as VCD output write out the last
+        /// timestep and close. `state` cannot be run afterwards. Finishing a finished state
+        /// does nothing.
+        pub fn finish(&self, py: Python<'_>, mut state: PyRefMut<State>) {
+            let state = &mut state.inner;
+            py.detach(|| self.inner.finish(state));
         }
 
         /// Start recording `trace` in `state` from its current time, with the current signal

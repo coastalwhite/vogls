@@ -810,6 +810,7 @@ fn run_test(
         design
             .run(&mut state, &mut world, timeout)
             .expect("failed to execute");
+        design.finish(&mut state);
 
         let mut fixture_vcd_path = path.to_path_buf();
         fixture_vcd_path.add_extension("vcd");
