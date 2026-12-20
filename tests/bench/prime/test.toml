@@ -7,5 +7,4 @@ mode       = "two-valued"
 output = """
 Trap Detected!
 Prime =       7919
-[FINISH]
 """

@@ -27,7 +27,7 @@ use crate::lower::{
     F64, I64, Params, WIDE_HEAP_THRESHOLD_WORDS, WideLoc, cast, dyn_slice_read, fv_load, mask_of,
     maskv, maskvsbs, mem, nwords, var_words,
 };
-use crate::runtime::{ClifReadMem, ColdContextT, EventT, FnTable, Schedule, layout};
+use crate::runtime::{ClifReadMem, ColdContextT, EventT, FnTable, ReturnValue, Schedule, layout};
 
 use super::{Compiler, WideMap, wide_load, wide_store};
 
@@ -3522,16 +3522,17 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 b.def_var(vmap[dst], t);
                             }
                             IntrinsicOp::Finish => {
-                                let one = b.ins().iconst(I32, 1);
-                                b.ins().return_(&[one]);
+                                early_return(b, ReturnValue::FINISH);
                                 // Subsequent (dead) instructions land in a fresh block.
                                 let dead = b.create_block();
                                 b.switch_to_block(dead);
                             }
                             IntrinsicOp::Display(fmt) => {
                                 let idx = self.compiler.intern_fmt(fmt);
-                                self.compiler
-                                    .emit_fmt_call(b, params, vmap, spc_map, wide_map, items, idx);
+                                let args = self
+                                    .compiler
+                                    .emit_fmt_args(b, params, vmap, spc_map, wide_map, items);
+                                self.compiler.emit_fmt_call(b, params, args, idx);
                                 let z = b.ins().iconst(I64, 0);
                                 b.def_var(vmap[dst], z);
                             }
@@ -3548,17 +3549,16 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 b.ins().brif(cond, cont, &[], fail, &[]);
                                 b.switch_to_block(fail);
                                 let idx = self.compiler.intern_fmt(fmt);
-                                self.compiler.emit_fmt_call(
+                                let args = self.compiler.emit_fmt_args(
                                     b,
                                     params,
                                     vmap,
                                     spc_map,
                                     wide_map,
                                     &items[1..],
-                                    idx,
                                 );
-                                let two = b.ins().iconst(I32, 2);
-                                b.ins().return_(&[two]);
+                                self.compiler.emit_assert_failed_call(b, params, args, idx);
+                                early_return(b, ReturnValue::ERROR);
                                 b.switch_to_block(cont);
                                 let z = b.ins().iconst(I64, 0);
                                 b.def_var(vmap[dst], z);
@@ -3660,8 +3660,7 @@ impl<'a, 'b> TrBuilder<'a, 'b> {
                                 let cont = b.create_block();
                                 b.ins().brif(failed, fail, &[], cont, &[]);
                                 b.switch_to_block(fail);
-                                let two = b.ins().iconst(I32, 2);
-                                b.ins().return_(&[two]);
+                                early_return(b, ReturnValue::ERROR);
                                 b.switch_to_block(cont);
                                 let z = b.ins().iconst(I64, 0);
                                 b.def_var(vmap[dst], z);
@@ -7914,4 +7913,9 @@ fn split_signed_offset(b: &mut FunctionBuilder, off: Value) -> (Value, Value) {
 fn shift_into_place(b: &mut FunctionBuilder, v: Value, lshift: Value, width: u32) -> Value {
     let v = b.ins().ishl(v, lshift);
     maskv(b, v, width)
+}
+
+fn early_return(b: &mut FunctionBuilder, rv: ReturnValue) {
+    let rv = b.ins().iconst(I32, i64::from(rv.0));
+    b.ins().return_(&[rv]);
 }

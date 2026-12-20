@@ -510,6 +510,7 @@ pub fn run_compiled(
     design
         .run(state, world, u64::MAX)
         .map_err(|_| <Box<dyn Error + Send + Sync>>::from("execution failure"))?;
+    design.finish(state);
 
     if let Some(output) = test.output.as_ref() {
         let stdout = world.stdout.read_to_string()?;

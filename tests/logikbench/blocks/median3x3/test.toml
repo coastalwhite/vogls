@@ -13,5 +13,4 @@ PASS [median] 8x8 matches reference
 
 ==== errors=0 ====
  PASSED
-[FINISH]
 """

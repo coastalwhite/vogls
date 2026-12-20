@@ -11,12 +11,12 @@ use vogls_ir::{
     Bits, LogicMode, Mode, RandomKind, SCALAR_VSIZE, SignalSlice, VSIZE_32, VSIZE_64, VectorSize,
 };
 use vogls_runtime::commit::commit;
-use vogls_runtime::plugins::RuntimePluginState;
+use vogls_runtime::plugins::Plugins;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::{NonMaxU16, SecondaryTable};
 use vogls_vcd::VcdScopeItem;
 
-use crate::{BytecodeOpcode, MNEMONIC_ALIGN, value_to_heap_ref, write_padded_mnemonic};
+use crate::{BytecodeOpcode, ExitReason, MNEMONIC_ALIGN, value_to_heap_ref, write_padded_mnemonic};
 
 use super::reg::{Reg, RegInfo, Regs};
 use super::{
@@ -179,7 +179,7 @@ impl BytecodeInstruction for Intrinsic {
         if let Err(err) = execute_intrinsic(
             intrinsic, rd, code, regs, pc, state, schedule, listeners, cldctx,
         ) {
-            cldctx.error = Some(err);
+            cldctx.exit_reason = Err(err);
             *pc = u64::MAX;
         }
         cldctx.stack_args.clear();
@@ -236,8 +236,8 @@ fn execute_intrinsic(
     match intrinsic {
         O::Time => regs[rd] = state.time,
         O::Finish => {
+            cldctx.exit_reason = Ok(ExitReason::Finish);
             *pc = u64::MAX;
-            cldctx.world.stdout().write_all(b"[FINISH]\n")?;
         }
         O::Random(kind) => {
             let mut has_fv = false;
@@ -545,8 +545,9 @@ impl BytecodeEncoder {
 
 /// The VCD output amongst the runtime plugins. It is always present when the design uses the
 /// `$dump*` system tasks.
-fn vcd_output(plugins: &mut [RuntimePluginState]) -> &mut vogls_vcd::RtVcdOutput {
+fn vcd_output(plugins: &mut Plugins) -> &mut vogls_vcd::RtVcdOutput {
     plugins
+        .states
         .iter_mut()
         .find_map(|p| (p.as_mut() as &mut dyn std::any::Any).downcast_mut())
         .expect("VCD system task without a VCD plugin")

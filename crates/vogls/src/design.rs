@@ -8,7 +8,8 @@ use vogls_frontend::symbol_table::FrozenSymbolTable;
 use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, GlobalContext, LogicMode, SignalKey, SignalSlice, VectorSize};
 use vogls_runtime::commit::WriteTx;
-use vogls_runtime::plugins::RuntimePluginState;
+use vogls_runtime::plugins::Plugins;
+use vogls_runtime::schedule::ScheduleLocation;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::VgHashMap;
 pub use vogls_verilog::arena::Arena;
@@ -64,18 +65,26 @@ impl DesignState {
             DesignState::Cranelift(s) => &s.runtime,
         }
     }
-    pub fn plugins_mut(&mut self) -> &mut [RuntimePluginState] {
+    pub fn plugins_mut(&mut self) -> &mut Plugins {
         match self {
             DesignState::Bytecode(s) => &mut s.plugins,
             #[cfg(feature = "native")]
             DesignState::Cranelift(s) => &mut s.plugins,
         }
     }
-    pub fn plugins(&self) -> &[RuntimePluginState] {
+    pub fn plugins(&self) -> &Plugins {
         match self {
             DesignState::Bytecode(s) => &s.plugins,
             #[cfg(feature = "native")]
             DesignState::Cranelift(s) => &s.plugins,
+        }
+    }
+
+    pub fn schedule_location(&self) -> ScheduleLocation {
+        match self {
+            DesignState::Bytecode(s) => s.schedule.location,
+            #[cfg(feature = "native")]
+            DesignState::Cranelift(s) => s.schedule.location,
         }
     }
 }
@@ -136,6 +145,27 @@ impl Design {
             _ => panic!(),
         };
         result.map_err(|err| report(world, err))
+    }
+
+    /// End the simulation of `state`: the plugins close the current timestep and write out what
+    /// they hold. The state cannot run afterwards. Finishing a finished state does nothing.
+    pub fn finish(&self, state: &mut DesignState) {
+        if state.schedule_location() == ScheduleLocation::Finish {
+            return;
+        }
+
+        match (&self.backend, state) {
+            (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
+                state.finish(&design.watchers, &mut Vec::new());
+            }
+            #[cfg(feature = "native")]
+            (DesignBackend::Cranelift { design }, DesignState::Cranelift(state)) => {
+                state.finish(design.watchers(), &mut Vec::new());
+            }
+
+            #[allow(unreachable_patterns)]
+            _ => panic!(),
+        }
     }
 
     pub fn time_resolution(&self) -> TimeResolution {

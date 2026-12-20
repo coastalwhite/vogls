@@ -5,5 +5,4 @@ defines    = ["GLS", "ICE40_U"]
 bench      = true
 output = """
 Output = 7aca0fd9bcd6ec7c9f97466616e6a282
-[FINISH]
 """

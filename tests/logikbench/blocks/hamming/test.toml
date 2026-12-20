@@ -20,5 +20,4 @@ PASS [a5 double] double-error detected (all 41 pairs)
  errors = 0 (after 6 tests)
  PASSED
 ============================================
-[FINISH]
 """

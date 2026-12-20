@@ -12,5 +12,4 @@ bench      = true
 output = """
 coverage: power-down=4 self-refresh=4
 PASSED
-[FINISH]
 """

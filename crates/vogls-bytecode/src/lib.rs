@@ -37,10 +37,13 @@ use vogls_bits::{BitsDataRef, SixBitSize};
 use vogls_codegen::{Heap, HeapOffset, HeapRef};
 use vogls_ir::time::TimeResolution;
 use vogls_ir::{Bits, LogicMode, VSIZE_64, VectorSize};
-use vogls_runtime::plugins::RuntimePluginState;
+use vogls_runtime::plugins::Plugins;
+use vogls_runtime::schedule::ScheduleLocation;
+
 use vogls_runtime::schedule::Advance;
 use vogls_runtime::transactions::Transactions;
-use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
+use vogls_runtime::watch::WatchTable;
+use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::{IndexSet, NonMaxU32};
 
 pub use control_flow::*;
@@ -85,6 +88,11 @@ pub struct Design {
 pub type State = vogls_runtime::state::State<InstructionPtr>;
 pub type Schedule = vogls_runtime::schedule::Schedule<InstructionPtr>;
 
+pub enum ExitReason {
+    Stop = 0,
+    Finish = 1,
+}
+
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Bytecode(pub u32);
@@ -98,27 +106,24 @@ pub struct ColdContext<'a> {
     world: &'a mut dyn World,
 
     watchers: &'a BytecodeWatchers,
-    plugins: &'a mut [RuntimePluginState],
+    plugins: &'a mut Plugins,
     heap_scratch: Vec<u64>,
 
     txs: &'a mut Transactions,
     txs_out: Vec<RtSignalKey>,
 
     /// The error that ended the simulation.
-    error: Option<RuntimeError>,
+    exit_reason: Result<ExitReason, RuntimeError>,
     time_resolution: TimeResolution,
 
     max_time: u64,
-
-    /// Runtime statistics. Loaded from and stored back into [`RuntimeState::stats`] around a run.
-    stats: RuntimeStatistics,
 }
 
 impl<'a> ColdContext<'a> {
     pub fn new(
         intrinsics: &'a [IntrinsicOp],
         watchers: &'a BytecodeWatchers,
-        plugins: &'a mut [RuntimePluginState],
+        plugins: &'a mut Plugins,
         world: &'a mut dyn World,
         txs: &'a mut Transactions,
         time_resolution: TimeResolution,
@@ -134,10 +139,9 @@ impl<'a> ColdContext<'a> {
             plugins,
             txs,
             txs_out: Vec::new(),
-            error: None,
+            exit_reason: Ok(ExitReason::Stop),
             time_resolution,
             max_time,
-            stats: RuntimeStatistics::default(),
         }
     }
 }
@@ -1099,11 +1103,20 @@ impl Design {
             self.time_resolution,
             max_time,
         );
-        cldctx.stats = state.runtime.stats;
         let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
+        setup_from_schedule_location(
+            &mut state.runtime,
+            &mut state.schedule,
+            cldctx.plugins,
+            &self.watchers,
+            &mut listeners,
+            cldctx.txs,
+            &mut cldctx.txs_out,
+        )?;
+
         let entry = match state.schedule.pop_active() {
             Some(entry) => {
-                cldctx.stats.events += 1;
+                state.runtime.stats.events += 1;
                 Some(entry)
             }
             None => schedule_advance(
@@ -1114,7 +1127,8 @@ impl Design {
             ),
         };
         let Some(entry) = entry else {
-            return cldctx.error.map_or(Ok(()), Err);
+            let txs_out = cldctx.txs_out;
+            return return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out);
         };
 
         let mut pc = entry.0;
@@ -1156,20 +1170,8 @@ impl Design {
         }
 
         tracer.finish(code, &regs, pc, &state.runtime, &state.schedule, &listeners);
-
-        if !cldctx.plugins.is_empty() {
-            let txs = cldctx.txs.drain(&mut cldctx.txs_out);
-            for plugin in cldctx.plugins.iter_mut() {
-                plugin.finish(&mut state.runtime, txs);
-            }
-        }
-
-        state.runtime.stats = cldctx.stats;
-
-        match cldctx.error {
-            None => Ok(()),
-            Some(err) => Err(err),
-        }
+        let txs_out = cldctx.txs_out;
+        return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out)
     }
 
     #[cfg(feature = "tailcall")]
@@ -1190,28 +1192,38 @@ impl Design {
             let mut cldctx = ColdContext::new(
                 &self.intrinsics,
                 &self.watchers,
-                state.plugins.as_mut(),
+                &mut state.plugins,
                 world,
                 &mut state.txs,
                 self.time_resolution,
                 max_time,
             );
-            cldctx.stats = state.runtime.stats;
             let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
+            setup_from_schedule_location(
+                &mut state.runtime,
+                &mut state.schedule,
+                cldctx.plugins,
+                &self.watchers,
+                &mut listeners,
+                &mut cldctx.txs,
+                &mut cldctx.txs_out,
+            )?;
+
             let entry = match state.schedule.pop_active() {
                 Some(entry) => {
-                    cldctx.stats.events += 1;
+                    state.runtime.stats.events += 1;
                     Some(entry)
                 }
                 None => schedule_advance(
                     &mut state.schedule,
                     &mut state.runtime,
-                    &mut state.listeners,
+                    &mut listeners,
                     &mut cldctx,
                 ),
             };
             let Some(entry) = entry else {
-                return cldctx.error.map_or(Ok(()), Err);
+                let txs_out = cldctx.txs_out;
+                return return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out);
             };
 
             let pc = entry.0;
@@ -1232,21 +1244,50 @@ impl Design {
                 &mut cldctx,
             );
 
-            if !cldctx.plugins.is_empty() {
-                let txs = cldctx.txs.drain(&mut cldctx.txs_out);
-                for plugin in cldctx.plugins.iter_mut() {
-                    plugin.finish(&mut state.runtime, txs);
-                }
-            }
-
-            state.runtime.stats = cldctx.stats;
-
-            match cldctx.error {
-                None => Ok(()),
-                Some(err) => Err(err),
-            }
+            let txs_out = cldctx.txs_out;
+            return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out)
         }
     }
+}
+
+#[inline(always)]
+fn return_exit_reason(
+    reason: Result<ExitReason, RuntimeError>,
+    state: &mut State,
+    watch_table: &WatchTable<InstructionPtr>,
+    mut txs_out: Vec<RtSignalKey>,
+) -> Result<(), RuntimeError> {
+    match &reason {
+        Ok(ExitReason::Stop) => state.stop(watch_table),
+        Ok(ExitReason::Finish) | Err(_) => state.finish(watch_table, &mut txs_out),
+    }
+    reason.map(|_| ())
+}
+
+#[inline(always)]
+fn setup_from_schedule_location(
+    state: &mut RuntimeState,
+    schedule: &mut Schedule,
+    plugins: &mut Plugins,
+    watch_table: &WatchTable<InstructionPtr>,
+    listeners: &mut BytecodeListeners,
+    txs: &mut Transactions,
+    txs_out: &mut Vec<RtSignalKey>,
+) -> Result<(), RuntimeError> {
+    match schedule.location {
+        ScheduleLocation::BeforeStart => {
+            plugins.start(state, watch_table, listeners, schedule, txs, txs_out)
+        }
+        ScheduleLocation::BetweenTimestep => {
+            plugins.begin_timestep(state, watch_table, listeners, schedule, txs, txs_out)
+        }
+        ScheduleLocation::InTimestep => {}
+        ScheduleLocation::Finish => {
+            return Err(RuntimeError::RestartFinished);
+        }
+    }
+    schedule.location = ScheduleLocation::InTimestep;
+    Ok(())
 }
 
 fn value_to_heap_ref(value: u64, size: VectorSize, mode: LogicMode) -> HeapRef {
@@ -1370,48 +1411,29 @@ fn schedule_advance(
     listeners: &mut BytecodeListeners,
     cldctx: &mut ColdContext<'_>,
 ) -> Option<InstructionPtr> {
-    let (time, max_time) = (state.time, cldctx.max_time);
+    let max_time = cldctx.max_time;
     let advance = schedule.advance(
-        &mut (&mut *state, &mut *listeners, &mut *cldctx),
-        time,
+        state,
+        cldctx.watchers,
+        listeners,
+        cldctx.plugins,
+        cldctx.txs,
+        &mut cldctx.txs_out,
         max_time,
-        |(state, listeners, cldctx), schedule, index| {
-            cldctx.watchers.layout().commit_region_writes(
-                index,
-                &mut state.heap.0,
-                listeners,
-                schedule,
-                &mut state.last_active_time,
-                state.time,
-                cldctx.txs,
-            );
-        },
-        |(state, _, cldctx)| {
-            if !cldctx.plugins.is_empty() {
-                let txs_slice = cldctx.txs.drain(&mut cldctx.txs_out);
-                for plugin in cldctx.plugins.iter_mut() {
-                    plugin.timestep(state, txs_slice);
-                }
-            }
-        },
     );
 
     match advance {
-        Advance::Region => {}
-        Advance::Timestep(time) => state.time = time,
-        Advance::Done => return None,
-        Advance::MaxTime => {
-            state.time = max_time;
-            return None;
-        }
-        Advance::TimeOverflow => {
-            cldctx.error = Some(RuntimeError::TimeOverflow);
-            return None;
-        }
+        Advance::Region | Advance::Timestep | Advance::Done => {}
+        Advance::MaxTime => cldctx.exit_reason = Ok(ExitReason::Stop),
+        Advance::TimeOverflow => cldctx.exit_reason = Err(RuntimeError::TimeOverflow),
+    }
+
+    if advance.has_no_new_events() {
+        return None;
     }
 
     let next = schedule.pop_active();
-    cldctx.stats.events += u64::from(next.is_some());
+    state.stats.events += u64::from(next.is_some());
     next
 }
 

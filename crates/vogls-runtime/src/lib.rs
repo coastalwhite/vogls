@@ -34,6 +34,7 @@ pub enum RuntimeError {
     VcdDumpVarsOverTime,
     /// An event was scheduled beyond the end of time.
     TimeOverflow,
+    RestartFinished,
 }
 
 impl fmt::Display for RuntimeError {
@@ -45,6 +46,7 @@ impl fmt::Display for RuntimeError {
             Self::VcdSecondFile => f.write_str("VCD opened a second file"),
             Self::VcdDumpVarsOverTime => f.write_str("dumping vars over several simulation times"),
             Self::TimeOverflow => f.write_str("time overflow"),
+            Self::RestartFinished => f.write_str("tried to run a finished simulation"),
         }
     }
 }

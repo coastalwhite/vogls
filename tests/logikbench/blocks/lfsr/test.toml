@@ -9,5 +9,4 @@ bench      = false
 skip       = "contains a $error"
 output = """
 PASSED
-[FINISH]
 """

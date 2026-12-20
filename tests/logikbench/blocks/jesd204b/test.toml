@@ -15,5 +15,4 @@ bench      = true
 output = """
 link synced
 PASSED (332 samples)
-[FINISH]
 """
