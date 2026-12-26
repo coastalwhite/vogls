@@ -264,7 +264,11 @@ impl Design {
     pub fn get_signal(&self, state: &DesignState, signal: RtSignal) -> Bits {
         let heap_ref = self.get_heap_ref(signal.key);
         let mode = self.signal_mode[signal.key.as_usize()];
-        state.runtime().heap.load_unaligned_bits(heap_ref, mode)
+        state
+            .runtime()
+            .heap
+            .load_unaligned_bits(heap_ref, mode)
+            .into_owned()
     }
 
     pub fn emit_ir(&self) -> String {

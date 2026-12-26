@@ -794,9 +794,9 @@ mod tests {
         let signal = builder.claim(config.mode, config.signal_size());
         let after = builder.claim(config.mode, guard.size());
         let mut heap = builder.finish();
-        heap.store_bits(before, config.mode, &guard);
-        heap.store_bits(signal, config.mode, &to_bits(config.mode, init));
-        heap.store_bits(after, config.mode, &guard);
+        heap.write_bits(guard.borrow(), before.offset, config.mode);
+        heap.write_bits(to_bits(config.mode, init), signal.offset, config.mode);
+        heap.write_bits(guard.borrow(), after.offset, config.mode);
         Setup {
             heap,
             before,
@@ -829,10 +829,10 @@ mod tests {
 
     fn assert_guards(setup: &Setup, mode: LogicMode) -> Result<(), TestCaseError> {
         prop_assert_eq!(
-            setup.heap.load_bits(setup.before, mode),
+            setup.heap.read_bits(setup.before, mode),
             setup.guard.clone()
         );
-        prop_assert_eq!(setup.heap.load_bits(setup.after, mode), setup.guard.clone());
+        prop_assert_eq!(setup.heap.read_bits(setup.after, mode), setup.guard.clone());
         Ok(())
     }
 
@@ -845,7 +845,7 @@ mod tests {
             prop_assert!(result.is_ok(), "{}", result.unwrap_err());
 
             let (expected, dropped) = model(&config, &items, &init);
-            let gotten = setup.heap.load_bits(setup.signal, config.mode);
+            let gotten = setup.heap.read_bits(setup.signal, config.mode);
             for (i, &expected) in expected.iter().enumerate() {
                 let expected = match config.mode {
                     LogicMode::TwoValue if expected.is_special() => FvLogicValue::L0,
@@ -912,7 +912,7 @@ mod tests {
             _ = run(&config, &mut setup, file);
 
             // Whatever the file holds, only the memory is written.
-            let gotten = setup.heap.load_bits(setup.signal, config.mode);
+            let gotten = setup.heap.read_bits(setup.signal, config.mode);
             let init = to_bits(config.mode, &init);
             let memory = config.offset..config.offset + config.limit * config.stride;
             for i in (0..config.signal_size().get()).filter(|i| !memory.contains(i)) {
@@ -981,7 +981,7 @@ mod tests {
                 }
             };
             prop_assert_eq!(write.slice, written_slice(&config.readmem()));
-            let gotten = setup.heap.load_bits(setup.signal, config.mode);
+            let gotten = setup.heap.read_bits(setup.signal, config.mode);
             for i in 0..write.slice.width().get() {
                 prop_assert_eq!(
                     write_bit(config.mode, write, &spill, i),

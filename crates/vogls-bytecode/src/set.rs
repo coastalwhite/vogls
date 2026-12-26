@@ -1765,7 +1765,8 @@ macro_rules! impl_set_heap {
             }
 
             fn source_operands(&self, code: &[Bytecode], pc: u64, operands: &mut Vec<RegInfo>) {
-                let size = code[pc as usize + 3].unwrap_size();
+                let mut pc = pc + if $partial { 5 } else { 3 };
+                let size = self.0.src_size.get(&mut pc, code);
                 operands.push(RegInfo::heap(
                     "rs",
                     self.0.rs,
@@ -1779,7 +1780,8 @@ macro_rules! impl_set_heap {
             }
 
             fn dest_operands(&self, code: &[Bytecode], pc: u64, operands: &mut Vec<RegInfo>) {
-                let size = code[pc as usize + 3].unwrap_size();
+                let mut pc = pc + if $partial { 5 } else { 3 };
+                let size = self.0.src_size.get(&mut pc, code);
                 operands.push(RegInfo::heap("rd", self.0.rd, LogicMode::TwoValue, size));
             }
 
@@ -1857,7 +1859,7 @@ macro_rules! impl_set_heap_relative {
             }
 
             fn source_operands(&self, code: &[Bytecode], pc: u64, operands: &mut Vec<RegInfo>) {
-                let size = code[pc as usize + 6].unwrap_size();
+                let size = code[pc as usize + 4].unwrap_size();
                 operands.push(RegInfo::heap(
                     "rs",
                     self.0.rs,
@@ -1877,7 +1879,7 @@ macro_rules! impl_set_heap_relative {
             }
 
             fn dest_operands(&self, code: &[Bytecode], pc: u64, operands: &mut Vec<RegInfo>) {
-                let size = code[pc as usize + 6].unwrap_size();
+                let size = code[pc as usize + 4].unwrap_size();
                 operands.push(RegInfo::heap("rd", self.0.rd, LogicMode::TwoValue, size));
             }
 
