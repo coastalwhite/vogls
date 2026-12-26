@@ -1,4 +1,4 @@
-use vogls_codegen::Heap;
+use vogls_codegen::{Heap, HeapView};
 
 /// A copy of the runtime heap as of the end of the previous timestep.
 ///
@@ -12,14 +12,15 @@ pub struct ShadowHeap {
 }
 
 impl ShadowHeap {
-    pub fn new(heap: Heap) -> Self {
+    pub fn new(heap: &HeapView) -> Self {
+        let heap = Heap(heap.as_words().into());
         let dirty = vec![0u64; heap.0.len().div_ceil(64)];
         Self { heap, dirty }
     }
 
     /// Copy the dirty words over from `heap` and clear them.
-    pub fn update(&mut self, heap: &Heap) {
-        let (old, new) = (&mut self.heap.0, &heap.0);
+    pub fn update(&mut self, heap: &HeapView) {
+        let (old, new) = (&mut self.heap.0, heap.as_words());
         assert_eq!(old.len(), new.len());
 
         for (i, dirty) in self.dirty.iter_mut().enumerate() {

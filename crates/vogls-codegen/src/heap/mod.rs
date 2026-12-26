@@ -89,6 +89,10 @@ impl DerefMut for Heap {
 }
 
 impl HeapView {
+    pub fn as_words(&self) -> &[u64] {
+        &self.0
+    }
+
     pub fn read_bits<'a>(&'a self, at: HeapRef, mode: LogicMode) -> BitsRef<'a> {
         let bm = Mode::from(mode);
         match (mode, bm.inline_size(at.size)) {

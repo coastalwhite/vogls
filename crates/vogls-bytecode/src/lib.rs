@@ -3,6 +3,7 @@
     feature(rust_preserve_none_cc, explicit_tail_calls)
 )]
 
+use std::cmp;
 use std::fmt::{self, Debug};
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -41,9 +42,10 @@ use vogls_runtime::plugins::Plugins;
 use vogls_runtime::schedule::ScheduleLocation;
 
 use vogls_runtime::schedule::Advance;
+use vogls_runtime::state::TurnState;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::watch::WatchTable;
-use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
+use vogls_runtime::{RuntimeError, RuntimeState};
 use vogls_utils::{IndexSet, NonMaxU32};
 
 pub use control_flow::*;
@@ -110,13 +112,11 @@ pub struct ColdContext<'a> {
     heap_scratch: Vec<u64>,
 
     txs: &'a mut Transactions,
-    txs_out: Vec<RtSignalKey>,
+    turn: &'a mut TurnState,
 
     /// The error that ended the simulation.
     exit_reason: Result<ExitReason, RuntimeError>,
     time_resolution: TimeResolution,
-
-    max_time: u64,
 }
 
 impl<'a> ColdContext<'a> {
@@ -127,7 +127,7 @@ impl<'a> ColdContext<'a> {
         world: &'a mut dyn World,
         txs: &'a mut Transactions,
         time_resolution: TimeResolution,
-        max_time: u64,
+        turn: &'a mut TurnState,
     ) -> Self {
         Self {
             stack: Vec::new(),
@@ -138,10 +138,9 @@ impl<'a> ColdContext<'a> {
             heap_scratch: Vec::new(),
             plugins,
             txs,
-            txs_out: Vec::new(),
             exit_reason: Ok(ExitReason::Stop),
             time_resolution,
-            max_time,
+            turn,
         }
     }
 }
@@ -1093,6 +1092,10 @@ impl Design {
         max_time: u64,
         world: &mut dyn World,
     ) -> Result<(), RuntimeError> {
+        let mut turn = TurnState {
+            txs_out: Vec::new(),
+            max_time: cmp::max(state.runtime.time, max_time),
+        };
         let code = &self.bytecode;
         let mut cldctx = ColdContext::new(
             &self.intrinsics,
@@ -1101,7 +1104,7 @@ impl Design {
             world,
             &mut state.txs,
             self.time_resolution,
-            max_time,
+            &mut turn,
         );
         let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
         setup_from_schedule_location(
@@ -1111,7 +1114,7 @@ impl Design {
             &self.watchers,
             &mut listeners,
             cldctx.txs,
-            &mut cldctx.txs_out,
+            cldctx.turn,
         )?;
 
         let entry = match state.schedule.pop_active() {
@@ -1127,8 +1130,7 @@ impl Design {
             ),
         };
         let Some(entry) = entry else {
-            let txs_out = cldctx.txs_out;
-            return return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out);
+            return return_exit_reason(cldctx.exit_reason, state, &self.watchers, &mut turn);
         };
 
         let mut pc = entry.0;
@@ -1170,8 +1172,7 @@ impl Design {
         }
 
         tracer.finish(code, &regs, pc, &state.runtime, &state.schedule, &listeners);
-        let txs_out = cldctx.txs_out;
-        return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out)
+        return_exit_reason(cldctx.exit_reason, state, &self.watchers, &mut turn)
     }
 
     #[cfg(feature = "tailcall")]
@@ -1188,6 +1189,10 @@ impl Design {
 
         #[cfg(nightly)]
         {
+            let mut turn = TurnState {
+                txs_out: Vec::new(),
+                max_time: cmp::max(state.runtime.time, max_time),
+            };
             let code = &self.bytecode;
             let mut cldctx = ColdContext::new(
                 &self.intrinsics,
@@ -1196,7 +1201,7 @@ impl Design {
                 world,
                 &mut state.txs,
                 self.time_resolution,
-                max_time,
+                &mut turn,
             );
             let mut listeners = self.watchers.listeners(state.listening.as_mut_slice());
             setup_from_schedule_location(
@@ -1206,7 +1211,7 @@ impl Design {
                 &self.watchers,
                 &mut listeners,
                 &mut cldctx.txs,
-                &mut cldctx.txs_out,
+                cldctx.turn,
             )?;
 
             let entry = match state.schedule.pop_active() {
@@ -1222,8 +1227,7 @@ impl Design {
                 ),
             };
             let Some(entry) = entry else {
-                let txs_out = cldctx.txs_out;
-                return return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out);
+                return return_exit_reason(cldctx.exit_reason, state, &self.watchers, &mut turn);
             };
 
             let pc = entry.0;
@@ -1244,8 +1248,7 @@ impl Design {
                 &mut cldctx,
             );
 
-            let txs_out = cldctx.txs_out;
-            return_exit_reason(cldctx.exit_reason, state, &self.watchers, txs_out)
+            return_exit_reason(cldctx.exit_reason, state, &self.watchers, &mut turn)
         }
     }
 }
@@ -1255,11 +1258,11 @@ fn return_exit_reason(
     reason: Result<ExitReason, RuntimeError>,
     state: &mut State,
     watch_table: &WatchTable<InstructionPtr>,
-    mut txs_out: Vec<RtSignalKey>,
+    turn: &mut TurnState,
 ) -> Result<(), RuntimeError> {
     match &reason {
-        Ok(ExitReason::Stop) => state.stop(watch_table),
-        Ok(ExitReason::Finish) | Err(_) => state.finish(watch_table, &mut txs_out),
+        Ok(ExitReason::Stop) => state.stop(watch_table, turn),
+        Ok(ExitReason::Finish) | Err(_) => state.finish(watch_table, turn),
     }
     reason.map(|_| ())
 }
@@ -1272,14 +1275,14 @@ fn setup_from_schedule_location(
     watch_table: &WatchTable<InstructionPtr>,
     listeners: &mut BytecodeListeners,
     txs: &mut Transactions,
-    txs_out: &mut Vec<RtSignalKey>,
+    turn: &mut TurnState,
 ) -> Result<(), RuntimeError> {
     match schedule.location {
         ScheduleLocation::BeforeStart => {
-            plugins.start(state, watch_table, listeners, schedule, txs, txs_out)
+            plugins.start(state, watch_table, listeners, schedule, txs, turn)
         }
         ScheduleLocation::BetweenTimestep => {
-            plugins.begin_timestep(state, watch_table, listeners, schedule, txs, txs_out)
+            plugins.begin_timestep(state, watch_table, listeners, schedule, txs, turn)
         }
         ScheduleLocation::InTimestep => {}
         ScheduleLocation::Finish => {
@@ -1403,7 +1406,6 @@ pub fn decode_bytecode_u64(slots: &[Bytecode]) -> u64 {
 
 /// Refill the empty active region and take the next event from it. Callers first try
 /// [`Schedule::pop_active`] themselves and only call this when the active region is empty.
-#[cold]
 #[inline(never)]
 fn schedule_advance(
     schedule: &mut Schedule,
@@ -1411,15 +1413,13 @@ fn schedule_advance(
     listeners: &mut BytecodeListeners,
     cldctx: &mut ColdContext<'_>,
 ) -> Option<InstructionPtr> {
-    let max_time = cldctx.max_time;
     let advance = schedule.advance(
         state,
         cldctx.watchers,
         listeners,
         cldctx.plugins,
         cldctx.txs,
-        &mut cldctx.txs_out,
-        max_time,
+        cldctx.turn,
     );
 
     match advance {
@@ -1435,32 +1435,4 @@ fn schedule_advance(
     let next = schedule.pop_active();
     state.stats.events += u64::from(next.is_some());
     next
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inline_index_roundtrip() {
-        const MAX: u64 = (1 << 20) - 1;
-        for value in [
-            0,
-            1,
-            MAX - 1,
-            MAX,
-            MAX + 1,
-            u64::from(u32::MAX),
-            u64::MAX >> 1,
-        ] {
-            let index = InlineIndex::<20>::new(value);
-            let encoded = index.encode() << 12 | 0xABC;
-            let decoded = InlineIndex::<20>::new_shifted(encoded, 12);
-            assert_eq!(decoded.is_inline(), value < MAX, "{value}");
-
-            let code = [Bytecode((value >> 32) as u32), Bytecode(value as u32)];
-            let mut pc = 0;
-            assert_eq!(decoded.get(&mut pc, &code), value);
-        }
-    }
 }

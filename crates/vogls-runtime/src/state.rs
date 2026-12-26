@@ -14,18 +14,27 @@ pub struct State<E: Copy> {
     pub listening: Listening,
 }
 
+/// State that lives for a single `run` call.
+pub struct TurnState {
+    /// Scratch space for draining transactions.
+    pub txs_out: Vec<RtSignalKey>,
+
+    pub max_time: u64,
+}
+
 impl<E: Copy> State<E> {
-    pub fn stop(&mut self, watch_table: &WatchTable<E>) {
+    pub fn stop(&mut self, watch_table: &WatchTable<E>, turn: &mut TurnState) {
         let mut listeners = watch_table.listeners(self.listening.as_mut_slice());
         self.plugins.stop(
             &mut self.runtime,
             watch_table,
             &mut listeners,
             &mut self.schedule,
+            turn,
         )
     }
 
-    pub fn finish(&mut self, watch_table: &WatchTable<E>, txs_out: &mut Vec<RtSignalKey>) {
+    pub fn finish(&mut self, watch_table: &WatchTable<E>, turn: &mut TurnState) {
         let mut listeners = watch_table.listeners(self.listening.as_mut_slice());
         self.plugins.finish(
             &mut self.runtime,
@@ -33,8 +42,17 @@ impl<E: Copy> State<E> {
             &mut listeners,
             &mut self.schedule,
             &mut self.txs,
-            txs_out,
+            turn,
         );
         self.schedule.location = ScheduleLocation::Finish;
+    }
+}
+
+impl Default for TurnState {
+    fn default() -> Self {
+        Self {
+            txs_out: Default::default(),
+            max_time: u64::MAX,
+        }
     }
 }
