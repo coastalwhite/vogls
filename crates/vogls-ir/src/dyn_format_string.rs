@@ -1,11 +1,12 @@
 use std::fmt::{self, Alignment, Write};
 use std::io;
 
+use vogls_bits::BitsRef;
 use vogls_bits::format::{BitsFormatBase, BitsFormatOptions, BitsFormatWidth};
 use vogls_utils::NonMaxU32;
 
+use crate::VSIZE_64;
 use crate::time::{TimeFormat, TimeResolution};
-use crate::{Bits, VSIZE_64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DynFormatString {
@@ -93,10 +94,10 @@ impl DynFormatString {
         Self::new(s.into(), [].into())
     }
 
-    pub fn write_to(
+    pub fn write_to<'a>(
         &self,
         f: &mut impl io::Write,
-        arguments: impl ExactSizeIterator<Item = Bits>,
+        arguments: impl ExactSizeIterator<Item = BitsRef<'a>>,
         time_format: &TimeFormat,
         time_resolution: TimeResolution,
     ) -> io::Result<()> {
@@ -107,7 +108,7 @@ impl DynFormatString {
             at = *arg_at;
             format_bits(
                 f,
-                &arg_bits,
+                arg_bits,
                 arg_fmt.padding,
                 arg_fmt.base,
                 arg_fmt.precision,
@@ -260,9 +261,9 @@ fn write_ascii_byte(f: &mut impl io::Write, b: u8) -> io::Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn format_bits(
+pub fn format_bits<'a>(
     f: &mut impl io::Write,
-    bits: &Bits,
+    bits: BitsRef<'a>,
     padding: Padding,
     base: Base,
     precision: Option<NonMaxU32>,

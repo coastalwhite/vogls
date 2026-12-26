@@ -2,6 +2,7 @@ use std::fmt::{self, Alignment};
 use std::path::Path;
 use std::sync::Arc;
 
+use vogls_bits::BitsRef;
 use vogls_codegen::HeapRef;
 use vogls_ir::bits::format::{BitsFormatBase, BitsFormatOptions};
 use vogls_ir::time::TimeResolution;
@@ -135,7 +136,7 @@ impl RtVcdOutput {
                             let VcdValue::Constant(bits) = &variable.value else {
                                 continue;
                             };
-                            writeln!(f, "{}", VcdValueDisplay(bits, variable.variable))?;
+                            writeln!(f, "{}", VcdValueDisplay(bits.borrow(), variable.variable))?;
                         }
                     }
                 }
@@ -156,13 +157,13 @@ impl RtVcdOutput {
             let signal_idx = signal.as_usize();
             let bits = self.signal_to_heap[signal_idx];
             let mode = self.signal_mode[signal_idx];
-            let bits = state.heap.load_bits(bits, mode);
+            let bits = state.heap.read_bits(bits, mode);
             for (v, slice) in self.map[*signal].iter() {
                 let bits = match slice {
-                    None => bits.clone(),
+                    None => bits.borrow(),
                     Some(slice) => bits.slicez(slice.lsb(), slice.width()),
                 };
-                writeln!(f, "{}", VcdValueDisplay(&bits, *v))?;
+                writeln!(f, "{}", VcdValueDisplay(bits, *v))?;
             }
             self.tracked[*signal] = None;
         }
@@ -335,7 +336,7 @@ impl VcdScopeItem {
     }
 }
 
-struct VcdValueDisplay<'a>(&'a Bits, VcdVariableKey);
+struct VcdValueDisplay<'a>(BitsRef<'a>, VcdVariableKey);
 
 impl<'a> fmt::Display for VcdValueDisplay<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

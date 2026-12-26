@@ -1,9 +1,7 @@
-mod alignment;
 mod heap;
 pub mod lsra;
 
-pub use alignment::HeapAlignment;
-pub use heap::{Heap, HeapBuilder, HeapOffset, HeapRef};
+pub use heap::{Heap, HeapAlignment, HeapBuilder, HeapOffset, HeapRef, HeapView};
 use vogls_ir::{
     BasicBlockKey, BinaryImmOp, BinaryOp, GlobalContext, Instruction, LogicMode, TemporalRegionKey,
     VariableKey,

@@ -24,8 +24,8 @@ use vogls_bits::shift::{
     tv_l_arithmetic_shift_right, tv_l_logical_shift_left, tv_l_logical_shift_right,
 };
 use vogls_bits::slice::ll_slice_bounded;
-use vogls_bits::util::CellSlice;
-use vogls_codegen::HeapOffset;
+use vogls_bits::util::{CellSlice, mask_size_1to64};
+use vogls_codegen::{Heap, HeapOffset};
 use vogls_ir::{LogicMode, SCALAR_VSIZE, VSIZE_64, VectorSize};
 use vogls_runtime::RuntimeState;
 
@@ -1436,12 +1436,18 @@ fn execute_heap_slice(
 
     let narrow_src: [u64; 2];
     let src = if src_size <= VSIZE_64 {
-        let at = src_addr.to_ref(src_size);
-        narrow_src = if fv {
-            let (spc, val) = state.heap.get_fv_u64(at);
-            [spc, val]
+        narrow_src = if fv && src_size >= Heap::FV_U64_MIN_SIZE {
+            let planes = state.heap.get_u64_slice(src_addr, 2);
+            [planes[0], planes[1]]
         } else {
-            [state.heap.get_tv_u64(at), 0]
+            let word = state.heap.0[src_addr.bit_offset / 64] >> (src_addr.bit_offset % 64);
+            let mask = mask_size_1to64(src_size.get());
+            let val = if fv {
+                (word >> src_size.get()) & mask
+            } else {
+                0
+            };
+            [word & mask, val]
         };
         &narrow_src[..src_num_words]
     } else {

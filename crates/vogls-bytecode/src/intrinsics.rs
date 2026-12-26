@@ -348,7 +348,7 @@ fn execute_intrinsic(
                         let value = cldctx.stack[stack_offset];
                         let value = value_to_heap_ref(value, size, mode);
                         stack_offset += 1;
-                        state.heap.load_tv_bits(value)
+                        state.heap.read_bits(value, LogicMode::TwoValue)
                     }
                     LogicMode::FourValue if size <= VSIZE_32 => {
                         let spc = cldctx.stack[stack_offset];
@@ -366,7 +366,7 @@ fn execute_intrinsic(
                         let value = cldctx.stack[stack_offset];
                         let value = value_to_heap_ref(value, size, mode);
                         stack_offset += 1;
-                        state.heap.load_fv_bits(value)
+                        state.heap.read_bits(value, LogicMode::FourValue)
                     }
                 }),
                 &state.time_format,
@@ -406,7 +406,7 @@ fn execute_intrinsic(
                                 let value = cldctx.stack[stack_offset];
                                 let value = value_to_heap_ref(value, size, mode);
                                 stack_offset += 1;
-                                state.heap.load_tv_bits(value)
+                                state.heap.read_bits(value, LogicMode::TwoValue)
                             }
                             LogicMode::FourValue if size <= VSIZE_32 => {
                                 let spc = cldctx.stack[stack_offset];
@@ -424,7 +424,7 @@ fn execute_intrinsic(
                                 let value = cldctx.stack[stack_offset];
                                 let value = value_to_heap_ref(value, size, mode);
                                 stack_offset += 1;
-                                state.heap.load_fv_bits(value)
+                                state.heap.read_bits(value, LogicMode::FourValue)
                             }
                         }),
                     &state.time_format,

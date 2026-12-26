@@ -483,14 +483,14 @@ fn store_initial_value(
     flags: ScheduleFlags,
     value: &vogls_ir::Bits,
 ) {
-    heap.store_bits(signal, mode, value);
+    heap.write_bits(value.borrow(), signal.offset, mode);
     for index in 0..flags.num_shadows() {
         let offset = signal.offset.bit_offset as u64;
         let shadow = HeapBuilder::shadow_offset(mode, signal.size, offset, index);
         let shadow = HeapOffset {
             bit_offset: shadow as usize,
         };
-        heap.store_bits(shadow.to_ref(signal.size), mode, value);
+        heap.write_bits(value.borrow(), shadow, mode);
     }
 }
 

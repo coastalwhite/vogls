@@ -411,7 +411,7 @@ impl BytecodeInstruction for RealInstr {
                     let addr = regs.get_as_addr(rs1);
                     regs[rd] = state
                         .heap
-                        .load_tv_bits(addr.to_ref(size))
+                        .read_bits(addr.to_ref(size), LogicMode::TwoValue)
                         .as_signed_f64()
                         .to_bits();
                 }
@@ -428,7 +428,7 @@ impl BytecodeInstruction for RealInstr {
                     let addr = regs.get_as_addr(rs1);
                     regs[rd] = state
                         .heap
-                        .load_fv_bits(addr.to_ref(size))
+                        .read_bits(addr.to_ref(size), LogicMode::FourValue)
                         .as_signed_f64()
                         .to_bits();
                 }
@@ -442,7 +442,7 @@ impl BytecodeInstruction for RealInstr {
                     let addr = regs.get_as_addr(rs1);
                     regs[rd] = state
                         .heap
-                        .load_tv_bits(addr.to_ref(size))
+                        .read_bits(addr.to_ref(size), LogicMode::TwoValue)
                         .as_unsigned_f64()
                         .to_bits();
                 }
@@ -457,7 +457,7 @@ impl BytecodeInstruction for RealInstr {
                     let addr = regs.get_as_addr(rs1);
                     regs[rd] = state
                         .heap
-                        .load_fv_bits(addr.to_ref(size))
+                        .read_bits(addr.to_ref(size), LogicMode::FourValue)
                         .as_unsigned_f64()
                         .to_bits();
                 }

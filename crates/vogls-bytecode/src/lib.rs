@@ -1355,7 +1355,7 @@ fn write_operands(
             RegStorage::Heap => {
                 write!(f, "{} = heap[0x{:x}]", operand.name(), regs[reg],)?;
                 if let Some(size) = operand.size() {
-                    let value = heap.load_bits(
+                    let value = heap.read_bits(
                         HeapOffset {
                             bit_offset: regs[reg] as usize,
                         }
