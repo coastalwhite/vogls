@@ -2,11 +2,12 @@ use std::mem::offset_of;
 
 use vogls_utils::{FfiBoxSlice, FfiRing, FfiVec};
 
+use crate::RuntimeState;
 use crate::plugins::{PluginHooks, Plugins};
 use crate::region_writes::RegionWrite;
+use crate::state::TurnState;
 use crate::transactions::Transactions;
 use crate::watch::{Listeners, WatchTable};
-use crate::{RtSignalKey, RuntimeState};
 
 /// The event schedule shared by the bytecode and CLIF backends.
 ///
@@ -193,8 +194,7 @@ impl<E: Copy> Schedule<E> {
         listeners: &mut Listeners<E>,
         plugins: &mut Plugins,
         txs: &mut Transactions,
-        txs_out: &mut Vec<RtSignalKey>,
-        max_time: u64,
+        turn: &mut TurnState,
     ) -> Advance {
         debug_assert_eq!(self.location, ScheduleLocation::InTimestep);
         debug_assert!(self.active.is_empty());
@@ -202,14 +202,7 @@ impl<E: Copy> Schedule<E> {
         // Delta Cycle loop.
         loop {
             if plugins.any.contains(PluginHooks::END_DELTA) {
-                if plugins.any.contains(PluginHooks::END_TIMESTEP) {
-                    plugins.end_ts_txs |= txs;
-                }
-
-                txs.drain(txs_out);
-                for &plugin in &plugins.end_delta {
-                    plugins.states[plugin as usize].end_delta(state, txs_out.as_slice());
-                }
+                plugins.end_delta(state, watchers, listeners, self, txs, turn);
                 if !self.active.is_empty() {
                     return Advance::Region;
                 }
@@ -238,16 +231,7 @@ impl<E: Copy> Schedule<E> {
         }
 
         if plugins.any.contains(PluginHooks::END_TIMESTEP) {
-            if plugins.any.contains(PluginHooks::END_DELTA) {
-                // @NOTE: The region writes may have added new transactions. So we muse merge the
-                // two.
-                txs.drain_or(&mut plugins.end_ts_txs);
-            }
-
-            txs.drain(txs_out);
-            for &plugin in &plugins.end_ts {
-                plugins.states[plugin as usize].end_timestep(state, txs_out.as_slice());
-            }
+            plugins.end_timestep(state, watchers, listeners, self, txs, turn);
             if !self.active.is_empty() {
                 return Advance::Region;
             }
@@ -267,8 +251,8 @@ impl<E: Copy> Schedule<E> {
         }
 
         // Stop if we reach the maximum time.
-        if self.next_time > max_time {
-            state.time = max_time;
+        if self.next_time > turn.max_time {
+            state.time = turn.max_time;
             return Advance::MaxTime;
         }
 
@@ -311,12 +295,7 @@ impl<E: Copy> Schedule<E> {
         self.next_time = next_time;
         state.time = target;
 
-        if plugins.any.contains(PluginHooks::BEGIN_TIMESTEP) {
-            for &plugin in &plugins.begin_ts {
-                plugins.states[plugin as usize].begin_timestep(state);
-            }
-        }
-
+        plugins.begin_timestep(state, watchers, listeners, self, txs, turn);
         self.location = ScheduleLocation::InTimestep;
         Advance::Timestep
     }

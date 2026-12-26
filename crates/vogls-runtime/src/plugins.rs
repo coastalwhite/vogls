@@ -1,6 +1,9 @@
+use vogls_codegen::HeapView;
+use vogls_ir::Region;
 use vogls_utils::bitflags;
 
 use crate::schedule::Schedule;
+use crate::state::TurnState;
 use crate::transactions::Transactions;
 use crate::watch::{Listeners, WatchTable};
 use crate::{RtSignalKey, RuntimeState};
@@ -25,6 +28,66 @@ pub struct Plugins {
     pub end_delta: Box<[u32]>,
     pub end_ts: Box<[u32]>,
     pub end_ts_txs: Transactions,
+}
+
+pub struct PluginView<'a> {
+    pub state: RuntimeStateView<'a>,
+    pub schedule: &'a mut dyn ScheduleView,
+    max_time: &'a mut u64,
+    pub txs: &'a [RtSignalKey],
+}
+
+impl<'a> PluginView<'a> {
+    fn new<E: Copy>(
+        state: &'a mut RuntimeState,
+        schedule: &'a mut Schedule<E>,
+        turn: &'a mut TurnState,
+    ) -> Self {
+        Self {
+            state: RuntimeStateView {
+                heap: &mut state.heap,
+                time: state.time,
+            },
+            schedule,
+            max_time: &mut turn.max_time,
+            txs: turn.txs_out.as_slice(),
+        }
+    }
+
+    pub fn max_time(&self) -> Option<u64> {
+        (*self.max_time != u64::MAX).then_some(*self.max_time)
+    }
+    pub fn set_max_time(&mut self, time: Option<u64>) {
+        *self.max_time = time.map_or(u64::MAX, |t| t.max(self.state.time));
+    }
+}
+
+pub struct RuntimeStateView<'a> {
+    pub heap: &'a mut HeapView,
+    pub time: u64,
+}
+
+pub trait ScheduleView {
+    fn next_region(&self) -> Option<Region>;
+    fn next_time(&self) -> Option<u64>;
+}
+
+impl<E: Copy> ScheduleView for Schedule<E> {
+    fn next_region(&self) -> Option<Region> {
+        Some(match self.regions.iter().position(|r| !r.is_empty())? {
+            0 => Region::Inactive,
+            1 => Region::NonBlocking,
+            2 => Region::Monitor,
+            _ => unreachable!(),
+        })
+    }
+    fn next_time(&self) -> Option<u64> {
+        if self.next_time == u64::MAX {
+            None
+        } else {
+            Some(self.next_time)
+        }
+    }
 }
 
 impl Clone for Plugins {
@@ -93,9 +156,9 @@ impl Plugins {
         listeners: &mut Listeners<E>,
         schedule: &mut Schedule<E>,
         txs: &mut Transactions,
-        txs_out: &mut Vec<RtSignalKey>,
+        turn: &mut TurnState,
     ) {
-        self.begin_timestep(state, watchers, listeners, schedule, txs, txs_out);
+        self.begin_timestep(state, watchers, listeners, schedule, txs, turn);
     }
 
     pub fn begin_timestep<E: Copy>(
@@ -103,13 +166,61 @@ impl Plugins {
         state: &mut RuntimeState,
         _watchers: &WatchTable<E>,
         _listeners: &mut Listeners<E>,
-        _schedule: &mut Schedule<E>,
+        schedule: &mut Schedule<E>,
         _txs: &mut Transactions,
-        _txs_out: &mut Vec<RtSignalKey>,
+        turn: &mut TurnState,
     ) {
         if self.any.contains(PluginHooks::BEGIN_TIMESTEP) {
+            turn.txs_out.clear();
+            let mut view = PluginView::new(state, schedule, turn);
             for &plugin in &self.begin_ts {
-                self.states[plugin as usize].begin_timestep(state);
+                self.states[plugin as usize].begin_timestep(&mut view);
+            }
+        }
+    }
+
+    pub fn end_delta<E: Copy>(
+        &mut self,
+        state: &mut RuntimeState,
+        _watchers: &WatchTable<E>,
+        _listeners: &mut Listeners<E>,
+        schedule: &mut Schedule<E>,
+        txs: &mut Transactions,
+        turn: &mut TurnState,
+    ) {
+        if self.any.contains(PluginHooks::END_DELTA) {
+            if self.any.contains(PluginHooks::END_TIMESTEP) {
+                self.end_ts_txs |= txs;
+            }
+
+            txs.drain(&mut turn.txs_out);
+            let mut view = PluginView::new(state, schedule, turn);
+            for &plugin in &self.end_delta {
+                self.states[plugin as usize].end_delta(&mut view);
+            }
+        }
+    }
+
+    pub fn end_timestep<E: Copy>(
+        &mut self,
+        state: &mut RuntimeState,
+        _watchers: &WatchTable<E>,
+        _listeners: &mut Listeners<E>,
+        schedule: &mut Schedule<E>,
+        txs: &mut Transactions,
+        turn: &mut TurnState,
+    ) {
+        if self.any.contains(PluginHooks::END_TIMESTEP) {
+            if self.any.contains(PluginHooks::END_DELTA) {
+                // @NOTE: The region writes may have added new transactions. So we muse merge the
+                // two.
+                txs.drain_or(&mut self.end_ts_txs);
+            }
+
+            txs.drain(&mut turn.txs_out);
+            let mut view = PluginView::new(state, schedule, turn);
+            for &plugin in &self.end_ts {
+                self.states[plugin as usize].end_timestep(&mut view);
             }
         }
     }
@@ -119,11 +230,14 @@ impl Plugins {
         state: &mut RuntimeState,
         _watchers: &WatchTable<E>,
         _listeners: &mut Listeners<E>,
-        _schedule: &mut Schedule<E>,
+        schedule: &mut Schedule<E>,
+        turn: &mut TurnState,
     ) {
         if !self.states.is_empty() {
+            turn.txs_out.clear();
+            let mut view = PluginView::new(state, schedule, turn);
             for plugin in self.states.iter_mut() {
-                plugin.stop(state);
+                plugin.stop(&mut view);
             }
         }
     }
@@ -133,9 +247,9 @@ impl Plugins {
         state: &mut RuntimeState,
         _watchers: &WatchTable<E>,
         _listeners: &mut Listeners<E>,
-        _schedule: &mut Schedule<E>,
+        schedule: &mut Schedule<E>,
         txs: &mut Transactions,
-        txs_out: &mut Vec<RtSignalKey>,
+        turn: &mut TurnState,
     ) {
         use PluginHooks as H;
         if !self.states.is_empty() {
@@ -143,9 +257,10 @@ impl Plugins {
                 txs.drain_or(&mut self.end_ts_txs);
             }
 
-            let txs = txs.drain(txs_out);
+            txs.drain(&mut turn.txs_out);
+            let mut view = PluginView::new(state, schedule, turn);
             for plugin in self.states.iter_mut() {
-                plugin.finish(state, txs);
+                plugin.finish(&mut view);
             }
         }
     }
@@ -156,10 +271,10 @@ pub trait RuntimePlugin: std::any::Any + Send + Sync + 'static {
     fn clone(&self) -> RuntimePluginState;
     fn hooks(&self) -> PluginHooks;
 
-    fn begin_timestep(&mut self, state: &mut RuntimeState);
-    fn end_timestep(&mut self, state: &mut RuntimeState, txs: &[RtSignalKey]);
-    fn end_delta(&mut self, state: &mut RuntimeState, txs: &[RtSignalKey]);
+    fn begin_timestep(&mut self, view: &mut PluginView<'_>);
+    fn end_timestep(&mut self, view: &mut PluginView<'_>);
+    fn end_delta(&mut self, view: &mut PluginView<'_>);
 
-    fn stop(&mut self, state: &mut RuntimeState);
-    fn finish(&mut self, state: &mut RuntimeState, txs: &[RtSignalKey]);
+    fn stop(&mut self, view: &mut PluginView<'_>);
+    fn finish(&mut self, state: &mut PluginView<'_>);
 }

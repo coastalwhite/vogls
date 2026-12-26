@@ -1,3 +1,4 @@
+use std::cmp;
 use std::ffi::c_void;
 use std::io::Write as _;
 use std::mem::ManuallyDrop;
@@ -12,6 +13,7 @@ use vogls_ir::{Bits, GlobalContext, LogicMode, Mode, ReadMem, VectorSize};
 use vogls_runtime::commit::commit;
 use vogls_runtime::plugins::Plugins;
 use vogls_runtime::schedule::{Advance, ScheduleLocation};
+use vogls_runtime::state::TurnState;
 use vogls_runtime::transactions::Transactions;
 use vogls_runtime::watch::{Listening, WatchTable};
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState, RuntimeStatistics};
@@ -482,8 +484,7 @@ pub struct ColdContextT<'a> {
     /// The dirty bitset of `txs`, one bit per word of `txs_words`: set along with every bit.
     txs_dirty: *mut u64,
     txs: Transactions,
-    /// Scratch buffer to hand the updated signals to the plugins.
-    txs_out: Vec<RtSignalKey>,
+    turn: TurnState,
 
     heap_len: usize,
     readmems: *const ClifReadMem,
@@ -680,7 +681,10 @@ impl ClifDesign {
         world: &mut dyn World,
         max_time: u64,
     ) -> Result<(), RuntimeError> {
-        let mut txs_out = Vec::new();
+        let mut turn = TurnState {
+            txs_out: Vec::new(),
+            max_time: cmp::max(state.runtime.time, max_time),
+        };
         match state.schedule.location {
             ScheduleLocation::BeforeStart => state.plugins.start(
                 &mut state.runtime,
@@ -688,7 +692,7 @@ impl ClifDesign {
                 &mut self.watchers().listeners(state.listening.as_mut_slice()),
                 &mut state.schedule,
                 &mut state.txs,
-                &mut txs_out,
+                &mut turn,
             ),
             ScheduleLocation::BetweenTimestep => state.plugins.begin_timestep(
                 &mut state.runtime,
@@ -696,7 +700,7 @@ impl ClifDesign {
                 &mut self.watchers().listeners(state.listening.as_mut_slice()),
                 &mut state.schedule,
                 &mut state.txs,
-                &mut txs_out,
+                &mut turn,
             ),
             ScheduleLocation::InTimestep => {}
             ScheduleLocation::Finish => {
@@ -731,7 +735,7 @@ impl ClifDesign {
             txs_words: txs.words_ptr(),
             txs_dirty: txs.dirty_ptr(),
             txs,
-            txs_out,
+            turn,
             time_format: state.runtime.time_format.clone(),
             time_resolution: self.time_resolution,
             heap_len: state.runtime.heap.0.len(),
@@ -772,8 +776,7 @@ impl ClifDesign {
                 &mut listeners,
                 &mut state.plugins,
                 &mut cldctx.txs,
-                &mut cldctx.txs_out,
-                max_time,
+                &mut cldctx.turn,
             );
 
             match advance {
@@ -794,9 +797,9 @@ impl ClifDesign {
         state.txs = cldctx.txs;
         let watch_table = self.watchers();
         if is_finish {
-            state.finish(watch_table, &mut cldctx.txs_out);
+            state.finish(watch_table, &mut cldctx.turn);
         } else {
-            state.stop(watch_table)
+            state.stop(watch_table, &mut cldctx.turn)
         }
         match cldctx.error {
             None => Ok(()),

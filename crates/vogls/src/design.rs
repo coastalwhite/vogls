@@ -10,6 +10,7 @@ use vogls_ir::{Bits, GlobalContext, LogicMode, SignalKey, SignalSlice, VectorSiz
 use vogls_runtime::commit::WriteTx;
 use vogls_runtime::plugins::Plugins;
 use vogls_runtime::schedule::ScheduleLocation;
+use vogls_runtime::state::TurnState;
 use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::VgHashMap;
 pub use vogls_verilog::arena::Arena;
@@ -156,11 +157,11 @@ impl Design {
 
         match (&self.backend, state) {
             (DesignBackend::Bytecode { design }, DesignState::Bytecode(state)) => {
-                state.finish(&design.watchers, &mut Vec::new());
+                state.finish(&design.watchers, &mut TurnState::default());
             }
             #[cfg(feature = "native")]
             (DesignBackend::Cranelift { design }, DesignState::Cranelift(state)) => {
-                state.finish(design.watchers(), &mut Vec::new());
+                state.finish(design.watchers(), &mut TurnState::default());
             }
 
             #[allow(unreachable_patterns)]

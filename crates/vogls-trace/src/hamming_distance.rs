@@ -4,8 +4,8 @@ use vogls::{
     ElaboratedDesign, FinalizeContext, LogicMode, RtSignalKey, SignalHandle, VSymbol, VectorSize,
 };
 use vogls_bits::SixBitSize;
-use vogls_codegen::{Heap, HeapAlignment};
-use vogls_runtime::plugins::PluginHooks;
+use vogls_codegen::{HeapAlignment, HeapView};
+use vogls_runtime::plugins::{PluginHooks, PluginView};
 use vogls_utils::NonMaxU64;
 use vogls_verilog::elaborate::SignalKind;
 
@@ -332,9 +332,9 @@ impl RtHammingDistance {
 
     /// Start recording at `time`, with `heap` as the baseline the first distance is taken
     /// against. Whatever was recorded before is discarded.
-    pub fn start(&mut self, time: u64, heap: &Heap) {
+    pub fn start(&mut self, time: u64, heap: &HeapView) {
         self.running = true;
-        self.shadow = Some(ShadowHeap::new(heap.clone()));
+        self.shadow = Some(ShadowHeap::new(heap));
         self.times.clear();
         self.distances.clear();
         self.times.push(time);
@@ -351,16 +351,16 @@ impl RtHammingDistance {
         )
     }
 
-    fn record(&mut self, time: u64, heap: &Heap, txs: &[RtSignalKey]) {
+    fn record(&mut self, time: u64, heap: &HeapView, txs: &[RtSignalKey]) {
         if self.shadow.is_none() {
-            self.shadow = Some(ShadowHeap::new(heap.clone()));
+            self.shadow = Some(ShadowHeap::new(heap));
             self.times.push(time);
             self.distances.push(0);
             return;
         }
         let shadow = self.shadow.as_mut().unwrap();
         let heap_sha = shadow.heap.0.as_ref();
-        let heap_cur = heap.0.as_ref();
+        let heap_cur = heap.as_words();
 
         // Only the sites of a signal that was written can have changed. Every write to a traced
         // signal pushes a transaction, since tracing it marks it as probed.
@@ -396,22 +396,22 @@ impl vogls::runtime::plugins::RuntimePlugin for RtHammingDistance {
         PluginHooks::END_TIMESTEP
     }
 
-    fn begin_timestep(&mut self, _state: &mut vogls_runtime::RuntimeState) {}
-    fn end_delta(&mut self, _state: &mut vogls::runtime::RuntimeState, _txs: &[RtSignalKey]) {}
+    fn begin_timestep(&mut self, _view: &mut PluginView<'_>) {}
+    fn end_delta(&mut self, _view: &mut PluginView<'_>) {}
 
-    fn end_timestep(&mut self, state: &mut vogls::runtime::RuntimeState, txs: &[RtSignalKey]) {
+    fn end_timestep(&mut self, view: &mut PluginView<'_>) {
         if !self.running {
             return;
         }
-        self.record(state.time, &state.heap, txs);
+        self.record(view.state.time, view.state.heap, view.txs);
     }
 
-    fn stop(&mut self, _state: &mut vogls_runtime::RuntimeState) {}
-    fn finish(&mut self, state: &mut vogls::runtime::RuntimeState, txs: &[RtSignalKey]) {
-        if !self.running || txs.is_empty() {
+    fn stop(&mut self, _view: &mut PluginView<'_>) {}
+    fn finish(&mut self, view: &mut PluginView<'_>) {
+        if !self.running || view.txs.is_empty() {
             return;
         }
 
-        self.record(state.time, &state.heap, txs);
+        self.record(view.state.time, view.state.heap, view.txs);
     }
 }
