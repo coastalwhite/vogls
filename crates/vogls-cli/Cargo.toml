@@ -6,6 +6,9 @@ description = "Command-line interface of the Vogls Verilog simulator"
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "vogls_cli"
+
 [[bin]]
 name = "vogls"
 path = "src/main.rs"
@@ -14,6 +17,7 @@ doc = false
 [dependencies]
 vogls = { workspace = true, features = ["unstable", "stdworld"] }
 clap.workspace = true
+vogls-vpi = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 vogls = { workspace = true, features = ["profile"] }
@@ -25,3 +29,4 @@ workspace = true
 default = ["native"]
 tailcall = ["vogls/tailcall"]
 native = ["vogls/native"]
+vpi = ["dep:vogls-vpi"]

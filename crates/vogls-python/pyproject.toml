@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.9.4,<2"]
+requires = ["maturin>=1.12.1,<2"]
 build-backend = "maturin"
 
 [project]
@@ -11,11 +11,19 @@ license = "MIT"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+cocotb = ["cocotb>=2.1,<3"]
+
+[project.scripts]
+vogls = "vogls.__main__:main"
+
 [project.urls]
 Repository = "https://github.com/coastalwhite/vogls"
 
 [dependency-groups]
 dev = [
+    # cocotb has no wheels for newer versions yet; its tests are skipped there.
+    "cocotb>=2.1,<3; python_version < '3.15'",
     "numpy>=2.4.6",
     "pdoc>=16.0.0",
     "pytest>=9.1.1",
@@ -24,3 +32,5 @@ dev = [
 [tool.maturin]
 python-source = "python"
 module-name = "vogls.vogls"
+# The launcher that `build.rs` compiles.
+include = [{ path = "vogls-launcher", from = "out-dir", to = "vogls/" }]

@@ -344,6 +344,9 @@ class Value:
     def repeat(self, n: int) -> Array:
         """An array of `n` copies of this value."""
 
+def _main(args: list[str]) -> int:
+    """Run the `vogls` command with `args`, and return its exit code."""
+
 def welch_t_test(lhs: Array, rhs: Array, order: int = 1) -> Value:
     """Welch's t-test between two unsigned arrays, for the moment `order`."""
 

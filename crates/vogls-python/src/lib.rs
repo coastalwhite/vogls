@@ -44,6 +44,8 @@ mod array;
 mod buffer;
 mod numpy;
 mod ops;
+#[cfg(unix)]
+mod vpi;
 mod world;
 
 pub struct Wrap<T>(T);
@@ -1231,6 +1233,14 @@ mod vogls {
                 Value::Bits(v) => format!("Value({})", Bits { inner: v.clone() }.__repr__()),
             }
         }
+    }
+
+    /// Runs the `vogls` command with `args`, which starts with the name of the program, and returns
+    /// its exit code. VPI applications have to run in the launcher instead.
+    #[pyfunction]
+    #[pyo3(name = "_main")]
+    fn cli_main(py: Python<'_>, args: Vec<std::ffi::OsString>) -> i32 {
+        py.detach(|| vogls_cli::main(args))
     }
 
     /// Welch's t-test between two unsigned arrays, for the statistical moment `order`: a

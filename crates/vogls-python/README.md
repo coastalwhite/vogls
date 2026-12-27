@@ -77,6 +77,32 @@ This prints a large score for cycle 7, where `a ^ b` is computed. In the other
 cycles, the same bits toggle in every run, so neither group has any variance
 and the score is `nan`.
 
+# Command line
+
+The package also installs the `vogls` command, the command-line interface of the
+simulator. `uvx vogls --help` runs it without installing anything.
+
+To load a VPI application with `--vpi`, set the environment variable
+`VOGLS_LAUNCHER=1`. The simulator then runs outside of the Python interpreter,
+which VPI applications need.
+
+# cocotb
+
+With the `cocotb` extra (`pip install vogls[cocotb]`), Vogls runs
+[cocotb](https://www.cocotb.org) testbenches. Importing `vogls.cocotb` registers
+the runner with cocotb:
+
+```python
+import vogls.cocotb  # noqa: F401
+from cocotb_tools.runner import get_runner
+
+runner = get_runner("vogls")
+runner.build(sources=["dut.v"], hdl_toplevel="dut")
+runner.test(hdl_toplevel="dut", test_module="test_dut")
+```
+
+See the documentation of `vogls.cocotb` for the options that Vogls supports.
+
 # Output and the `World`
 
 A simulation's standard output and error, such as the text of `$display`, go

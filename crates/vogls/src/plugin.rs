@@ -6,7 +6,7 @@ use vogls_frontend::ident_table::IdentTable;
 use vogls_frontend::symbol_table::{FrozenSymbolTable, SymbolId};
 use vogls_ir::time::TimeResolution;
 use vogls_ir::vcd::{NetType, VcdVariableKey};
-use vogls_ir::{LogicMode, SCALAR_VSIZE, SignalKey, SignalSlice};
+use vogls_ir::{Bits, LogicMode, SCALAR_VSIZE, SignalKey, SignalSlice};
 use vogls_runtime::RtSignalKey;
 use vogls_runtime::plugins::RuntimePlugin;
 use vogls_utils::{SecondaryTable, TableKey as _, VgHashMap, VgHashSet};
@@ -43,6 +43,18 @@ pub struct FinalizeContext<'a> {
 }
 
 impl FinalizeContext<'_> {
+    /// The runtime signal that `handle` is read from, or its value if the signal was folded into a
+    /// constant.
+    pub fn probe_signal(&self, handle: SignalHandle) -> Result<RtSignal, Bits> {
+        let Symbol::Signal(symbol) = &self.table[handle.symbol].content else {
+            unreachable!("a signal handle refers to a signal");
+        };
+        match &symbol.value {
+            SignalValue::Signal(_) => Ok(self.handle_map[&handle]),
+            SignalValue::Constant(bits) => Err(bits.clone()),
+        }
+    }
+
     /// The runtime signal that `handle` is written to from outside of the design.
     pub fn drive_signal(&self, handle: SignalHandle) -> Option<RtSignal> {
         let Symbol::Signal(symbol) = &self.table[handle.symbol].content else {
