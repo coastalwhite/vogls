@@ -18,6 +18,19 @@ fn extension(last: u8) -> u8 {
     }
 }
 
+fn or_digit<const NBITS_PER_VALUE: usize>(words: &mut [u64], at: u32, digit: u8) {
+    let (word, shift) = ((at / 64) as usize, at % 64);
+    words[word] |= u64::from(digit) << shift;
+
+    // The digit can continue in the next word.
+    if !NBITS_PER_VALUE.is_power_of_two()
+        && shift as usize + NBITS_PER_VALUE > 64
+        && let Some(next) = words.get_mut(word + 1)
+    {
+        *next |= u64::from(digit) >> (64 - shift);
+    }
+}
+
 fn take_bits<const NBITS_PER_VALUE: usize>(
     s: &str,
     size: VectorSize,
@@ -66,7 +79,7 @@ fn take_bits<const NBITS_PER_VALUE: usize>(
                 continue;
             }
             let v = to_value(b);
-            value[(i as usize) / 64] |= (v as u64) << ((i as usize) % 64);
+            or_digit::<NBITS_PER_VALUE>(&mut value, i, v);
             i += NBITS_PER_VALUE as u32;
             if i >= size.get() {
                 break;
@@ -130,8 +143,9 @@ fn take_bits<const NBITS_PER_VALUE: usize>(
             _ => ((1u8 << NBITS_PER_VALUE) - 1, to_value(b)),
         };
 
-        value[(i as usize) / 64] |= (spc as u64) << (i % 64);
-        value[nwords + (i as usize) / 64] |= (val as u64) << (i % 64);
+        let (spc_words, val_words) = value.split_at_mut(nwords);
+        or_digit::<NBITS_PER_VALUE>(spc_words, i, spc);
+        or_digit::<NBITS_PER_VALUE>(val_words, i, val);
         i += NBITS_PER_VALUE as u32;
     }
     Ok(Bits::from_boxed_slice(Mode::FourValue, size, value.into()))
@@ -158,127 +172,12 @@ pub fn parse_bits_hexadecimal(s: &str, size: VectorSize) -> Result<Bits, BitsPar
     )
 }
 pub fn parse_bits_octal(s: &str, size: VectorSize) -> Result<Bits, BitsParseError> {
-    let mut has_four_value_logic = false;
-    let mut contains_value = false;
-    let mut has_invalid_digit = false;
-    for b in s.as_bytes() {
-        has_four_value_logic |= matches!(b, b'x' | b'X' | b'z' | b'Z' | b'?');
-        contains_value |= matches!(b, b'0'..b'8');
-        has_invalid_digit |= !matches!(b, b'0'..b'8' | b'_' | b'x' | b'X' | b'z' | b'Z' | b'?');
-    }
-
-    let has_at_least_one_digit = !has_four_value_logic && !contains_value;
-    if has_invalid_digit || has_at_least_one_digit {
-        return Err(BitsParseError);
-    }
-
-    // Case 1: Inlineable two-value logic.
-    if !has_four_value_logic && size.get() <= 64 {
-        let mut value = 0u64;
-        let mut i = 0;
-        for b in s.bytes().rev() {
-            if b == b'_' {
-                continue;
-            }
-            let v = b - b'0';
-            value |= u64::from(v) << i;
-            i += 3;
-            if i >= size.get() {
-                break;
-            }
-        }
-        return Ok(Bits::from_u64(size, value));
-    };
-
-    // Case 2: Non-inlineable two-value logic.
-    if !has_four_value_logic {
-        let nwords = size.get().div_ceil(64) as usize;
-        let mut value = vec![0u64; nwords];
-        let mut i = 0;
-        for j in 0..s.len() {
-            let b = s.as_bytes()[s.len() - j - 1];
-            if b == b'_' {
-                continue;
-            }
-
-            let v = b - b'0';
-            value[i / 64] |= (v as u64) << (i % 64);
-            if i % 64 >= 63 && 64 - i % 64 < size.get() as usize - i {
-                value[(i / 64) + 1] |= (v as u64) >> (64 - (i % 64));
-            }
-            i += 3;
-        }
-        return Ok(Bits::from_boxed_slice(Mode::TwoValue, size, value.into()));
-    }
-
-    // Case 3: Inlineable four-value logic.
-    if size.get() <= 32 {
-        let mut res_spc = 0u32;
-        let mut res_val = 0u32;
-        let mut i = 0;
-        for b in s.bytes().rev() {
-            if b == b'_' {
-                continue;
-            }
-
-            let (spc, val) = match b {
-                b'x' | b'X' => (0u8, 0u8),
-                b'z' | b'Z' | b'?' => (0u8, 0b111u8),
-                _ => (0b111u8, b - b'0'),
-            };
-
-            res_val |= u32::from(val) << i;
-            res_spc |= u32::from(spc) << i;
-            i += 3;
-        }
-        if i < size.get() {
-            let fst = s.as_bytes().iter().find(|b| **b != b'_').unwrap();
-            let (spc, val) = match fst {
-                b'x' | b'X' => (0, 0),
-                b'z' | b'Z' | b'?' => (0, 0b111),
-                _ => (0b111u8, fst - b'0'),
-            };
-            while i < size.get() {
-                res_val |= u32::from(val) << i;
-                res_spc |= u32::from(spc) << i;
-                i += 3;
-            }
-        }
-        return Ok(Bits::from_four_value_u64(size, res_spc, res_val));
-    }
-
-    // Case 4: Non-inlineable four-value logic.
-    let nwords = size.get().div_ceil(64) as usize;
-    let mut value = vec![0u64; 2 * nwords];
-    let mut i = 0;
-    let mut j = 0;
-    let mut last = 0u8;
-    while i < size.get() {
-        let b = if let Some(idx) = (s.len() - 1).checked_sub(j) {
-            j += 1;
-            s.as_bytes()[idx]
-        } else {
-            extension(last)
-        };
-        if b == b'_' {
-            continue;
-        }
-        last = b;
-
-        let (spc, val) = match b {
-            b'x' | b'X' => (0u8, 0u8),
-            b'z' | b'Z' | b'?' => (0u8, 0b111u8),
-            _ => (0b111u8, b - b'0'),
-        };
-        value[(i as usize) / 64] |= (spc as u64) << (i % 64);
-        value[nwords + (i as usize) / 64] |= (val as u64) << (i % 64);
-        if i % 64 >= 63 && 64 - i % 64 < size.get() - i {
-            value[(i as usize / 64) + 1] |= (spc as u64) >> (64 - i % 64);
-            value[nwords + (i as usize / 64) + 1] |= (val as u64) >> (64 - i % 64);
-        }
-        i += 3;
-    }
-    Ok(Bits::from_boxed_slice(Mode::FourValue, size, value.into()))
+    take_bits::<3>(
+        s,
+        size,
+        |b| b.wrapping_sub(b'0'),
+        |b| matches!(b, b'0'..=b'7' | b'x' | b'X' | b'z' | b'Z' | b'?'),
+    )
 }
 
 #[cfg(test)]
@@ -433,5 +332,37 @@ mod tests {
                 0o213 >> 1
             ])
         );
+    }
+
+    /// Octal digits can cross the words of a value, which binary digits cannot.
+    #[test]
+    fn octal_as_binary() {
+        const DIGITS: [(char, &str); 10] = [
+            ('0', "000"),
+            ('1', "001"),
+            ('2', "010"),
+            ('3', "011"),
+            ('4', "100"),
+            ('5', "101"),
+            ('6', "110"),
+            ('7', "111"),
+            ('x', "xxx"),
+            ('z', "zzz"),
+        ];
+        for size in 1..=200 {
+            let size = VectorSize::new(size).unwrap();
+            for len in 1..=70 {
+                // Without and with `x` and `z`.
+                for num_digits in [8, 10] {
+                    let digits = (0..len).map(|i| DIGITS[(i * 7 + len) % num_digits]);
+                    let (octal, binary): (String, String) = digits.unzip();
+                    assert_eq!(
+                        parse_bits_octal(&octal, size),
+                        parse_bits_binary(&binary, size),
+                        "{size}'o{octal}"
+                    );
+                }
+            }
+        }
     }
 }
