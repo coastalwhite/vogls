@@ -40,7 +40,9 @@ pub struct PluginView<'a> {
 }
 
 impl<'a> PluginView<'a> {
-    /// The next region of the current timestep that has events or writes.
+    /// The first region of the current timestep that has events or writes. This is
+    /// [`Region::Active`] if there are active events, including those woken by
+    /// [`PluginView::commit_bits`].
     pub fn next_region(&self) -> Option<Region> {
         self.schedule.next_region()
     }
@@ -94,6 +96,9 @@ struct ScheduleContext<'a, 'l, E: Copy> {
 
 impl<E: Copy> ScheduleView for ScheduleContext<'_, '_, E> {
     fn next_region(&self) -> Option<Region> {
+        if !self.schedule.active.is_empty() {
+            return Some(Region::Active);
+        }
         let index = self.schedule.regions.iter().position(|r| !r.is_empty())?;
         Some(match index {
             0 => Region::Inactive,
