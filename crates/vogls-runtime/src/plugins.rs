@@ -1,3 +1,5 @@
+use std::cmp;
+
 use vogls_codegen::HeapView;
 use vogls_ir::{Bits, Region, SignalSlice};
 use vogls_utils::bitflags;
@@ -40,9 +42,7 @@ pub struct PluginView<'a> {
 }
 
 impl<'a> PluginView<'a> {
-    /// The first region of the current timestep that has events or writes. This is
-    /// [`Region::Active`] if there are active events, including those woken by
-    /// [`PluginView::commit_bits`].
+    /// The first region of the current timestep that has events or writes.
     pub fn next_region(&self) -> Option<Region> {
         self.schedule.next_region()
     }
@@ -57,6 +57,21 @@ impl<'a> PluginView<'a> {
     }
     pub fn set_max_time(&mut self, time: Option<u64>) {
         *self.max_time = time.map_or(u64::MAX, |t| t.max(self.state.time));
+    }
+
+    pub fn wake_time(&self) -> Option<u64> {
+        self.schedule.wake_time()
+    }
+
+    /// Sets the time of the next wake: a timestep that happens even if the design has no events
+    /// then.
+    ///
+    /// The wake is shared by all plugins and is cleared once it is reached.
+    pub fn set_wake_time(&mut self, time: Option<u64>) {
+        if let Some(time) = time {
+            assert!(time > self.state.time, "can only wake at a later time");
+        }
+        self.schedule.set_wake_time(time);
     }
 
     /// Writes `bits` to `slice` of `signal`, or to the whole signal if `slice` is `None`, and
@@ -75,6 +90,8 @@ pub struct RuntimeStateView<'a> {
 trait ScheduleView {
     fn next_region(&self) -> Option<Region>;
     fn next_time(&self) -> Option<u64>;
+    fn wake_time(&self) -> Option<u64>;
+    fn set_wake_time(&mut self, time: Option<u64>);
     fn commit_bits(
         &mut self,
         heap: &mut HeapView,
@@ -109,7 +126,15 @@ impl<E: Copy> ScheduleView for ScheduleContext<'_, '_, E> {
     }
 
     fn next_time(&self) -> Option<u64> {
-        (self.schedule.next_time != u64::MAX).then_some(self.schedule.next_time)
+        let target_time = cmp::min(self.schedule.next_time, self.schedule.wake_time);
+        (target_time != u64::MAX).then_some(target_time)
+    }
+
+    fn wake_time(&self) -> Option<u64> {
+        (self.schedule.wake_time != u64::MAX).then_some(self.schedule.wake_time)
+    }
+    fn set_wake_time(&mut self, time: Option<u64>) {
+        self.schedule.wake_time = time.unwrap_or(u64::MAX);
     }
 
     fn commit_bits(
