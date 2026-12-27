@@ -2,3 +2,4 @@ vogls/*.so
 vogls/__pycache__
 uv.lock
 
+python/vogls/vogls-launcher

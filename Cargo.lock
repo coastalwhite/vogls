@@ -562,6 +562,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1210,6 +1220,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "clap",
  "vogls",
+ "vogls-vpi",
 ]
 
 [[package]]
@@ -1269,6 +1280,7 @@ dependencies = [
  "pyo3",
  "rand 0.10.0",
  "vogls",
+ "vogls-cli",
  "vogls-trace",
  "vogls-world",
 ]
@@ -1358,6 +1370,16 @@ dependencies = [
  "vogls-ir",
  "vogls-utils",
  "vogls-world",
+]
+
+[[package]]
+name = "vogls-vpi"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "libloading",
+ "slotmap",
+ "vogls",
+ "vogls-verilog",
 ]
 
 [[package]]

@@ -1,0 +1,16 @@
+[package]
+name = "vogls-vpi"
+version.workspace = true
+edition.workspace = true
+description = "Verilog Procedural Interface (VPI) for the Vogls Verilog simulator, e.g. to run cocotb"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vogls.workspace = true
+vogls-verilog.workspace = true
+libloading.workspace = true
+slotmap.workspace = true
+
+[lints]
+workspace = true

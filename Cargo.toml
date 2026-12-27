@@ -19,6 +19,7 @@ repository = "https://github.com/coastalwhite/vogls"
 slotmap = "1"
 bytemuck = "1"
 libc = "0.2"
+libloading = "0.9"
 proptest = "1"
 hashbrown = "0.17"
 foldhash = "0.2.0"
@@ -35,6 +36,7 @@ cranelift-jit = { version = "0.134", default-features = false }
 cranelift-native = { version = "0.134", default-features = false }
 
 vogls = { path = "crates/vogls", default-features = false, version = "=0.1.0-alpha.1" }
+vogls-cli = { path = "crates/vogls-cli", default-features = false, version = "=0.1.0-alpha.1" }
 vogls-frontend = { path = "crates/vogls-frontend", version = "=0.1.0-alpha.1" }
 vogls-bytecode = { path = "crates/vogls-bytecode", version = "=0.1.0-alpha.1" }
 vogls-ir = { path = "crates/vogls-ir", version = "=0.1.0-alpha.1" }
@@ -47,6 +49,7 @@ vogls-runtime = { path = "crates/vogls-runtime", version = "=0.1.0-alpha.1" }
 vogls-vcd = { path = "crates/vogls-vcd", version = "=0.1.0-alpha.1" }
 vogls-sdf = { path = "crates/vogls-sdf", version = "=0.1.0-alpha.1" }
 vogls-trace = { path = "crates/vogls-trace", version = "=0.1.0-alpha.1" }
+vogls-vpi = { path = "crates/vogls-vpi", version = "=0.1.0-alpha.1" }
 vogls-world = { path = "crates/vogls-world", default-features = false, version = "=0.1.0-alpha.1" }
 
 trva.path = "tools/trva/trva"

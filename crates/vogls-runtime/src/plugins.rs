@@ -459,3 +459,23 @@ pub trait RuntimePlugin: std::any::Any + Send + Sync + 'static {
     fn stop(&mut self, view: &mut PluginView<'_>);
     fn finish(&mut self, state: &mut PluginView<'_>);
 }
+
+/// A plugin that does nothing.
+pub struct DummyPlugin;
+
+impl RuntimePlugin for DummyPlugin {
+    fn clone(&self) -> RuntimePluginState {
+        Box::new(Self)
+    }
+    fn hooks(&self) -> PluginHooks {
+        PluginHooks::EMPTY
+    }
+
+    // The hooks can still be called: a clone of `Plugins` keeps the hooks of the original plugins.
+    fn begin_timestep(&mut self, _view: &mut PluginView<'_>) {}
+    fn end_timestep(&mut self, _view: &mut PluginView<'_>) {}
+    fn end_delta(&mut self, _view: &mut PluginView<'_>) {}
+
+    fn stop(&mut self, _view: &mut PluginView<'_>) {}
+    fn finish(&mut self, _view: &mut PluginView<'_>) {}
+}

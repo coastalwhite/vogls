@@ -9,17 +9,25 @@ name = "vogls"
 crate-type = ["cdylib"]
 doc = false
 
+# Compiled by `build.rs` for the wheel. This target is only here for `cargo clippy` and `cargo fmt`.
+[[bin]]
+name = "vogls-launcher"
+path = "launcher/main.rs"
+test = false
+doc = false
+
 [dependencies]
 pyo3.workspace = true
 vogls = { workspace = true, features = ["random", "unstable", "stdworld"] }
+vogls-cli = { workspace = true, features = ["vpi"] }
 vogls-trace.workspace = true
 vogls-world = { workspace = true, features = ["std"] }
 rand = { workspace = true, features = ["chacha"] }
 
 [features]
 default = ["native"]
-native = ["vogls/native"]
-tailcall = ["vogls/tailcall"]
+native = ["vogls/native", "vogls-cli/native"]
+tailcall = ["vogls/tailcall", "vogls-cli/tailcall"]
 
 [lints]
 workspace = true
