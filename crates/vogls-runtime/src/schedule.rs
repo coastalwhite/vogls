@@ -1,3 +1,4 @@
+use std::cmp;
 use std::mem::offset_of;
 
 use vogls_utils::{FfiBoxSlice, FfiRing, FfiVec};
@@ -61,6 +62,7 @@ pub struct Schedule<E: Copy> {
     pub future: FfiVec<Timed<E>>,
     /// The minimum time in `future`. `u64::MAX` if `future` is empty.
     pub next_time: u64,
+    pub wake_time: u64,
 
     pub location: ScheduleLocation,
 }
@@ -156,6 +158,7 @@ impl<E: Copy> Schedule<E> {
             regions: (0..num_regions).map(|_| RegionEvents::default()).collect(),
             future: FfiVec::default(),
             next_time: u64::MAX,
+            wake_time: u64::MAX,
             location: ScheduleLocation::BeforeStart,
         }
     }
@@ -199,114 +202,132 @@ impl<E: Copy> Schedule<E> {
         debug_assert_eq!(self.location, ScheduleLocation::InTimestep);
         debug_assert!(self.active.is_empty());
 
-        // Delta Cycle loop.
         loop {
-            if plugins.any.contains(PluginHooks::END_DELTA) {
-                plugins.end_delta(state, watchers, listeners, self, txs, turn);
+            // Delta Cycle loop.
+            loop {
+                if plugins.any.contains(PluginHooks::END_DELTA) {
+                    plugins.end_delta(state, watchers, listeners, self, txs, turn);
 
-                // A plugin may have woken a listener.
+                    // A plugin may have woken a listener.
+                    if !self.active.is_empty() {
+                        return Advance::Region;
+                    }
+
+                    // A plugin may have written a signal without waking anything. This creates a new
+                    // delta cycle for plugins to look at.
+                    //
+                    // @Performance. This is quite expensive as it needs to scan the dirty words.
+                    if !txs.has_no_transactions() {
+                        continue;
+                    }
+                }
+
+                let Some(index) = self.regions.iter().position(|region| !region.is_empty()) else {
+                    break;
+                };
+
+                let events = &mut self.regions[index].events;
+                self.active.replace_with_slice(events.as_slice());
+                events.clear();
+                watchers.layout().commit_region_writes(
+                    index,
+                    &mut state.heap.0,
+                    listeners,
+                    self,
+                    &mut state.last_active_time,
+                    state.time,
+                    txs,
+                );
+
                 if !self.active.is_empty() {
                     return Advance::Region;
                 }
+            }
 
-                // A plugin may have written a signal without waking anything. This creates a new
-                // delta cycle for plugins to look at.
-                //
-                // @Performance. This is quite expensive as it needs to scan the dirty words.
-                if !txs.has_no_transactions() {
-                    continue;
+            if plugins.any.contains(PluginHooks::END_TIMESTEP) {
+                plugins.end_timestep(state, watchers, listeners, self, txs, turn);
+                if !self.active.is_empty() {
+                    return Advance::Region;
                 }
             }
+            self.location = ScheduleLocation::BetweenTimestep;
 
-            let Some(index) = self.regions.iter().position(|region| !region.is_empty()) else {
-                break;
-            };
+            let target_time = cmp::min(self.wake_time, self.next_time);
 
-            let events = &mut self.regions[index].events;
-            self.active.replace_with_slice(events.as_slice());
-            events.clear();
-            watchers.layout().commit_region_writes(
-                index,
-                &mut state.heap.0,
-                listeners,
-                self,
-                &mut state.last_active_time,
-                state.time,
-                txs,
-            );
+            // Stop if there are no more events.
+            if target_time == u64::MAX && self.future.is_empty() {
+                return Advance::Done;
+            }
 
+            // Stop if we reach the maximum time. Time never moves backwards, even if the limit has
+            // already passed.
+            let max_time = cmp::max(turn.max_time, state.time);
+            if target_time > max_time {
+                state.time = max_time;
+                return Advance::MaxTime;
+            }
+
+            // Events are scheduled at `time + delay`. Delays saturate to `u64::MAX`, at which no
+            // event can be scheduled, and the add wraps, so an overflow shows up as an event before
+            // the current time.
+            if target_time == u64::MAX || target_time < state.time {
+                return Advance::TimeOverflow;
+            }
+
+            if self.wake_time == target_time {
+                self.wake_time = u64::MAX;
+            }
+
+            if self.next_time == target_time {
+                debug_assert!(!self.future.is_empty());
+
+                // Take all the events with the next minimum time and find the new minimum.
+                let target = self.next_time;
+                let mut next_time = u64::MAX;
+
+                let base = self.future.as_mut_ptr();
+                let mut src = base;
+                let mut dst = base;
+                // The ring is empty, so it restarts at slot 0 and is filled linearly.
+                let act_base = self.active.as_mut_ptr();
+                let mut act = act_base;
+
+                for _ in 0..self.future.len() {
+                    debug_assert!(
+                        unsafe { act.offset_from(act_base) as usize } < self.active.capacity()
+                    );
+
+                    // SAFETY: `src` stays within the `future.len()` initialized elements, and `dst` never
+                    // passes `src`. `act` stays within the capacity of `active` (see the capacity
+                    // invariant): at most one future event per process is taken, and the capacity has
+                    // room for one more.
+                    let te = unsafe { src.read() };
+                    let take = te.time == target;
+
+                    // Branchless: always write, advance conditionally.
+                    unsafe { act.write(te.event) };
+                    unsafe { dst.write(te) };
+                    act = unsafe { act.add(usize::from(take)) };
+                    dst = unsafe { dst.add(usize::from(!take)) };
+                    src = unsafe { src.add(1) };
+
+                    next_time = next_time.min(if take { u64::MAX } else { te.time });
+                }
+
+                // SAFETY: Exactly these prefixes were written above.
+                unsafe {
+                    self.active.set_linear(act.offset_from(act_base) as usize);
+                    self.future.set_len(dst.offset_from(base) as usize);
+                }
+                self.next_time = next_time;
+            }
+
+            state.time = target_time;
+            plugins.begin_timestep(state, watchers, listeners, self, txs, turn);
+            self.location = ScheduleLocation::InTimestep;
             if !self.active.is_empty() {
-                return Advance::Region;
+                return Advance::Timestep;
             }
         }
-
-        if plugins.any.contains(PluginHooks::END_TIMESTEP) {
-            plugins.end_timestep(state, watchers, listeners, self, txs, turn);
-            if !self.active.is_empty() {
-                return Advance::Region;
-            }
-        }
-        self.location = ScheduleLocation::BetweenTimestep;
-
-        // Stop if there are no more events.
-        if self.future.is_empty() {
-            return Advance::Done;
-        }
-
-        // Future events are scheduled at `time + delay` with a wrapping add, so an overflowing
-        // delay shows up as an event before the current time. An event at exactly `u64::MAX` is
-        // valid.
-        if self.next_time < state.time {
-            return Advance::TimeOverflow;
-        }
-
-        // Stop if we reach the maximum time.
-        if self.next_time > turn.max_time {
-            state.time = turn.max_time;
-            return Advance::MaxTime;
-        }
-
-        // Take all the events with the next minimum time and find the new minimum.
-        let target = self.next_time;
-        let mut next_time = u64::MAX;
-
-        let base = self.future.as_mut_ptr();
-        let mut src = base;
-        let mut dst = base;
-        // The ring is empty, so it restarts at slot 0 and is filled linearly.
-        let act_base = self.active.as_mut_ptr();
-        let mut act = act_base;
-
-        for _ in 0..self.future.len() {
-            debug_assert!(unsafe { act.offset_from(act_base) as usize } < self.active.capacity());
-
-            // SAFETY: `src` stays within the `future.len()` initialized elements, and `dst` never
-            // passes `src`. `act` stays within the capacity of `active` (see the capacity
-            // invariant): at most one future event per process is taken, and the capacity has
-            // room for one more.
-            let te = unsafe { src.read() };
-            let take = te.time == target;
-
-            // Branchless: always write, advance conditionally.
-            unsafe { act.write(te.event) };
-            unsafe { dst.write(te) };
-            act = unsafe { act.add(usize::from(take)) };
-            dst = unsafe { dst.add(usize::from(!take)) };
-            src = unsafe { src.add(1) };
-
-            next_time = next_time.min(if take { u64::MAX } else { te.time });
-        }
-
-        // SAFETY: Exactly these prefixes were written above.
-        unsafe {
-            self.active.set_linear(act.offset_from(act_base) as usize);
-            self.future.set_len(dst.offset_from(base) as usize);
-        }
-        self.next_time = next_time;
-        state.time = target;
-
-        plugins.begin_timestep(state, watchers, listeners, self, txs, turn);
-        self.location = ScheduleLocation::InTimestep;
-        Advance::Timestep
     }
 }
