@@ -684,6 +684,7 @@ impl ClifDesign {
         let mut turn = TurnState {
             txs_out: Vec::new(),
             max_time: cmp::max(state.runtime.time, max_time),
+            finish: false,
         };
         match state.schedule.location {
             ScheduleLocation::BeforeStart => state.plugins.start(
@@ -708,6 +709,10 @@ impl ClifDesign {
             }
         }
         state.schedule.location = ScheduleLocation::InTimestep;
+        if turn.finish {
+            state.finish(self.watchers(), &mut turn);
+            return Ok(());
+        }
 
         // The generated code bakes the active ring's mask in and never checks for overflow, so
         // the ring must have exactly the capacity it was compiled for. This leads to UB if
@@ -781,6 +786,7 @@ impl ClifDesign {
 
             match advance {
                 Advance::Region | Advance::Timestep | Advance::Done | Advance::MaxTime => {}
+                Advance::Finish => break true,
                 Advance::TimeOverflow => {
                     cldctx.error = Some(RuntimeError::TimeOverflow);
                     break true;

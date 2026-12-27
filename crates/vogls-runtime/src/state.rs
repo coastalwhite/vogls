@@ -20,6 +20,9 @@ pub struct TurnState {
     pub txs_out: Vec<RtSignalKey>,
 
     pub max_time: u64,
+
+    /// A plugin requested to finish the simulation.
+    pub finish: bool,
 }
 
 impl<E: Copy> State<E> {
@@ -53,6 +56,7 @@ impl Default for TurnState {
         Self {
             txs_out: Default::default(),
             max_time: u64::MAX,
+            finish: false,
         }
     }
 }
