@@ -147,6 +147,7 @@ impl LoweredDesign {
             time_resolution: self.time_resolution,
             table: &self.table,
             ident_table: &self.ident_table,
+            rt_signal_map: &rt_signal_map,
         };
         let plugins: Vec<Box<dyn RuntimePlugin>> = std::mem::take(&mut self.plugins)
             .into_iter()

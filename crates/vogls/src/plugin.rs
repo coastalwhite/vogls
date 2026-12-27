@@ -6,7 +6,7 @@ use vogls_frontend::ident_table::IdentTable;
 use vogls_frontend::symbol_table::{FrozenSymbolTable, SymbolId};
 use vogls_ir::time::TimeResolution;
 use vogls_ir::vcd::{NetType, VcdVariableKey};
-use vogls_ir::{LogicMode, SCALAR_VSIZE, SignalSlice};
+use vogls_ir::{LogicMode, SCALAR_VSIZE, SignalKey, SignalSlice};
 use vogls_runtime::RtSignalKey;
 use vogls_runtime::plugins::RuntimePlugin;
 use vogls_utils::{SecondaryTable, TableKey as _, VgHashMap, VgHashSet};
@@ -30,6 +30,8 @@ pub trait VoglsPlugin: Send + Sync + 'static {
 
 /// Runtime layout of the design, handed to [`VoglsPlugin::finalize`].
 pub struct FinalizeContext<'a> {
+    /// The runtime signal that each handle is read from. A handle is not always written to the same
+    /// signal.
     pub handle_map: &'a VgHashMap<SignalHandle, RtSignal>,
     pub signal_to_heap: &'a Arc<[HeapRef]>,
     pub signal_mode: &'a Arc<[LogicMode]>,
@@ -37,6 +39,23 @@ pub struct FinalizeContext<'a> {
 
     pub(crate) table: &'a FrozenSymbolTable<Symbol>,
     pub(crate) ident_table: &'a IdentTable,
+    pub(crate) rt_signal_map: &'a VgHashMap<SignalKey, RtSignalKey>,
+}
+
+impl FinalizeContext<'_> {
+    /// The runtime signal that `handle` is written to from outside of the design.
+    pub fn drive_signal(&self, handle: SignalHandle) -> Option<RtSignal> {
+        let Symbol::Signal(symbol) = &self.table[handle.symbol].content else {
+            return None;
+        };
+        let SignalValue::Signal(refs) = &symbol.value else {
+            return None;
+        };
+        let (key, slice) = refs.blocking_drive_signal();
+        // A signal that is not writable may have been fused into another signal.
+        let key = *self.rt_signal_map.get(&key)?;
+        Some(RtSignal { key, slice })
+    }
 }
 
 /// Dumps a VCD trace of the design.
