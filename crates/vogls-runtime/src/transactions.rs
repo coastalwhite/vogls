@@ -24,6 +24,10 @@ impl Transactions {
         }
     }
 
+    pub fn has_no_transactions(&self) -> bool {
+        self.dirty.iter().all(|&dirty| dirty == 0)
+    }
+
     #[inline(always)]
     pub fn push(&mut self, value: RtSignalKey) {
         let index = value.as_usize();

@@ -203,8 +203,18 @@ impl<E: Copy> Schedule<E> {
         loop {
             if plugins.any.contains(PluginHooks::END_DELTA) {
                 plugins.end_delta(state, watchers, listeners, self, txs, turn);
+
+                // A plugin may have woken a listener.
                 if !self.active.is_empty() {
                     return Advance::Region;
+                }
+
+                // A plugin may have written a signal without waking anything. This creates a new
+                // delta cycle for plugins to look at.
+                //
+                // @Performance. This is quite expensive as it needs to scan the dirty words.
+                if !txs.has_no_transactions() {
+                    continue;
                 }
             }
 

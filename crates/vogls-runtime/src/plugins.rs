@@ -1,11 +1,12 @@
 use vogls_codegen::HeapView;
-use vogls_ir::Region;
+use vogls_ir::{Bits, Region, SignalSlice};
 use vogls_utils::bitflags;
 
+use crate::commit::{WriteTx, commit};
 use crate::schedule::Schedule;
 use crate::state::TurnState;
 use crate::transactions::Transactions;
-use crate::watch::{Listeners, WatchTable};
+use crate::watch::{Listeners, WatchLayout, WatchTable};
 use crate::{RtSignalKey, RuntimeState};
 
 bitflags! {
@@ -32,26 +33,21 @@ pub struct Plugins {
 
 pub struct PluginView<'a> {
     pub state: RuntimeStateView<'a>,
-    pub schedule: &'a mut dyn ScheduleView,
-    max_time: &'a mut u64,
     pub txs: &'a [RtSignalKey],
+
+    schedule: &'a mut dyn ScheduleView,
+    max_time: &'a mut u64,
 }
 
 impl<'a> PluginView<'a> {
-    fn new<E: Copy>(
-        state: &'a mut RuntimeState,
-        schedule: &'a mut Schedule<E>,
-        turn: &'a mut TurnState,
-    ) -> Self {
-        Self {
-            state: RuntimeStateView {
-                heap: &mut state.heap,
-                time: state.time,
-            },
-            schedule,
-            max_time: &mut turn.max_time,
-            txs: turn.txs_out.as_slice(),
-        }
+    /// The next region of the current timestep that has events or writes.
+    pub fn next_region(&self) -> Option<Region> {
+        self.schedule.next_region()
+    }
+
+    /// The time of the next timestep that has events.
+    pub fn next_time(&self) -> Option<u64> {
+        self.schedule.next_time()
     }
 
     pub fn max_time(&self) -> Option<u64> {
@@ -60,6 +56,13 @@ impl<'a> PluginView<'a> {
     pub fn set_max_time(&mut self, time: Option<u64>) {
         *self.max_time = time.map_or(u64::MAX, |t| t.max(self.state.time));
     }
+
+    /// Writes `bits` to `slice` of `signal`, or to the whole signal if `slice` is `None`, and
+    /// wakes the listeners that the update triggers.
+    pub fn commit_bits(&mut self, signal: RtSignalKey, slice: Option<SignalSlice>, bits: &Bits) {
+        self.schedule
+            .commit_bits(self.state.heap, self.state.time, signal, slice, bits);
+    }
 }
 
 pub struct RuntimeStateView<'a> {
@@ -67,26 +70,85 @@ pub struct RuntimeStateView<'a> {
     pub time: u64,
 }
 
-pub trait ScheduleView {
+trait ScheduleView {
     fn next_region(&self) -> Option<Region>;
     fn next_time(&self) -> Option<u64>;
+    fn commit_bits(
+        &mut self,
+        heap: &mut HeapView,
+        time: u64,
+        signal: RtSignalKey,
+        slice: Option<SignalSlice>,
+        bits: &Bits,
+    );
 }
 
-impl<E: Copy> ScheduleView for Schedule<E> {
+struct ScheduleContext<'a, 'l, E: Copy> {
+    schedule: &'a mut Schedule<E>,
+    listeners: &'a mut Listeners<'l, E>,
+    layout: &'a WatchLayout,
+    last_active_time: &'a mut [u64],
+    /// Tracks the signal updates. `None` if the hook is not allowed to write signals.
+    txs: Option<&'a mut Transactions>,
+}
+
+impl<E: Copy> ScheduleView for ScheduleContext<'_, '_, E> {
     fn next_region(&self) -> Option<Region> {
-        Some(match self.regions.iter().position(|r| !r.is_empty())? {
+        let index = self.schedule.regions.iter().position(|r| !r.is_empty())?;
+        Some(match index {
             0 => Region::Inactive,
             1 => Region::NonBlocking,
             2 => Region::Monitor,
             _ => unreachable!(),
         })
     }
+
     fn next_time(&self) -> Option<u64> {
-        if self.next_time == u64::MAX {
-            None
+        (self.schedule.next_time != u64::MAX).then_some(self.schedule.next_time)
+    }
+
+    fn commit_bits(
+        &mut self,
+        heap: &mut HeapView,
+        time: u64,
+        signal: RtSignalKey,
+        slice: Option<SignalSlice>,
+        bits: &Bits,
+    ) {
+        let txs = self
+            .txs
+            .as_deref_mut()
+            .expect("signals can only be written in `begin_timestep` and `end_delta`");
+
+        let site = self.layout.sites[signal.as_usize()];
+        let slice = slice.unwrap_or_else(|| SignalSlice::with_end(site.bit_length));
+        assert!(
+            slice.msb() < site.bit_length.get(),
+            "slice is out of bounds of the signal"
+        );
+
+        let zeroed;
+        let bits = if site.mode().is_two_value() && bits.contains_special() {
+            zeroed = bits.special_to_zero();
+            &zeroed
         } else {
-            Some(self.next_time)
-        }
+            bits
+        };
+
+        let mut scratch = Vec::new();
+        let (write, spill) = WriteTx::from_bits(slice, site.mode(), bits, &mut scratch);
+        commit(
+            self.layout,
+            signal,
+            write,
+            spill,
+            heap.as_mut_words(),
+            self.listeners,
+            self.schedule,
+            self.last_active_time,
+            time,
+            txs,
+        );
     }
 }
 
@@ -164,15 +226,30 @@ impl Plugins {
     pub fn begin_timestep<E: Copy>(
         &mut self,
         state: &mut RuntimeState,
-        _watchers: &WatchTable<E>,
-        _listeners: &mut Listeners<E>,
+        watchers: &WatchTable<E>,
+        listeners: &mut Listeners<E>,
         schedule: &mut Schedule<E>,
-        _txs: &mut Transactions,
+        txs: &mut Transactions,
         turn: &mut TurnState,
     ) {
         if self.any.contains(PluginHooks::BEGIN_TIMESTEP) {
             turn.txs_out.clear();
-            let mut view = PluginView::new(state, schedule, turn);
+            let mut schedule = ScheduleContext {
+                schedule,
+                listeners,
+                layout: watchers.layout(),
+                last_active_time: &mut state.last_active_time,
+                txs: Some(txs),
+            };
+            let mut view = PluginView {
+                state: RuntimeStateView {
+                    heap: &mut state.heap,
+                    time: state.time,
+                },
+                txs: &turn.txs_out,
+                schedule: &mut schedule,
+                max_time: &mut turn.max_time,
+            };
             for &plugin in &self.begin_ts {
                 self.states[plugin as usize].begin_timestep(&mut view);
             }
@@ -182,8 +259,8 @@ impl Plugins {
     pub fn end_delta<E: Copy>(
         &mut self,
         state: &mut RuntimeState,
-        _watchers: &WatchTable<E>,
-        _listeners: &mut Listeners<E>,
+        watchers: &WatchTable<E>,
+        listeners: &mut Listeners<E>,
         schedule: &mut Schedule<E>,
         txs: &mut Transactions,
         turn: &mut TurnState,
@@ -194,7 +271,22 @@ impl Plugins {
             }
 
             txs.drain(&mut turn.txs_out);
-            let mut view = PluginView::new(state, schedule, turn);
+            let mut schedule = ScheduleContext {
+                schedule,
+                listeners,
+                layout: watchers.layout(),
+                last_active_time: &mut state.last_active_time,
+                txs: Some(txs),
+            };
+            let mut view = PluginView {
+                state: RuntimeStateView {
+                    heap: &mut state.heap,
+                    time: state.time,
+                },
+                txs: &turn.txs_out,
+                schedule: &mut schedule,
+                max_time: &mut turn.max_time,
+            };
             for &plugin in &self.end_delta {
                 self.states[plugin as usize].end_delta(&mut view);
             }
@@ -204,8 +296,8 @@ impl Plugins {
     pub fn end_timestep<E: Copy>(
         &mut self,
         state: &mut RuntimeState,
-        _watchers: &WatchTable<E>,
-        _listeners: &mut Listeners<E>,
+        watchers: &WatchTable<E>,
+        listeners: &mut Listeners<E>,
         schedule: &mut Schedule<E>,
         txs: &mut Transactions,
         turn: &mut TurnState,
@@ -218,7 +310,22 @@ impl Plugins {
             }
 
             txs.drain(&mut turn.txs_out);
-            let mut view = PluginView::new(state, schedule, turn);
+            let mut schedule = ScheduleContext {
+                schedule,
+                listeners,
+                layout: watchers.layout(),
+                last_active_time: &mut state.last_active_time,
+                txs: None,
+            };
+            let mut view = PluginView {
+                state: RuntimeStateView {
+                    heap: &mut state.heap,
+                    time: state.time,
+                },
+                txs: &turn.txs_out,
+                schedule: &mut schedule,
+                max_time: &mut turn.max_time,
+            };
             for &plugin in &self.end_ts {
                 self.states[plugin as usize].end_timestep(&mut view);
             }
@@ -228,14 +335,29 @@ impl Plugins {
     pub fn stop<E: Copy>(
         &mut self,
         state: &mut RuntimeState,
-        _watchers: &WatchTable<E>,
-        _listeners: &mut Listeners<E>,
+        watchers: &WatchTable<E>,
+        listeners: &mut Listeners<E>,
         schedule: &mut Schedule<E>,
         turn: &mut TurnState,
     ) {
         if !self.states.is_empty() {
             turn.txs_out.clear();
-            let mut view = PluginView::new(state, schedule, turn);
+            let mut schedule = ScheduleContext {
+                schedule,
+                listeners,
+                layout: watchers.layout(),
+                last_active_time: &mut state.last_active_time,
+                txs: None,
+            };
+            let mut view = PluginView {
+                state: RuntimeStateView {
+                    heap: &mut state.heap,
+                    time: state.time,
+                },
+                txs: &turn.txs_out,
+                schedule: &mut schedule,
+                max_time: &mut turn.max_time,
+            };
             for plugin in self.states.iter_mut() {
                 plugin.stop(&mut view);
             }
@@ -245,8 +367,8 @@ impl Plugins {
     pub fn finish<E: Copy>(
         &mut self,
         state: &mut RuntimeState,
-        _watchers: &WatchTable<E>,
-        _listeners: &mut Listeners<E>,
+        watchers: &WatchTable<E>,
+        listeners: &mut Listeners<E>,
         schedule: &mut Schedule<E>,
         txs: &mut Transactions,
         turn: &mut TurnState,
@@ -258,7 +380,22 @@ impl Plugins {
             }
 
             txs.drain(&mut turn.txs_out);
-            let mut view = PluginView::new(state, schedule, turn);
+            let mut schedule = ScheduleContext {
+                schedule,
+                listeners,
+                layout: watchers.layout(),
+                last_active_time: &mut state.last_active_time,
+                txs: None,
+            };
+            let mut view = PluginView {
+                state: RuntimeStateView {
+                    heap: &mut state.heap,
+                    time: state.time,
+                },
+                txs: &turn.txs_out,
+                schedule: &mut schedule,
+                max_time: &mut turn.max_time,
+            };
             for plugin in self.states.iter_mut() {
                 plugin.finish(&mut view);
             }
