@@ -93,6 +93,10 @@ impl HeapView {
         &self.0
     }
 
+    pub fn as_mut_words(&mut self) -> &mut [u64] {
+        &mut self.0
+    }
+
     pub fn read_bits<'a>(&'a self, at: HeapRef, mode: LogicMode) -> BitsRef<'a> {
         let bm = Mode::from(mode);
         match (mode, bm.inline_size(at.size)) {
