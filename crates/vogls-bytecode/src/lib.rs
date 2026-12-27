@@ -1095,6 +1095,7 @@ impl Design {
         let mut turn = TurnState {
             txs_out: Vec::new(),
             max_time: cmp::max(state.runtime.time, max_time),
+            finish: false,
         };
         let code = &self.bytecode;
         let mut cldctx = ColdContext::new(
@@ -1116,6 +1117,10 @@ impl Design {
             cldctx.txs,
             cldctx.turn,
         )?;
+        if cldctx.turn.finish {
+            let reason = Ok(ExitReason::Finish);
+            return return_exit_reason(reason, state, &self.watchers, &mut turn);
+        }
 
         let entry = match state.schedule.pop_active() {
             Some(entry) => {
@@ -1192,6 +1197,7 @@ impl Design {
             let mut turn = TurnState {
                 txs_out: Vec::new(),
                 max_time: cmp::max(state.runtime.time, max_time),
+                finish: false,
             };
             let code = &self.bytecode;
             let mut cldctx = ColdContext::new(
@@ -1213,6 +1219,10 @@ impl Design {
                 &mut cldctx.txs,
                 cldctx.turn,
             )?;
+            if cldctx.turn.finish {
+                let reason = Ok(ExitReason::Finish);
+                return return_exit_reason(reason, state, &self.watchers, &mut turn);
+            }
 
             let entry = match state.schedule.pop_active() {
                 Some(entry) => {
@@ -1425,6 +1435,7 @@ fn schedule_advance(
     match advance {
         Advance::Region | Advance::Timestep | Advance::Done => {}
         Advance::MaxTime => cldctx.exit_reason = Ok(ExitReason::Stop),
+        Advance::Finish => cldctx.exit_reason = Ok(ExitReason::Finish),
         Advance::TimeOverflow => cldctx.exit_reason = Err(RuntimeError::TimeOverflow),
     }
 

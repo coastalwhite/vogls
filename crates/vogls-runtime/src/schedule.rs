@@ -138,10 +138,15 @@ pub enum Advance {
     MaxTime,
     /// The next events lie before the current time: a delay overflowed.
     TimeOverflow,
+    /// An explicit request to finish the simulation.
+    Finish,
 }
 impl Advance {
     pub fn has_no_new_events(self) -> bool {
-        matches!(self, Self::Done | Self::MaxTime | Self::TimeOverflow)
+        matches!(
+            self,
+            Self::Done | Self::MaxTime | Self::TimeOverflow | Self::Finish
+        )
     }
 }
 
@@ -207,6 +212,9 @@ impl<E: Copy> Schedule<E> {
             loop {
                 if plugins.any.contains(PluginHooks::END_DELTA) {
                     plugins.end_delta(state, watchers, listeners, self, txs, turn);
+                    if turn.finish {
+                        return Advance::Finish;
+                    }
 
                     // A plugin may have woken a listener.
                     if !self.active.is_empty() {
@@ -246,6 +254,9 @@ impl<E: Copy> Schedule<E> {
 
             if plugins.any.contains(PluginHooks::END_TIMESTEP) {
                 plugins.end_timestep(state, watchers, listeners, self, txs, turn);
+                if turn.finish {
+                    return Advance::Finish;
+                }
                 if !self.active.is_empty() {
                     return Advance::Region;
                 }
@@ -325,6 +336,9 @@ impl<E: Copy> Schedule<E> {
             state.time = target_time;
             plugins.begin_timestep(state, watchers, listeners, self, txs, turn);
             self.location = ScheduleLocation::InTimestep;
+            if turn.finish {
+                return Advance::Finish;
+            }
             if !self.active.is_empty() {
                 return Advance::Timestep;
             }

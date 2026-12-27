@@ -39,6 +39,7 @@ pub struct PluginView<'a> {
 
     schedule: &'a mut dyn ScheduleView,
     max_time: &'a mut u64,
+    finish: &'a mut bool,
 }
 
 impl<'a> PluginView<'a> {
@@ -72,6 +73,14 @@ impl<'a> PluginView<'a> {
             assert!(time > self.state.time, "can only wake at a later time");
         }
         self.schedule.set_wake_time(time);
+    }
+
+    /// Finishes the simulation once the current hook has run for all plugins, like `$finish`.
+    ///
+    /// No more events or hooks run after that, except for [`RuntimePlugin::finish`]. This has no
+    /// effect in [`RuntimePlugin::stop`] and [`RuntimePlugin::finish`].
+    pub fn finish(&mut self) {
+        *self.finish = true;
     }
 
     /// Writes `bits` to `slice` of `signal`, or to the whole signal if `slice` is `None`, and
@@ -279,6 +288,7 @@ impl Plugins {
                 txs: &turn.txs_out,
                 schedule: &mut schedule,
                 max_time: &mut turn.max_time,
+                finish: &mut turn.finish,
             };
             for &plugin in &self.begin_ts {
                 self.states[plugin as usize].begin_timestep(&mut view);
@@ -316,6 +326,7 @@ impl Plugins {
                 txs: &turn.txs_out,
                 schedule: &mut schedule,
                 max_time: &mut turn.max_time,
+                finish: &mut turn.finish,
             };
             for &plugin in &self.end_delta {
                 self.states[plugin as usize].end_delta(&mut view);
@@ -355,6 +366,7 @@ impl Plugins {
                 txs: &turn.txs_out,
                 schedule: &mut schedule,
                 max_time: &mut turn.max_time,
+                finish: &mut turn.finish,
             };
             for &plugin in &self.end_ts {
                 self.states[plugin as usize].end_timestep(&mut view);
@@ -387,6 +399,7 @@ impl Plugins {
                 txs: &turn.txs_out,
                 schedule: &mut schedule,
                 max_time: &mut turn.max_time,
+                finish: &mut turn.finish,
             };
             for plugin in self.states.iter_mut() {
                 plugin.stop(&mut view);
@@ -425,6 +438,7 @@ impl Plugins {
                 txs: &turn.txs_out,
                 schedule: &mut schedule,
                 max_time: &mut turn.max_time,
+                finish: &mut turn.finish,
             };
             for plugin in self.states.iter_mut() {
                 plugin.finish(&mut view);
