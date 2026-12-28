@@ -25,6 +25,7 @@ pub extern "rust-preserve-none" fn extract_and_execute_tailcall<I: BytecodeInstr
     let mut pc = pc + 1;
     slf.execute(code, regs, &mut pc, state, schedule, listeners, cldctx);
     let Some(c) = code.get(pc as usize) else {
+        std::hint::cold_path();
         return;
     };
 
