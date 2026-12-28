@@ -907,7 +907,7 @@ impl<'a> DriverResolution<'a> {
             } else if s3.lsb() > s2.msb() {
                 i += 1;
             } else if let Some(s2_r_s3) = s2.relative_slice(s3) {
-                outs.remove(o);
+                o += 1;
                 self.unlink_out(oe);
                 self.edges[oe].from_offset = s1.subslice(s2_r_s3).unwrap().lsb();
                 self.link_out(oe, pred);
