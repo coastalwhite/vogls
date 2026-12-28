@@ -15,7 +15,6 @@ use vogls_runtime::{RtSignalKey, RuntimeError, RuntimeState};
 use vogls_utils::VgHashMap;
 pub use vogls_verilog::arena::Arena;
 pub use vogls_verilog::elaborate::{VSymbol, VSymbolTable};
-pub use vogls_verilog::tokenizer::Macro;
 use vogls_world::World;
 
 use crate::elaborated_design::SignalHandle;

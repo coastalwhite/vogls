@@ -1,0 +1,6 @@
+[{path}:5]: leftover tokens
+| // vogls: define=LAST=bar
+| module tb();
+>     initial wait (1 foo `LAST) ;
+                      ^^^
+| endmodule

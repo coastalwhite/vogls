@@ -141,6 +141,8 @@ pub struct TestInfo {
     pub backend: SelectBackend,
     pub opt_flags: OptFlags,
     pub include_dirs: Vec<PathBuf>,
+    /// Macros defined before the test is tokenized, as `NAME` or `NAME=VALUE`.
+    pub defines: Vec<String>,
     pub parser_options: ParserOptions,
     /// Plusargs passed to the simulation, without their leading `+`.
     pub plusargs: Vec<String>,
@@ -177,6 +179,7 @@ impl TestInfo {
             backend: SelectBackend::All,
             opt_flags: OptFlags::ALL,
             include_dirs: Vec::new(),
+            defines: Vec::new(),
             parser_options: ParserOptions::default(),
             plusargs: Vec::new(),
         };
@@ -266,6 +269,10 @@ impl TestInfo {
                             .unwrap()
                             .join(line["include-dir=".len()..].trim()),
                     );
+                }
+                _ if line.starts_with("define=") => {
+                    info.defines
+                        .push(line["define=".len()..].trim().to_string());
                 }
                 _ if line.starts_with("plusarg=") => {
                     info.plusargs

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
-use vogls::design::{Arena, Macro};
+use vogls::design::Arena;
 use vogls::ir::LogicMode;
 use vogls::ir::optimize::OptFlags;
 use vogls::runtime::RuntimeStatistics;
@@ -75,7 +75,9 @@ struct Args {
     #[arg(long = "sdf", value_name = "[SCOPE=]FILE")]
     sdf: Vec<String>,
 
-    #[arg(short = 'D')]
+    /// Define a macro for all the sources, as with `` `define NAME VALUE``. Without `=VALUE`, the
+    /// macro is empty. Can be given more than once.
+    #[arg(short = 'D', value_name = "NAME[=VALUE]")]
     defines: Vec<String>,
 
     #[arg(short = 'C')]
@@ -278,12 +280,15 @@ fn run(args: Args, raw_args: &[OsString]) -> Result<(), Box<dyn std::error::Erro
         let mut builder = DesignBuilder::new();
         match logic_mode {
             LogicMode::TwoValue => {
-                builder.define_macro("__VOGLS__TWO_VALUE_LOGIC", Macro::default());
+                builder.define_macro("__VOGLS__TWO_VALUE_LOGIC", "")?;
             }
             LogicMode::FourValue => {}
         }
-        for name in &defines {
-            builder.define_macro(name, Macro::default());
+        for define in &defines {
+            let (name, value) = define.split_once('=').unwrap_or((define, ""));
+            builder
+                .define_macro(name, value)
+                .map_err(|err| format!("failed to define macro: {err}"))?;
         }
         for include_dir in include_dirs {
             builder.push_include_dir(include_dir);

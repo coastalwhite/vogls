@@ -27,8 +27,7 @@ Simulator-specific usage:
   top-level module are always writable.
 - `waves=True` writes a VCD file, `<hdl_toplevel>.vcd`, into the test directory. With cocotb 2.2,
   `wave_file` changes its path, which has to end in `.vcd`.
-- Defines without a value (`defines={"NAME": None}`) are supported, `parameters` and `timescale`
-  are not.
+- `parameters` and `timescale` are not supported.
 """
 
 from __future__ import annotations
@@ -68,11 +67,7 @@ class Vogls(Runner):
     def _get_define_options(self, defines: Mapping[str, object]) -> list[str]:
         options = []
         for name, value in defines.items():
-            if value not in (None, ""):
-                raise ValueError(
-                    f"Vogls only supports defines without a value: {name}={value!r}"
-                )
-            options += ["-D", name]
+            options += ["-D", name if value is None else f"{name}={value}"]
         return options
 
     def _get_parameter_options(self, parameters: Mapping[str, object]) -> list[str]:

@@ -3,7 +3,7 @@ use std::error::Error;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
-use vogls::design::{Arena, Macro};
+use vogls::design::Arena;
 use vogls::{
     Design, DesignBuilder, DesignState, LogicMode, OptFlags, Optimizations, StdWorldCaptured,
 };
@@ -453,8 +453,8 @@ pub fn compile_test(
     let mut world = StdWorldCaptured::default();
     world.set_current_dir(root);
 
-    for key in &test.defines {
-        builder.define_macro(key, Macro::default());
+    for define in &test.defines {
+        crate::define_macro(&mut builder, define)?;
     }
 
     for include_dir in &test.include_dirs {

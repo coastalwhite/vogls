@@ -4,7 +4,7 @@
 //! that declares the memory arrays the program is loaded into and an active-low
 //! reset. The plumbing they share lives in [`Testbench`].
 
-use vogls::design::{Arena, Macro, RtSignal};
+use vogls::design::{Arena, RtSignal};
 use vogls::frontend::symbol_table::SymbolId;
 use vogls::ir::Mode;
 use vogls::{
@@ -369,7 +369,9 @@ impl Testbench {
         let arena = Arena::default();
         let mut world = NeverWorld::new();
         for name in macros {
-            builder.define_macro(name, Macro::default());
+            builder
+                .define_macro(name, "")
+                .map_err(|_| TraceError::Build("failed to define macro"))?;
         }
         for source in sources {
             builder
