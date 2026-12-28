@@ -33,11 +33,6 @@ pub struct Macros {
 }
 
 impl Macros {
-    pub fn define(&mut self, name: &str, item: Macro) -> Option<Macro> {
-        let name = self.idents.get_or_insert(name);
-        self.define_with_ident_id(name, item)
-    }
-
     fn define_with_ident_id(&mut self, name: IdentId, item: Macro) -> Option<Macro> {
         let (_, old_macro) = self.macros.insert(name, item);
         old_macro
@@ -99,8 +94,14 @@ impl fmt::Display for TokenizeErrorReason {
             Self::IncludeInMacro => {
                 f.write_str("Include preprocessor directive in a macro definition")
             }
+            Self::IncludeWithoutWorld => {
+                f.write_str("Include preprocessor directive without access to files")
+            }
             Self::NestedDefine => f.write_str("Nested preprocessor definition statement"),
             Self::DefineWithoutName => f.write_str("Definition without name"),
+            Self::InvalidMacroName(macro_name) => {
+                write!(f, "'{macro_name}' is not a valid macro name")
+            }
             Self::ExpectedConditionalIdent => {
                 f.write_str("Expected macro ident for ifdef/ifndef/elsif")
             }
@@ -147,8 +148,10 @@ impl std::error::Error for TokenizeError {}
 pub enum TokenizeErrorReason {
     FailedToOpenFile(PathBuf, WorldError),
     IncludeInMacro,
+    IncludeWithoutWorld,
     NestedDefine,
     DefineWithoutName,
+    InvalidMacroName(String),
     ExpectedConditionalIdent,
     PreprocessorMismatch,
     MalformedMacroArguments(String),
@@ -179,6 +182,26 @@ impl Tokenized {
         Ok(ts)
     }
 
+    pub fn define_macro(
+        &mut self,
+        name: &str,
+        value: &str,
+        macros: &mut Macros,
+    ) -> Result<(), Box<TokenizeError>> {
+        let path: Arc<Path> = PathBuf::from(format!("<define {name}>")).into();
+        if !name.starts_with(|c: char| c.is_ascii() && is_fst_ident_byte(c as u8))
+            || ident_length(name) != name.len()
+        {
+            return Err(Box::new(TokenizeError {
+                line: 1,
+                file: Some(path),
+                reason: TokenizeErrorReason::InvalidMacroName(name.to_string()),
+            }));
+        }
+        let name = macros.idents.get_or_insert(name);
+        self.append_content(value.into(), Some(path), None, macros, &[], Some(name))
+    }
+
     pub fn append_tokenize_with_macros(
         &mut self,
         content: Arc<str>,
@@ -186,6 +209,21 @@ impl Tokenized {
         world: &mut dyn World,
         macros: &mut Macros,
         include_dirs: &[PathBuf],
+    ) -> Result<(), Box<TokenizeError>> {
+        self.append_content(content, path, Some(world), macros, include_dirs, None)
+    }
+
+    /// Tokenizes `content`, into the macro `macro_name` if it is given and into `self` otherwise.
+    ///
+    /// The `world` is only used for includes, which are an error if it is `None`.
+    fn append_content(
+        &mut self,
+        content: Arc<str>,
+        path: Option<Arc<Path>>,
+        mut world: Option<&mut dyn World>,
+        macros: &mut Macros,
+        include_dirs: &[PathBuf],
+        macro_name: Option<IdentId>,
     ) -> Result<(), Box<TokenizeError>> {
         let Self {
             tokens,
@@ -250,10 +288,18 @@ impl Tokenized {
         let mut lex_stack = Vec::new();
         lex_stack.push(LexItem {
             file_idx: paths.len() as u32,
-            start: 0,
+            start: tokens.len(),
             i: 0,
             end_offset: content.len(),
-            state: LexState::Base,
+            state: match macro_name {
+                None => LexState::Base,
+                Some(name) => LexState::Macro(MacroItem {
+                    name,
+                    arguments: VgHashMap::default(),
+                    argument_positions: Vec::new(),
+                    has_args: false,
+                }),
+            },
         });
         contents.push(content);
         paths.push(path);
@@ -940,6 +986,14 @@ impl Tokenized {
                                     let path = match &paths[file_idx as usize] {
                                         None => todo!(),
                                         Some(path) => path.as_ref(),
+                                    };
+                                    let Some(world) = world.as_deref_mut() else {
+                                        return Err(Box::new(TokenizeError {
+                                            line: self.file_line_offsets[file_idx as usize].len()
+                                                as u64,
+                                            file: self.paths[file_idx as usize].clone(),
+                                            reason: TokenizeErrorReason::IncludeWithoutWorld,
+                                        }));
                                     };
                                     let content: Arc<str> = match read_to_string_with_include_dirs(
                                         world,

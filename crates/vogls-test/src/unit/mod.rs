@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fmt, io, io::Write};
 
-use vogls::design::{Arena, Macro};
+use vogls::design::Arena;
 use vogls::{DesignBuilder, LogicMode, Optimizations, StdWorldCaptured, VirDesignBuilder};
 use vogls_ir::time::{TimeResolution, TimeSize};
 
@@ -430,6 +430,18 @@ thread_local! {
     static PANIC_INFO: RefCell<Option<PanicInfo>> = const { RefCell::new(None) };
 }
 
+fn define_macros(builder: &mut DesignBuilder, defines: &[String]) -> Result<(), FailureInfo> {
+    for define in defines {
+        crate::define_macro(builder, define).map_err(|err| {
+            FailureInfo::CompileFailure(
+                TestPhase::LEXING,
+                format!("failed to define macro: {err}").into(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn run_test(
     path: &Path,
     test_information: &TestInfo,
@@ -447,16 +459,20 @@ fn run_test(
             let mut builder = DesignBuilder::new();
             match logic_mode {
                 LogicMode::TwoValue => {
-                    builder.define_macro("__VOGLS__TWO_VALUE_LOGIC", Macro::default());
+                    builder
+                        .define_macro("__VOGLS__TWO_VALUE_LOGIC", "")
+                        .unwrap();
                 }
                 LogicMode::FourValue => {}
             }
+            define_macros(&mut builder, &test_information.defines)?;
             for include_dir in &test_information.include_dirs {
                 builder.push_include_dir(include_dir.clone());
             }
             builder.parser_options(test_information.parser_options);
             builder
-                .define_macro("__VOGLS_VERIFY_IR", Macro::default())
+                .define_macro("__VOGLS_VERIFY_IR", "")
+                .unwrap()
                 .add_source(path)
                 .map_err(|_| {
                     FailureInfo::CompileFailure(TestPhase::LEXING, "failed to tokenize".into())
@@ -595,10 +611,13 @@ fn run_test(
                 let mut builder = DesignBuilder::new();
                 match logic_mode {
                     LogicMode::TwoValue => {
-                        builder.define_macro("__VOGLS__TWO_VALUE_LOGIC", Macro::default());
+                        builder
+                            .define_macro("__VOGLS__TWO_VALUE_LOGIC", "")
+                            .unwrap();
                     }
                     LogicMode::FourValue => {}
                 }
+                define_macros(&mut builder, &test_information.defines)?;
                 for include_dir in &test_information.include_dirs {
                     builder.push_include_dir(include_dir.clone());
                 }
@@ -771,10 +790,13 @@ fn run_test(
         let mut builder = DesignBuilder::new();
         match logic_mode {
             LogicMode::TwoValue => {
-                builder.define_macro("__VOGLS__TWO_VALUE_LOGIC", Macro::default());
+                builder
+                    .define_macro("__VOGLS__TWO_VALUE_LOGIC", "")
+                    .unwrap();
             }
             LogicMode::FourValue => {}
         }
+        define_macros(&mut builder, &test_information.defines)?;
         builder.add_source(path).expect("failed to tokenize");
         let parsed = builder.parse(&arena).expect("failed to parse");
         let mut elab = parsed

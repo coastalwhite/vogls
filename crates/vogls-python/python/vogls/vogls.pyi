@@ -94,8 +94,11 @@ class DesignBuilder:
     def add_source_str(self, source: str, *, world: World | None = None) -> Self:
         """Add Verilog source code that is given as a string."""
 
-    def define(self, name: str) -> Self:
-        """Define the macro `name`, for the sources added after it."""
+    def define(self, name: str, value: str = "") -> Self:
+        """Define the macro `name` as the Verilog text `value`, for the sources added after it.
+
+        Without a `value`, the macro is empty.
+        """
 
     def add_include_dir(self, path: _Path) -> Self:
         """Add `path` to the `` `include`` directories, for the sources added after it."""

@@ -6,7 +6,7 @@ use vogls_verilog::arena::Arena;
 use vogls_verilog::parser::{
     AstArenas, Diagnostics, ParseContext, ParserOptions, ParserScratches, TokenWalker, parse_file,
 };
-use vogls_verilog::tokenizer::{Macro, Macros, TokenizeError, Tokenized};
+use vogls_verilog::tokenizer::{Macros, TokenizeError, Tokenized};
 #[cfg(feature = "stdworld")]
 use vogls_world::std::StdWorld;
 use vogls_world::{World, WorldError};
@@ -126,9 +126,16 @@ impl DesignBuilder {
         self.add_source_str_in_world_with_name(&mut StdWorld::new(), source, name)
     }
 
-    pub fn define_macro(&mut self, name: impl AsRef<str>, value: Macro) -> &mut Self {
-        self.macros.define(name.as_ref(), value);
-        self
+    /// Defines the macro `name` as the Verilog text `value`, as with `` `define name value``, for
+    /// the sources added after it. With an empty `value`, the macro is empty.
+    pub fn define_macro(
+        &mut self,
+        name: impl AsRef<str>,
+        value: impl AsRef<str>,
+    ) -> Result<&mut Self, Box<TokenizeError>> {
+        self.token_buffer
+            .define_macro(name.as_ref(), value.as_ref(), &mut self.macros)?;
+        Ok(self)
     }
 
     pub fn push_include_dir(&mut self, include_dir: impl Into<PathBuf>) -> &mut Self {

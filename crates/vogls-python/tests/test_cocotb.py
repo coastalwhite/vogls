@@ -113,15 +113,26 @@ def test_build_reports_elaboration_errors(tmp_path: Path) -> None:
         runner.build(sources=[broken], hdl_toplevel="dut", build_dir=tmp_path)
 
 
+def test_defines(tmp_path: Path) -> None:
+    source = tmp_path / "defines.v"
+    source.write_text(
+        "module dut;\n"
+        "`ifdef FLAG\n"
+        "  wire [`WIDTH-1:0] a = `WIDTH'd3;\n"
+        "`endif\n"
+        "endmodule\n"
+    )
+    runner = Vogls()
+    runner.build(
+        sources=[source],
+        hdl_toplevel="dut",
+        build_dir=tmp_path,
+        defines={"FLAG": None, "WIDTH": 4},
+    )
+
+
 def test_unsupported_options_are_rejected(tmp_path: Path) -> None:
     runner = Vogls()
-    with pytest.raises(ValueError, match="without a value"):
-        runner.build(
-            sources=[HERE / "dut.v"],
-            hdl_toplevel="dut",
-            build_dir=tmp_path,
-            defines={"WIDTH": 4},
-        )
     with pytest.raises(NotImplementedError, match="parameters"):
         runner.build(
             sources=[HERE / "dut.v"],

@@ -1,4 +1,5 @@
 use clap::Parser;
+use vogls::DesignBuilder;
 
 use self::bench::BenchArgs;
 use self::integration::IntegrationArgs;
@@ -24,6 +25,16 @@ enum Command {
     Integration(IntegrationArgs),
     /// Measure the integration tests and write one NDJSON line per test.
     Bench(BenchArgs),
+}
+
+/// Defines the macro `define`, given as `NAME` or `NAME=VALUE` like the `-D` flag of the CLI.
+fn define_macro(
+    builder: &mut DesignBuilder,
+    define: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let (name, value) = define.split_once('=').unwrap_or((define, ""));
+    builder.define_macro(name, value)?;
+    Ok(())
 }
 
 fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Send + Sync>> {

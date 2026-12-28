@@ -1,0 +1,3 @@
+[<define VALUE>:1]: unexpected token: Semicolon
+> 8 +;
+     ^

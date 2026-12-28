@@ -164,7 +164,7 @@ mod vogls {
             // Sources are tokenized when they are added, so the macros and include directories
             // have to be there first.
             for define in defines {
-                builder.define_macro(&define);
+                builder.define_macro(&define, "")?;
             }
             for include_dir in include_dirs {
                 builder.inner.push_include_dir(include_dir);
@@ -210,10 +210,16 @@ mod vogls {
             Ok(slf)
         }
 
-        /// Define the macro `name`, as with `` `define name``, for the sources added after it.
-        fn define<'py>(mut slf: PyRefMut<'py, Self>, name: &str) -> PyRefMut<'py, Self> {
-            slf.define_macro(name);
-            slf
+        /// Define the macro `name`, as with `` `define name value``, for the sources added after
+        /// it. Without a `value`, the macro is empty.
+        #[pyo3(signature = (name, value = ""))]
+        fn define<'py>(
+            mut slf: PyRefMut<'py, Self>,
+            name: &str,
+            value: &str,
+        ) -> PyResult<PyRefMut<'py, Self>> {
+            slf.define_macro(name, value)?;
+            Ok(slf)
         }
 
         /// Add `path` to the directories searched by `` `include``, for the sources added after
@@ -238,10 +244,9 @@ mod vogls {
             let mode = parse_mode(mode)?;
             let mut builder = self.inner.clone();
             if mode == ::vogls::LogicMode::TwoValue {
-                builder.define_macro(
-                    "__VOGLS__TWO_VALUE_LOGIC",
-                    ::vogls::design::Macro::default(),
-                );
+                builder
+                    .define_macro("__VOGLS__TWO_VALUE_LOGIC", "")
+                    .expect("valid macro name");
             }
             let design = py.detach(|| {
                 let parsed = ::vogls::sync::ParsedDesign::parse(builder)
@@ -270,9 +275,11 @@ mod vogls {
                 .map_err(|_| PyValueError::new_err(format!("failed to read {}", path.display())))
         }
 
-        fn define_macro(&mut self, name: &str) {
+        fn define_macro(&mut self, name: &str, value: &str) -> PyResult<()> {
             self.inner
-                .define_macro(name, ::vogls::design::Macro::default());
+                .define_macro(name, value)
+                .map_err(|err| PyValueError::new_err(format!("failed to define macro: {err}")))?;
+            Ok(())
         }
     }
 

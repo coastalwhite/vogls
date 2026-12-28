@@ -1,0 +1,6 @@
+[{path}:6]: unexpected token: Semicolon
+| module tb();
+|     reg [7:0] x;
+>     initial x = `VALUE;
+                        ^
+| endmodule
