@@ -629,7 +629,11 @@ impl BytecodeInstruction for TvAdd {
         _cldctx: &mut ColdContext,
     ) {
         let SbsBitwiseRType { rd, rs1, rs2, size } = self.0;
-        regs[rd] = size.mask(regs[rs1].wrapping_add(regs[rs2]));
+        let lhs = regs[rs1];
+        let rhs = regs[rs2];
+        let res = lhs.wrapping_add(rhs);
+        let res = size.mask(res);
+        regs[rd] = res;
     }
 }
 impl BytecodeInstruction for TvSub {
@@ -647,7 +651,11 @@ impl BytecodeInstruction for TvSub {
         _cldctx: &mut ColdContext,
     ) {
         let SbsBitwiseRType { rd, rs1, rs2, size } = self.0;
-        regs[rd] = size.mask(regs[rs1].wrapping_sub(regs[rs2]));
+        let lhs = regs[rs1];
+        let rhs = regs[rs2];
+        let res = lhs.wrapping_sub(rhs);
+        let res = size.mask(res);
+        regs[rd] = res;
     }
 }
 impl BytecodeInstruction for TvMul {
@@ -665,7 +673,11 @@ impl BytecodeInstruction for TvMul {
         _cldctx: &mut ColdContext,
     ) {
         let SbsBitwiseRType { rd, rs1, rs2, size } = self.0;
-        regs[rd] = size.mask(regs[rs1].wrapping_mul(regs[rs2]));
+        let lhs = regs[rs1];
+        let rhs = regs[rs2];
+        let res = lhs.wrapping_mul(rhs);
+        let res = size.mask(res);
+        regs[rd] = res;
     }
 }
 impl BytecodeInstruction for TvDivX {
