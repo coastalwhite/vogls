@@ -2,6 +2,6 @@
 | 
 |     specify
 >         ifnone (posedge a => (s : a)) = 1;
-                   
+                  ^^^^^^^
 |     endspecify
 | endmodule

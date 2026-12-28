@@ -96,16 +96,16 @@ impl<'a, T: fmt::Display> fmt::Display for Diagnostic<'a, T> {
             );
             let len = display_width(&self.content[self.start..self.end], TAB_WIDTH);
             writeln!(f)?;
-            writeln!(f, "  {:start_pad$}{:^>len$}", " ", " ",)?;
+            writeln!(f, "  {:start_pad$}{:^>len$}", "", "")?;
         } else {
             let offset = self.line_offsets[start_line];
             let line = get_display_line(self.content, &self.line_offsets, start_line);
             f.write_str("> ")?;
             display_with_tab_width(line, f, TAB_WIDTH)?;
             let start_pad = display_width(&line[..self.start - offset], TAB_WIDTH);
-            let len = line.len() - (self.start - offset);
+            let len = display_width(&line[self.start - offset..], TAB_WIDTH);
             writeln!(f)?;
-            writeln!(f, "  {:start_pad$}{:^>len$}", "", "^",)?;
+            writeln!(f, "  {:start_pad$}{:^>len$}", "", "")?;
 
             for line in start_line + 1..end_line {
                 let line = get_display_line(self.content, &self.line_offsets, line);
@@ -125,7 +125,7 @@ impl<'a, T: fmt::Display> fmt::Display for Diagnostic<'a, T> {
             let start_pad = display_width(&line[..line.len() - line.trim_start().len()], TAB_WIDTH);
             let len = display_width(&line[..self.end - offset], TAB_WIDTH) - start_pad;
             writeln!(f)?;
-            writeln!(f, "  {:start_pad$}{:^>len$}", " ", " ")?;
+            writeln!(f, "  {:start_pad$}{:^>len$}", "", "")?;
         }
 
         for line in end_line.saturating_add(1).min(ctx_end_line)..ctx_end_line {

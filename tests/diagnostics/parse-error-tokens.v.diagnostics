@@ -1,0 +1,6 @@
+[{path}:4]: leftover tokens
+| // vogls: fail=parse
+| module tb();
+>     initial wait (1 foo bar) ;
+                      ^^^^^^^
+| endmodule
