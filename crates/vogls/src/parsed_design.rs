@@ -50,15 +50,18 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (tr, reason) in &self.diagnostics.errors {
             let start = self.builder.token_buffer.spans[tr.start].start();
-            let end = self.builder.token_buffer.spans[tr.end].end();
-
             let file_idx = self.builder.token_buffer.file_idxs[tr.start];
 
-            let span = if file_idx != self.builder.token_buffer.file_idxs[tr.end] {
-                start..end
+            // @Incomplete: With macros and includes, the last token can be in another file or
+            // before the first token. Then, only the first token is shown.
+            let last = tr.end.saturating_sub(1).max(tr.start);
+            let end = self.builder.token_buffer.spans[last].end();
+            let end = if file_idx == self.builder.token_buffer.file_idxs[last] && start <= end {
+                end
             } else {
-                start..start
+                self.builder.token_buffer.spans[tr.start].end()
             };
+
             writeln!(
                 f,
                 "{}",
@@ -67,7 +70,7 @@ impl fmt::Display for ParseError {
                     self.builder.token_buffer.paths[file_idx as usize].as_deref(),
                     &self.builder.token_buffer.file_line_offsets[file_idx as usize],
                     reason,
-                    span,
+                    start..end,
                 )
             )?;
         }

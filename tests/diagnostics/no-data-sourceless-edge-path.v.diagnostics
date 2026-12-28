@@ -2,6 +2,6 @@
 | 
 |     specify
 >         (posedge a => s) = 1;
-                         
+                        ^
 |     endspecify
 | endmodule
