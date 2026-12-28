@@ -114,21 +114,32 @@ def test_build_reports_elaboration_errors(tmp_path: Path) -> None:
 
 
 def test_defines(tmp_path: Path) -> None:
+    # This only elaborates if both macros have the right value.
     source = tmp_path / "defines.v"
     source.write_text(
         "module dut;\n"
         "`ifdef FLAG\n"
-        "  wire [`WIDTH-1:0] a = `WIDTH'd3;\n"
+        "  generate if (`WIDTH != 4) missing u_missing(); endgenerate\n"
+        "`else\n"
+        "  missing u_missing();\n"
         "`endif\n"
         "endmodule\n"
     )
-    runner = Vogls()
-    runner.build(
-        sources=[source],
-        hdl_toplevel="dut",
-        build_dir=tmp_path,
-        defines={"FLAG": None, "WIDTH": 4},
-    )
+
+    def build(defines: dict[str, object]) -> None:
+        Vogls().build(
+            sources=[source],
+            hdl_toplevel="dut",
+            build_dir=tmp_path,
+            always=True,
+            defines=defines,
+        )
+
+    build({"FLAG": None, "WIDTH": 4})
+    build({"FLAG": "", "WIDTH": "2 + 2"})
+    for defines in [{"WIDTH": 4}, {"FLAG": None, "WIDTH": 5}]:
+        with pytest.raises(Exception):
+            build(defines)
 
 
 def test_unsupported_options_are_rejected(tmp_path: Path) -> None:
