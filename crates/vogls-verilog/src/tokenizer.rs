@@ -462,45 +462,22 @@ impl Tokenized {
                     b'0'..=b'9' => {
                         let mut offset = i + 1;
                         skip_decimal(bytes, &mut offset);
-                        fn is_valid_prefix(s: &str) -> bool {
-                            let pattern = &['D', 'd', 'B', 'b', 'O', 'o', 'H', 'h'];
-                            s.starts_with('\'')
-                                && if s[1..].starts_with(['S', 's']) {
-                                    s[2..].starts_with(pattern)
-                                } else {
-                                    s[1..].starts_with(pattern)
-                                }
-                        }
 
-                        if bytes[i] == b'0' || !is_valid_prefix(&content[offset..]) {
-                            match bytes.get(offset) {
-                                Some(b'e' | b'E') if skip_scientific_exp(bytes, &mut offset) => {
-                                    (T::Real, offset - i)
-                                }
-                                Some(b'.')
-                                    if bytes
-                                        .get(offset + 1)
-                                        .is_some_and(|b| b.is_ascii_digit() || *b == b'_') =>
-                                {
-                                    offset += 1;
-                                    skip_decimal(bytes, &mut offset);
-                                    skip_scientific_exp(bytes, &mut offset);
-                                    (T::Real, offset - i)
-                                }
-                                _ => (T::Decimal, offset - i),
+                        match bytes.get(offset) {
+                            Some(b'e' | b'E') if skip_scientific_exp(bytes, &mut offset) => {
+                                (T::Real, offset - i)
                             }
-                        } else {
-                            offset += 1;
-                            skip_sign(bytes, &mut offset);
-                            let f = match take_base(bytes, &mut offset).unwrap() {
-                                Base::Decimal => skip_decimal,
-                                Base::Binary => skip_binary,
-                                Base::Octal => skip_octal,
-                                Base::Hexadecimal => skip_hexadecimal,
-                            };
-                            skip_whitespace(bytes, &mut offset);
-                            f(bytes, &mut offset);
-                            (T::Number, offset - i)
+                            Some(b'.')
+                                if bytes
+                                    .get(offset + 1)
+                                    .is_some_and(|b| b.is_ascii_digit() || *b == b'_') =>
+                            {
+                                offset += 1;
+                                skip_decimal(bytes, &mut offset);
+                                skip_scientific_exp(bytes, &mut offset);
+                                (T::Real, offset - i)
+                            }
+                            _ => (T::Decimal, offset - i),
                         }
                     }
                     b'\'' => {
@@ -1340,7 +1317,8 @@ define_tokens! {
     DollarIdent = "$abc",
     Directive = "`default_nettype",
     String = "\"this is a string\"",
-    Number = "50'd50",
+    /// The size of a sized number is a separate `Decimal`.
+    Number = "'d50",
     Decimal = "50",
     Real = "1.5",
 
