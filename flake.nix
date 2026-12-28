@@ -2,7 +2,7 @@
   description = "A basic Nix Flake for eachDefaultSystem";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-25.11";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
     rust-overlay.url = "github:oxalica/rust-overlay";
   };
 
@@ -27,8 +27,8 @@
           }:
           let
             pythonPlatform = lib.recursiveUpdate {
-              python = pkgs.python311;
-            } pkgs.python311Packages;
+              python = pkgs.python313;
+            } pkgs.python313Packages;
             stdenv = pkgs.stdenv;
             riscv32-toolchain = import inputs.nixpkgs {
               localSystem = system;
