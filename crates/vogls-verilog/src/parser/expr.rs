@@ -173,7 +173,7 @@ impl<'a> Consumable<'a> for Expr<'a> {
                             f64::consume(tkw, sc, arenas, ast, diagnostics.as_deref_mut())?;
                         (Expr::Real(content), span)
                     }
-                    T::Decimal => (
+                    T::Decimal if !tkw.is_next_nth_equal_to(1, T::Number) => (
                         Expr::Decimal(
                             item_parse::<DecimalRef>(
                                 tkw,
@@ -186,16 +186,20 @@ impl<'a> Consumable<'a> for Expr<'a> {
                         ),
                         span,
                     ),
-                    T::Number => (
-                        Expr::Sized(item_parse::<SizedNumberRef>(
+                    T::Decimal | T::Number => {
+                        let number = item_parse::<SizedNumberRef>(
                             tkw,
                             sc,
                             arenas,
                             ast,
                             diagnostics.as_deref_mut(),
-                        )?),
-                        span,
-                    ),
+                        )?;
+                        let span = TokenRange {
+                            start: span.start,
+                            end: tkw.offset,
+                        };
+                        (Expr::Sized(number), span)
+                    }
                     T::String => (
                         Expr::String(
                             item_parse::<StringRef>(

@@ -15,8 +15,8 @@ use crate::ast::{
     TextRef,
 };
 use crate::number::{
-    Base, Sign, parse_decimal_bits, skip_sign, take_base, take_binary_bits, take_hexadecimal_bits,
-    take_octal_bits, take_size,
+    Base, Sign, parse_decimal_bits, parse_size, skip_sign, take_base, take_binary_bits,
+    take_hexadecimal_bits, take_octal_bits,
 };
 use crate::tokenizer::Token;
 pub use diagnostics::{Diagnostics, ReportKind, SpanError};
@@ -481,20 +481,21 @@ impl<'a> Consumable<'a> for SizedNumberRef {
         _ast: &'a Arena,
         mut diagnostics: Option<&mut Diagnostics>,
     ) -> Result<Self, ()> {
+        let mut size = None;
+        if tkw.is_next_equal_to(Token::Decimal) {
+            size = tkw.token_content(tkw.offset).and_then(parse_size);
+            if size.is_none() {
+                if let Some(d) = diagnostics {
+                    d.incomplete(tkw.offset, "invalid literal size");
+                }
+                return Err(());
+            }
+            tkw.offset += 1;
+        }
+
         let t = tkw.next_expect(Token::Number, diagnostics.as_deref_mut())?;
         let (span, file) = (*t.span, *t.file);
         let content = &tkw.content(file)[span.as_range()];
-        let (content, size) = if content.starts_with('\'') {
-            (content, None)
-        } else {
-            let Ok((content, size)) = take_size(content) else {
-                if let Some(d) = diagnostics {
-                    d.incomplete(tkw.offset - 1, "decimal overflow");
-                }
-                return Err(());
-            };
-            (content, Some(size))
-        };
         debug_assert!(content.starts_with('\''));
         let mut i = 1;
         let has_sign = skip_sign(content.as_bytes(), &mut i);

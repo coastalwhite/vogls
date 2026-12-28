@@ -90,25 +90,17 @@ pub fn take_base(s: &[u8], i: &mut usize) -> Option<Base> {
     }
 }
 
-pub fn take_size(s: &str) -> Result<(&str, VectorSize), ()> {
-    let mut chars = s.char_indices();
-
-    let (_, fst) = chars.next().unwrap();
-    let fst = fst.to_digit(10).unwrap();
-
-    let mut size = fst;
-
-    for (i, c) in chars.filter(|(_, c)| *c != '_') {
-        let Some(c) = c.to_digit(10) else {
-            return Ok((&s[i..], VectorSize::new(size).ok_or(())?));
-        };
-
-        size = size.checked_mul(10).ok_or(())?;
-        size = size.checked_add(c).unwrap();
+pub fn parse_size(s: &str) -> Option<VectorSize> {
+    // IEEE Std 1364-2005 does not allow sizes to start with a zero.
+    if s.starts_with('0') {
+        return None;
     }
 
-    let size = VectorSize::new(size).ok_or(())?;
-    Ok(("", size))
+    let mut size = 0u32;
+    for b in s.bytes().filter(|b| *b != b'_') {
+        size = size.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    VectorSize::new(size)
 }
 
 pub fn parse_decimal_bits(s: &str, size: Option<VectorSize>) -> Result<Bits, BitsParseError> {

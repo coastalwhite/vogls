@@ -816,17 +816,21 @@ impl<'a> Consumable<'a> for UdpInitVal {
     ) -> Result<Self, ()> {
         // init_val ::= 1'b0 | 1'b1 | 1'bx | 1'bX | 1'B0 | 1'B1 | 1'Bx | 1'BX | 1 | 0
 
-        let result = match tkw.token_content(tkw.offset) {
-            Some("1'b0" | "1'B0" | "0") => UdpInitVal::L0,
-            Some("1'b1" | "1'B1" | "1") => UdpInitVal::L1,
-            Some("1'bx" | "1'bX" | "1'Bx" | "1'BX") => UdpInitVal::X,
-            None => {
+        let first = tkw.token_content(tkw.offset);
+        let second = tkw.token_content(tkw.offset + 1);
+        let (result, num_tokens) = match (first, second) {
+            (Some("1"), Some("'b0" | "'B0")) => (UdpInitVal::L0, 2),
+            (Some("1"), Some("'b1" | "'B1")) => (UdpInitVal::L1, 2),
+            (Some("1"), Some("'bx" | "'bX" | "'Bx" | "'BX")) => (UdpInitVal::X, 2),
+            (Some("0"), _) => (UdpInitVal::L0, 1),
+            (Some("1"), _) => (UdpInitVal::L1, 1),
+            (None, _) => {
                 if let Some(d) = diagnostics {
                     d.missing_token(tkw.offset);
                 }
                 return Err(());
             }
-            Some(_) => {
+            (Some(_), _) => {
                 let t = tkw.get(tkw.offset).unwrap().kind;
                 if let Some(d) = diagnostics {
                     d.unexpected_token(tkw.offset, *t);
@@ -834,7 +838,7 @@ impl<'a> Consumable<'a> for UdpInitVal {
                 return Err(());
             }
         };
-        tkw.offset += 1;
+        tkw.offset += num_tokens;
         Ok(result)
     }
 }
