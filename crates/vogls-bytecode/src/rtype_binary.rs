@@ -684,15 +684,20 @@ impl BytecodeInstruction for TvDivX {
     ) {
         let SbsBitwiseRType { rd, rs1, rs2, size } = self.0;
         let (rd_spc, rd_val) = rd.to_spc_and_val();
-        match regs[rs1].checked_div(regs[rs2]) {
-            None => {
-                regs[rd_spc] = 0;
-                regs[rd_val] = 0;
-            }
-            Some(value) => {
-                regs[rd_spc] = size.mask(u64::MAX);
-                regs[rd_val] = value;
-            }
+
+        let lhs = regs[rs1];
+        let rhs = regs[rs2];
+
+        let res = lhs.checked_div(rhs);
+        let spc = size.mask(u64::MAX);
+        let val = res.unwrap_or(0);
+        regs[rd_spc] = spc;
+        regs[rd_val] = val;
+
+        if res.is_none() {
+            std::hint::cold_path();
+            regs[rd_spc] = 0;
+            regs[rd_val] = 0;
         }
     }
 }
@@ -716,7 +721,11 @@ impl BytecodeInstruction for TvDiv0 {
             rs2,
             size: _,
         } = self.0;
-        regs[rd] = regs[rs1].checked_div(regs[rs2]).unwrap_or_default();
+
+        let lhs = regs[rs1];
+        let rhs = regs[rs2];
+        let res = lhs.checked_div(rhs).unwrap_or_default();
+        regs[rd] = res;
     }
 }
 impl BytecodeInstruction for TvModX {
@@ -735,15 +744,20 @@ impl BytecodeInstruction for TvModX {
     ) {
         let SbsBitwiseRType { rd, rs1, rs2, size } = self.0;
         let (rd_spc, rd_val) = rd.to_spc_and_val();
-        match regs[rs1].checked_rem(regs[rs2]) {
-            None => {
-                regs[rd_spc] = 0;
-                regs[rd_val] = 0;
-            }
-            Some(value) => {
-                regs[rd_spc] = size.mask(u64::MAX);
-                regs[rd_val] = value;
-            }
+
+        let lhs = regs[rs1];
+        let rhs = regs[rs2];
+
+        let res = lhs.checked_rem(rhs);
+        let spc = size.mask(u64::MAX);
+        let val = res.unwrap_or(0);
+        regs[rd_spc] = spc;
+        regs[rd_val] = val;
+
+        if res.is_none() {
+            std::hint::cold_path();
+            regs[rd_spc] = 0;
+            regs[rd_val] = 0;
         }
     }
 }
@@ -767,7 +781,11 @@ impl BytecodeInstruction for TvMod0 {
             rs2,
             size: _,
         } = self.0;
-        regs[rd] = regs[rs1].checked_rem(regs[rs2]).unwrap_or_default();
+
+        let lhs = regs[rs1];
+        let rhs = regs[rs2];
+        let res = lhs.checked_rem(rhs).unwrap_or_default();
+        regs[rd] = res;
     }
 }
 impl BytecodeInstruction for TvPow {
