@@ -1,1 +1,1 @@
-signal[{mode}] a/0: 1
+signal[{mode}] a/0: 1 @probe

@@ -17,6 +17,8 @@ fn post_order_impl<E>(
     scratch_seen.clear();
     scratch_stack.clear();
 
+    // Without this, a jump back to the entry would visit it a second time.
+    scratch_seen.insert(entry);
     scratch_stack.push((false, entry));
     while let Some((dispatched, key)) = scratch_stack.pop() {
         if dispatched {

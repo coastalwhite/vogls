@@ -135,11 +135,17 @@ impl ParseError {
 fn take_ident<'a>(s: &'a str, offset: &mut usize) -> Option<&'a str> {
     let start = *offset;
     let bs = s.as_bytes();
-    if !(bs[*offset].is_ascii_alphabetic() || matches!(bs[*offset], b'_')) {
+    if !bs
+        .get(*offset)
+        .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_'))
+    {
         return None;
     }
     *offset += 1;
-    while bs[*offset].is_ascii_alphanumeric() || matches!(bs[*offset], b'_' | b'/' | b'-' | b'.') {
+    while bs
+        .get(*offset)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'-' | b'.'))
+    {
         *offset += 1;
     }
 
@@ -219,7 +225,26 @@ fn parse_signal_definition<'a>(
         initialize = Some(parse_imm(c)?);
     }
 
+    // The flags that cannot be derived from the definition, e.g. `signal[tv] a: 8 @probe @drive`.
     let mut flags = SignalFlags::EMPTY;
+    c.trim_cursor();
+    // An `@[` is not a flag, but the attribute of the process that follows the signals.
+    while c.is_next_equal_to('@') && !c.starts_with("@[") {
+        let at = c.offset;
+        c.expect_char('@')?;
+        let flag = match c.take_ident()? {
+            "probe" => SignalFlags::EXT_PROBE,
+            "drive" => SignalFlags::EXT_DRIVE,
+            flag => {
+                return Err(Box::new(ParseError {
+                    at,
+                    error: format!("unknown signal flag '@{flag}'"),
+                }));
+            }
+        };
+        flags.set(flag, true);
+        c.trim_cursor();
+    }
     flags.set(
         SignalFlags::POKE_T0,
         mode.is_two_value()
@@ -256,6 +281,33 @@ fn parse_process<'a>(
     symbols: &mut Symbols<'a>,
     gl: &mut GlobalContext,
 ) -> Result<ProcessKey, Box<ParseError>> {
+    // The conditions of a standing process, as an attribute: `@[standing($a, $b)]`.
+    c.trim_cursor();
+    let mut standing = None;
+    if c.next_if_equals('@') {
+        c.expect_char('[')?;
+        c.trim_cursor();
+        c.expect_keyword("standing")?;
+        c.trim_cursor();
+        c.expect_char('(')?;
+        c.trim_cursor();
+        let mut conditions = Vec::new();
+        if !c.is_next_equal_to(')') {
+            conditions.push(parse_watch_condition(c, symbols, gl)?);
+            c.trim_cursor();
+            while c.next_if_equals(',') {
+                c.trim_cursor();
+                conditions.push(parse_watch_condition(c, symbols, gl)?);
+                c.trim_cursor();
+            }
+        }
+        c.expect_char(')')?;
+        c.trim_cursor();
+        c.expect_char(']')?;
+        WatchCondition::canonicalize(&mut conditions);
+        standing = Some(conditions.into_boxed_slice());
+    }
+
     c.trim_cursor();
     c.expect_keyword("proc")?;
 
@@ -310,7 +362,22 @@ fn parse_process<'a>(
                     }));
                 }
                 entry.get_mut().0 = true;
-                entry.get().1
+                let bb_key = entry.get().1;
+                if !is_new_temporal_region && gl.bbs[bb_key].region == TemporalRegionKey(bb_key) {
+                    return Err(Box::new(ParseError {
+                        at: c.offset,
+                        error: format!(
+                            "basic block '{ident}' is waited on, so it should define a temporal region"
+                        ),
+                    }));
+                }
+                // A temporal region that was referred to before it is defined.
+                if is_new_temporal_region {
+                    current_tr = TemporalRegionKey(bb_key);
+                    regions.push(current_tr);
+                }
+                gl.bbs[bb_key].region = current_tr;
+                bb_key
             }
             Entry::Vacant(entry) => {
                 let bb_key = gl
@@ -547,7 +614,7 @@ fn parse_process<'a>(
     }
 
     let process = gl.processes.insert(crate::Process {
-        standing: None,
+        standing,
         kind,
         regions,
         origin: TokenRange::default(),
@@ -1045,7 +1112,7 @@ fn parse_instr<'a>(
             c.trim_cursor();
             c.expect_char(',')?;
             c.trim_cursor();
-            let next = parse_label_ref(c, symbols, gl, region)?;
+            let next = parse_temporal_label_ref(c, symbols, gl)?;
             let tr = gl.bbs[next].region;
             if tr.entry() != next {
                 return Err(Box::new(ParseError {
@@ -1062,7 +1129,7 @@ fn parse_instr<'a>(
             c.trim_cursor();
             c.expect_char(',')?;
             c.trim_cursor();
-            let next = parse_label_ref(c, symbols, gl, region)?;
+            let next = parse_temporal_label_ref(c, symbols, gl)?;
             let tr = gl.bbs[next].region;
             if tr.entry() != next {
                 return Err(Box::new(ParseError {
@@ -1079,7 +1146,7 @@ fn parse_instr<'a>(
             c.trim_cursor();
             c.expect_char(',')?;
             c.trim_cursor();
-            let next = parse_label_ref(c, symbols, gl, region)?;
+            let next = parse_temporal_label_ref(c, symbols, gl)?;
             let tr = gl.bbs[next].region;
             if tr.entry() != next {
                 return Err(Box::new(ParseError {
@@ -1106,7 +1173,7 @@ fn parse_instr<'a>(
 
             c.expect_char(',')?;
             c.trim_cursor();
-            let next = parse_label_ref(c, symbols, gl, region)?;
+            let next = parse_temporal_label_ref(c, symbols, gl)?;
             let tr = gl.bbs[next].region;
             if tr.entry() != next {
                 return Err(Box::new(ParseError {
@@ -1455,6 +1522,30 @@ fn parse_label_ref<'a>(
         .bbs
         .entry(name)
         .or_insert_with(|| (false, gl.bbs.insert(BasicBlock::empty(region))))
+        .1)
+}
+
+/// A reference to the entry of a temporal region. It may be defined later on: it is then created
+/// as the entry of its own temporal region.
+fn parse_temporal_label_ref<'a>(
+    c: &mut Cursor<'a>,
+    symbols: &mut Symbols<'a>,
+    gl: &mut GlobalContext,
+) -> Result<BasicBlockKey, Box<ParseError>> {
+    c.trim_cursor();
+    c.expect_char('<')?;
+    let name = c.take_ident()?;
+    c.expect_char('>')?;
+    Ok(symbols
+        .bbs
+        .entry(name)
+        .or_insert_with(|| {
+            let bb_key = gl
+                .bbs
+                .insert(BasicBlock::empty(TemporalRegionKey::default()));
+            gl.bbs[bb_key].region = TemporalRegionKey(bb_key);
+            (false, bb_key)
+        })
         .1)
 }
 

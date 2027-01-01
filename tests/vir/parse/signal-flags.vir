@@ -1,0 +1,13 @@
+signal[tv] none: 8
+signal[tv] probe: 8 @probe
+signal[fv] drive: 1 @drive
+signal[tv] both: 8 = 8'h5 @drive @probe
+signal[fv] last: 1 @probe
+
+@[standing($drive)]
+proc always {
+*TR0:
+    %d = prb $drive
+    %_0 = drv $last, %d, 0
+    watch [$drive], <TR0>
+}

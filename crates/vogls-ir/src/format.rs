@@ -6,8 +6,8 @@ use crate::time::TimeFormat;
 use crate::{
     BasicBlock, BasicBlockKey, BasicBlockTerminator, BinaryImmOp, BinaryOp, GlobalContext,
     Instruction, IntrinsicOp, LogicMode, Offset, Process, RandomKind, ResizeOp, SCALAR_VSIZE,
-    SelectImmArm, SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalKey, Time, UnaryOp,
-    VariableKey, VectorSize, WatchCondition, WatchEdge,
+    SelectImmArm, SelectMerge, ShiftImmOp, Signal, SignalBounds, SignalFlags, SignalKey, Time,
+    UnaryOp, VariableKey, VectorSize, WatchCondition, WatchEdge,
 };
 
 const INDENT: &str = "  ";
@@ -119,7 +119,7 @@ impl Signal {
                 let Signal {
                     name,
                     size,
-                    flags: _,
+                    flags,
                     initialize,
                     mode,
                     origin: _,
@@ -131,6 +131,12 @@ impl Signal {
                 write!(f, "signal[{mode}] {name}: {size}")?;
                 if let Some(initialize) = initialize {
                     write!(f, " = {initialize}")?;
+                }
+                if flags.contains(SignalFlags::EXT_PROBE) {
+                    f.write_str(" @probe")?;
+                }
+                if flags.contains(SignalFlags::EXT_DRIVE) {
+                    f.write_str(" @drive")?;
                 }
                 Ok(())
             }
@@ -152,9 +158,19 @@ impl Process {
     }
 
     fn process_fmt(&self, f: &mut fmt::Formatter<'_>, ctx: &mut DisplayContext<'_>) -> fmt::Result {
+        ctx.clear();
+        if let Some(standing) = &self.standing {
+            f.write_str("@[standing(")?;
+            for (i, c) in standing.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                c.ctx_fmt(f, ctx)?;
+            }
+            writeln!(f, ")]")?;
+        }
         writeln!(f, "proc {} {{", self.kind.into_static_str())?;
 
-        ctx.clear();
         for tr in &self.regions {
             ctx.prepare_process(tr.entry());
         }

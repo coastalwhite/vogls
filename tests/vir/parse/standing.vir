@@ -1,0 +1,16 @@
+signal[fv] never: 1
+
+@[standing($never)]
+proc always {
+*TR0:
+    %false = tv.const 1'b0
+    %_0 = vogls.assert "a standing process ran without being woken up\n", %false
+    watch [$never], <TR0>
+}
+
+proc other {
+*TR0:
+    wait #1, <TR1>
+*TR1:
+    halt
+}
